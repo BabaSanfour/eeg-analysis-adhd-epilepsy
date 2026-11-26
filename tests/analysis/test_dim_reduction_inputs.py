@@ -900,6 +900,7 @@ def test_separation_eval_passes_patient_groups(monkeypatch, tmp_path):
         "fit": fit_payload,
         "ids": np.asarray(["r1", "r2", "r3", "r4"], dtype=object),
         "embedding": np.zeros((4, 2)),
+        "path": tmp_path / "fit.npz",
     }
 
     run_eval(
@@ -912,9 +913,7 @@ def test_separation_eval_passes_patient_groups(monkeypatch, tmp_path):
             "filters": [],
             "label_map": {},
         },
-        out_path=tmp_path / "eval",
         output_root=tmp_path,
-        overwrite=False,
     )
 
     assert captured["labels"].tolist() == ["1", "0", "1", "0"]

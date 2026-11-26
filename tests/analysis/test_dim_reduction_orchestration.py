@@ -220,13 +220,12 @@ def test_eval_request_loads_fit_artifact_only_inside_worker(monkeypatch):
         "eval_spec": {"name": "diagnosis"},
         "container": object(),
         "output_root": object(),
-        "overwrite": False,
     }
     calls = []
 
     def fake_build_eval_request(**request):
         calls.append(("build", request))
-        return {"fit_artifact": "loaded", "out_path": "eval-1"}
+        return {"fit_artifact": "loaded"}
 
     def fake_run_eval(**request):
         calls.append(("run", request))
@@ -243,7 +242,7 @@ def test_eval_request_loads_fit_artifact_only_inside_worker(monkeypatch):
         ("build", lightweight_request),
         (
             "run",
-            {"fit_artifact": "loaded", "out_path": "eval-1", "errors": "raise"},
+            {"fit_artifact": "loaded", "errors": "raise"},
         ),
     ]
 
@@ -628,6 +627,14 @@ def test_main_sweeps_modes_in_process_and_writes_rollup(tmp_path, monkeypatch, c
     assert len(rollups) == 1
     assert "Completed fit" in caplog.text
     assert "Completed eval" in caplog.text
+
+    # A rerun resumes: the evals already in the inventory are not run again.
+    evals = sorted(get_results_root(bids_root, ResultStage.DIM_REDUCTION).rglob("eval_runs.json"))
+    before = [path.read_text(encoding="utf-8") for path in evals]
+    caplog.clear()
+    dim_reduction.main()
+    assert "Completed eval" not in caplog.text
+    assert [path.read_text(encoding="utf-8") for path in evals] == before
 
 
 def test_scope_jobs_share_a_run_and_the_reports_run_merges_them(tmp_path, monkeypatch):

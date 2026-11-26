@@ -368,7 +368,8 @@ def execute_analysis_mode(
                     [record for part in parts for record in read_json(part)],
                     indent=2,
                 )
-    else:
+    elif args.overwrite or not eval_runs_path.exists():
+        # The eval inventory is the evals' only copy: a resume keeps it.
         write_json(fit_runs_path, [], indent=2)
         write_json(eval_runs_path, [], indent=2)
 
@@ -484,6 +485,12 @@ def execute_analysis_mode(
                 )
 
             if eval_specs:
+                # Evals already in the inventory are done (it is their only copy).
+                done = {
+                    tuple(record.get(field) for field in EVAL_RUN_KEY_FIELDS)
+                    for record in read_json(eval_runs_path)
+                    if record.get("status") == "success"
+                }
                 eval_requests: list[dict[str, Any]] = []
                 for fit_record in fit_runs:
                     unit_container = unit_containers_by_key[
@@ -500,6 +507,14 @@ def execute_analysis_mode(
                             and fit_record["scope"] != "pooled"
                         ):
                             continue
+                        key = (
+                            fit_record["fit_id"],
+                            eval_spec["name"],
+                            eval_spec["target_col"],
+                            eval_spec["group_col"],
+                        )
+                        if key in done:
+                            continue
                         # Keep the queue lightweight. build_eval_request loads the
                         # full embedding artifact, so defer it to the worker rather
                         # than retaining one copy for every fit/eval pair here.
@@ -509,7 +524,6 @@ def execute_analysis_mode(
                                 "eval_spec": eval_spec,
                                 "container": unit_container,
                                 "output_root": output_root,
-                                "overwrite": bool(args.overwrite),
                             }
                         )
                 logger.info("Queued %d eval request(s) for mode '%s'.", len(eval_requests), mode)
