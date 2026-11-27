@@ -2,7 +2,9 @@
 # children: full and LoRA fine-tuning with a grid over backbone and head dropout (REVE has no
 # backbone dropout: head only) on 3 inner folds grouped by child, head weight decay 0.1 against
 # 0.01 for the backbone, 20 % validation, LP-FT; EO and EC also pooled (EO recordings hold ~10
-# epochs); each fold's fine-tuned window vectors saved for the child-identification check.
+# epochs). coco-pipe #67 dropped head dropout (head weight decay stays) and the saved
+# fine-tuned features: this file no longer grids over head dropout, so it does not rerun
+# round 4 exactly.
 
 # --- Foundation model sweep -------------------------------------------------
 models:
@@ -18,8 +20,8 @@ models:
       full: {}
       lora: {}
     grid:
-      full: {trainer__backbone_dropout: [0.1, 0.3], trainer__head_dropout: [0.2, 0.5]}
-      lora: {trainer__backbone_dropout: [0.1, 0.3], trainer__head_dropout: [0.2, 0.5]}
+      full: {trainer__backbone_dropout: [0.1, 0.3]}
+      lora: {trainer__backbone_dropout: [0.1, 0.3]}
   - model_key: labram
     segment_duration: 10.0
     overlap: 0.0
@@ -32,8 +34,8 @@ models:
       full: {}
       lora: {}
     grid:
-      full: {trainer__backbone_dropout: [0.1, 0.3], trainer__head_dropout: [0.2, 0.5]}
-      lora: {trainer__backbone_dropout: [0.1, 0.3], trainer__head_dropout: [0.2, 0.5]}
+      full: {trainer__backbone_dropout: [0.1, 0.3]}
+      lora: {trainer__backbone_dropout: [0.1, 0.3]}
   - model_key: luna
     segment_duration: 10.0
     overlap: 0.0
@@ -46,8 +48,8 @@ models:
       full: {}
       lora: {}
     grid:
-      full: {trainer__backbone_dropout: [0.1, 0.3], trainer__head_dropout: [0.2, 0.5]}
-      lora: {trainer__backbone_dropout: [0.1, 0.3], trainer__head_dropout: [0.2, 0.5]}
+      full: {trainer__backbone_dropout: [0.1, 0.3]}
+      lora: {trainer__backbone_dropout: [0.1, 0.3]}
   - model_key: steegformer_largev2
     segment_duration: 10.0
     overlap: 0.0
@@ -60,8 +62,8 @@ models:
       full: {}
       lora: {}
     grid:
-      full: {trainer__backbone_dropout: [0.1, 0.3], trainer__head_dropout: [0.2, 0.5]}
-      lora: {trainer__backbone_dropout: [0.1, 0.3], trainer__head_dropout: [0.2, 0.5]}
+      full: {trainer__backbone_dropout: [0.1, 0.3]}
+      lora: {trainer__backbone_dropout: [0.1, 0.3]}
   - model_key: reve
     segment_duration: 10.0
     overlap: 0.0
@@ -74,8 +76,8 @@ models:
       full: {}
       lora: {}
     grid:
-      full: {trainer__head_dropout: [0.2, 0.5]}
-      lora: {trainer__head_dropout: [0.2, 0.5]}
+      full: {}
+      lora: {}
 
 # --- Training regime --------------------------------------------------------
 train_modes: [full, lora]
@@ -104,8 +106,6 @@ training_defaults:
 tuning:
   scoring: balanced_accuracy
   n_splits: 3
-
-save_features: true
 
 # --- Evaluation -------------------------------------------------------------
 targets: [med_adhd_vs_ctrl]

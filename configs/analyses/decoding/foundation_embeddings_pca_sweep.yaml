@@ -39,12 +39,11 @@ models:
   logreg:
     estimator: LogisticRegression
     params:
-      penalty: l2
       solver: lbfgs  # liblinear fits two classes only; age has three
       class_weight: balanced
       max_iter: 2000
     grid:
-      C: [0.01, 0.1, 1.0, 10.0]
+      alpha: [100.0, 10.0, 1.0, 0.1]  # scikit-learn 1.10: the former C = 1/alpha
   random_forest:
     estimator: RandomForestClassifier
     params:

@@ -184,7 +184,7 @@ def axis_scores(
             steps = [StandardScaler()] + ([PCA(10, random_state=seed)] if X.shape[1] > 10 else [])
             pipe = make_pipeline(*steps).fit(X[train])
             model = LogisticRegressionCV(
-                Cs=[1e-3, 1e-2, 1e-1, 1.0, 10.0],
+                alphas=[1e3, 1e2, 1e1, 1.0, 1e-1],  # the former C = 1/alpha
                 cv=StratifiedKFold(3, shuffle=True, random_state=seed),
                 scoring="roc_auc",
                 class_weight="balanced",

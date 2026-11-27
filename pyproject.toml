@@ -7,7 +7,7 @@ name = "eeg-analysis-adhd-epilepsy"
 version = "0.1.0"
 description = "EEG preprocessing, descriptor extraction, dimensionality reduction, and visualization for ADHD/Epilepsy psychostimulant study."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = {text = "MIT"}
 authors = [
   { name = "Hamza Abdelhedi" }
@@ -22,20 +22,20 @@ dependencies = [
   "pandas<3.0.0",
   "mne>=1.13",
   "mne-bids @ git+https://github.com/mne-tools/mne-bids.git@main",
-  # LUNA in coco-pipe needs braindecode master (#1565, #1566, #1568) until 2.1.
-  "braindecode @ git+https://github.com/braindecode/braindecode.git@master",
+  # braindecode #1836 (ST-EEGFormer-largeV2 finds its channel slots by name), until it
+  # is merged and released.
+  "braindecode @ git+https://github.com/BabaSanfour/braindecode.git@fix/steegformer-largev2-channels",
   "filelock>=3.20.4",
   "pybv>=0.7.3",
   "bids-validator-deno",
-  # coco-pipe #69 (continued pretraining) on #68 (CBraMod reads its encoder, frozen
-  # LaBraM its patch tokens), stacked on #67 (dropout, head weight decay, saved fine-tuned features), #66 (ST-EEGFormer-largeV2
-  # and from-scratch networks) and #65 (one file per dim-reduction fit and eval), until
-  # they are merged.
-  "coco-pipe[decoding,descriptors,foundation] @ git+https://github.com/BabaSanfour/coco-pipe.git@feat/continued-pretraining",
+  # coco-pipe main until its next release.
+  "coco-pipe[decoding,descriptors,foundation] @ git+https://github.com/BabaSanfour/coco-pipe.git@main",
   "mne-denoise @ git+https://github.com/mne-tools/mne-denoise.git@main",
   "torch",
   "tqdm",
-  "scikit-learn",
+  # scikit-learn 1.10 (as coco-pipe main), from the nightly wheels until its release
+  # (due 2026-11-30); then ">=1.10" from PyPI and the index below goes.
+  "scikit-learn>=1.10.dev0",
   "umap-learn",
   "pyprep",
   "specparam",
@@ -146,3 +146,11 @@ sbatch_args = { account = "def-kjerbi" }
 # CPU and H100 GPU stages on def-kjerbi; inputs under /project/def-kjerbi/hamza97, so jobs
 # pass DATA_ROOT=/project/def-kjerbi/hamza97/eeg-adhdh-epilepsy. GPU: --gpus-per-node=h100:1.
 sbatch_args = { account = "def-kjerbi" }
+
+[[tool.uv.index]]
+name = "scientific-python-nightly"
+url = "https://pypi.anaconda.org/scientific-python-nightly-wheels/simple"
+explicit = true
+
+[tool.uv.sources]
+scikit-learn = { index = "scientific-python-nightly" }

@@ -22,12 +22,14 @@ cluv submit fir cluster/17_submit_foundation_decode.sh --account=def-kjerbi \
 # by several fits at once
 cluv submit trillium-gpu cluster/17_submit_foundation_decode.sh -- FOUNDATION_N_JOBS=4
 
-# CPU stage, on trillium (def-kjerbi): jobs get whole 192-core nodes, so
-# cluster/pack.sh runs TASKS array tasks of a stage script on one node, PACK at a time
-# (array task i of pack.sh = tasks (i-1)*TASKS+1 .. i*TASKS of SCRIPT; the next starts
-# when one ends; TASK_CPUS gives each task more than its share of the cores)
-cluv submit trillium cluster/pack.sh --array=1-5 -- \
-    SCRIPT=cluster/11_batch_run_dim_reduction.sh PACK=4 TASKS=8 EPOCHS_DESC=base
+# CPU stage on whole nodes (trillium, def-kjerbi; fir, rrg-kjerbi_cpu): cluster/pack.sh
+# runs the TASKS tasks of a stage script (its full array size) from one queue shared by
+# the nodes of its array, PACK at a time per node; a slot that finishes takes the next
+# task nobody has taken (TASK_CPUS gives each task more than its share of the cores)
+# (TASKS = the script's array size, e.g. 7 configs x 3 scopes = 21 for one family)
+cluv submit trillium cluster/pack.sh --array=1-2 -- \
+    SCRIPT=cluster/11_batch_run_dim_reduction.sh PACK=6 TASKS=21 EPOCHS_DESC=base \
+    CONFIGS_DIR=configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects
 
 # variables of a script go after `--`; paths are relative to the project root
 cluv submit fir cluster/17_submit_foundation_decode.sh --array=1 ... \
@@ -90,7 +92,6 @@ COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets 
 | 18 | `18_submit_compare_foundation_decode.sh` | aggregate stage-17 decoding results | single (run after stage 17) |
 | 19 | `19_submit_child_level.sh` | child-level decoding (mean / attention pooling, descriptor fusion) | single (after stages 08 and 06) |
 | 20 | `20_submit_main_decoding.sh` | stages 15–18 one-cohort integration runner | single (CPU/GPU branches via `sbatch`) |
-| 21 | `21_submit_continued_pretraining.sh` | continued self-supervised pretraining per fold, child-level score | array (per fold, GPU) |
 | 22 | `22_submit_medication_contrast.sh` | medication contrasts (unmedicated vs medicated ADHD against controls, normalisation axis, drugs) | array (per pooled family / stratum config × matching scheme) |
 
 Stages 01, 03, 04, 07 and 10 end by running the BIDS validator on the dataset they

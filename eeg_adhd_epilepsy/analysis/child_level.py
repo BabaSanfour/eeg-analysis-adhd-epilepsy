@@ -85,7 +85,7 @@ def linear_scores(
             parts_train.append(pipe.fit_transform(block[train]))
             parts_test.append(pipe.transform(block[test]))
         model = LogisticRegressionCV(
-            Cs=[1e-3, 1e-2, 1e-1, 1.0, 10.0],
+            alphas=[1e3, 1e2, 1e1, 1.0, 1e-1],  # the former C = 1/alpha
             cv=StratifiedKFold(3, shuffle=True, random_state=seed),
             scoring="roc_auc",
             class_weight="balanced",

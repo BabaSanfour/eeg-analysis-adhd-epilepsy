@@ -266,8 +266,10 @@ def add_overview_cohort_summary(
         labels = frame[primary_spec["target_col"]].astype(str)
         label_map = primary_spec.get("label_map") or {}
         if label_map:
-            labels = labels.map(lambda value: label_map.get(value, value))
-        frame = frame.assign(_primary_class=labels.astype(str))
+            # a value the map does not name is missing, as in coco-pipe's evals
+            labels = labels.map(label_map.get)
+        frame = frame.assign(_primary_class=labels).dropna(subset=["_primary_class"])
+        frame = frame.assign(_primary_class=frame["_primary_class"].astype(str))
         if frame["_primary_class"].nunique(dropna=True) <= 1:
             raise ValueError(
                 f"Dataset for condition '{condition_name}' contains 1 or fewer unique classes "

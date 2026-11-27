@@ -88,8 +88,8 @@ def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkey
                 "estimator": "LogisticRegression",
                 "analysis_modes": ["flat"],
                 "params": {
-                    "penalty": "l1",
-                    "solver": "liblinear",
+                    "l1_ratio": 1.0,
+                    "solver": "saga",
                     "class_weight": "balanced",
                     "max_iter": 1000,
                 },
@@ -187,7 +187,7 @@ def _compact_config(tmp_path, *, input_mode, analysis_modes):
             "logreg": {
                 "estimator": "LogisticRegression",
                 "analysis_modes": analysis_modes,
-                "params": {"solver": "liblinear", "max_iter": 200},
+                "params": {"max_iter": 200},
             }
         },
         "feature_selection": [{"name": "baseline", "method": "none"}],
