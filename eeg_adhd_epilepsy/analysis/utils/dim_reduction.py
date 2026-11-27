@@ -268,6 +268,8 @@ def build_run_config_payload(
         "filter_val": list(args.filter_val),
         "group_filters": args.group_filters,
         "match_covariates": getattr(args, "match_covariates", None),
+        "max_windows_per_child": getattr(args, "max_windows_per_child", None),
+        "reducer_params": getattr(args, "reducer_params", None),
         "qc": args.qc,
         "scaling": getattr(args, "scaling", None),
         "bids_root": args.bids_root,

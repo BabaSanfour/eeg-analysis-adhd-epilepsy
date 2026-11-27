@@ -106,7 +106,7 @@ cmd=(
     --derivative_root "$DIM_REDUCTION_ROOT"
     --reports_root "$REPORTS_ROOT"
     --metadata "$METADATA_PATH"
-    --cohort_config "$config" "${MATCHED_ARGS[@]}"
+    --cohort_config "$config" "${MATCHED_ARGS[@]}" "${OVERWRITE_ARGS[@]}"
     --analysis_config "$ANALYSIS_CONFIG"
     --embedding_derivative_root "$EMBEDDING_PROJECT_ROOT"
     --embedding_model_key "$model"

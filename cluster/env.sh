@@ -40,6 +40,12 @@ MATCHED_ARGS=()
 if [[ "${MATCHED:-0}" == 1 ]]; then
     MATCHED_ARGS=(--matched)
 fi
+# OVERWRITE=1 makes a dimensionality-reduction run start again (fits, evals and their
+# inventories) instead of resuming, e.g. after a change to the scoring code.
+OVERWRITE_ARGS=()
+if [[ "${OVERWRITE:-0}" == 1 ]]; then
+    OVERWRITE_ARGS=(--overwrite)
+fi
 # Dimensionality reduction runs each scope as its own array task (SCOPES); REPORTS_ONLY=1
 # then rebuilds each run's reports from the scopes' inventories (submit it after them).
 if [[ "${REPORTS_ONLY:-0}" == 1 ]]; then

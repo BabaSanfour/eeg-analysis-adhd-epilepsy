@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -319,6 +320,42 @@ def match_groups(
     return matched.replace(
         coords={key: value for key, value in matched.coords.items() if not key.startswith("_")}
     )
+
+
+def cap_windows_per_child(
+    container: DataContainer,
+    max_windows: dict[str, int] | None,
+    subject_col: str = "subject",
+    random_state: int = 0,
+) -> DataContainer:
+    """At most ``max_windows[condition]`` rows per child and condition: a random draw,
+    seeded by the child and condition (the same whatever other children the cohort
+    holds), in the original order. Conditions without a cap, and ``None``, keep
+    every row.
+
+    A few children have far more windows than the median one; uncapped, they would
+    shape a fit on windows almost alone.
+    """
+    if not max_windows or container.X.shape[0] == 0:
+        return container
+    rows_by_cell = (
+        pd.DataFrame(
+            {
+                "child": np.asarray(container.coords[subject_col]).astype(str),
+                "condition": np.asarray(container.coords["condition"]).astype(str),
+            }
+        )
+        .groupby(["child", "condition"], sort=False)
+        .indices
+    )
+    keep = []
+    for (child, condition), rows in rows_by_cell.items():
+        cap = max_windows.get(condition)
+        if cap is not None and len(rows) > cap:
+            seed = [random_state, zlib.crc32(f"{child}|{condition}".encode())]
+            rows = np.random.default_rng(seed).choice(rows, size=cap, replace=False)
+        keep.append(rows)
+    return container.isel(obs=np.sort(np.concatenate(keep)))
 
 
 def keep_first_recording(container: DataContainer) -> DataContainer:

@@ -18,11 +18,12 @@ from coco_pipe.dim_reduction import (
     FIT_RUN_KEY_FIELDS,
     POOLED_CONDITION,
     build_availability_record,
-    build_eval_request,
     build_fit_request,
+    load_fit_artifact,
     parse_eval_specs,
     run_eval,
     run_fit_group,
+    slice_fit_artifact,
     valid_component_sweep,
     write_run_status,
 )
@@ -37,7 +38,7 @@ from coco_pipe.utils import resolve_n_jobs, slug, stable_hash
 from joblib import Parallel, delayed, parallel_backend
 from threadpoolctl import threadpool_info
 
-from eeg_adhd_epilepsy.analysis.dataset import build_dataset
+from eeg_adhd_epilepsy.analysis.dataset import build_dataset, cap_windows_per_child
 from eeg_adhd_epilepsy.analysis.utils.common import (
     apply_family_qc_mask,
     families_for_analysis_unit,
@@ -80,7 +81,9 @@ from eeg_adhd_epilepsy.utils.constants import DEFAULT_ANALYSIS_CONDITIONS
 logger = logging.getLogger(__name__)
 DEFAULT_CONDITIONS = list(DEFAULT_ANALYSIS_CONDITIONS)
 RUN_INVENTORY_FLUSH_SIZE = 100
-DEFAULT_REDUCER_PARAMS = {"UMAP": {"n_jobs": 1}}
+# Seeded so a rerun reproduces its embeddings (UMAP is stochastic; PCA can use a
+# randomized solver on large inputs).
+DEFAULT_REDUCER_PARAMS = {"UMAP": {"n_jobs": 1, "random_state": 42}, "PCA": {"random_state": 42}}
 
 
 def _collect_scope_fit_requests(
@@ -95,7 +98,6 @@ def _collect_scope_fit_requests(
 ) -> list[dict[str, Any]]:
     """Enumerate analysis units and build fit requests for one scope/condition pair."""
     requests: list[dict[str, Any]] = []
-    num_skipped = 0
     if args.input_mode == "raw" and args.analysis_mode == "flat":
         # Raw epochs load as (obs, channel, time); a flat unit is one vector per row.
         container = container.flatten(preserve="obs")
@@ -114,6 +116,10 @@ def _collect_scope_fit_requests(
             unit_spec["container"],
             families,
             args.qc,
+        )
+        # Capped after QC, so a child keeps up to the cap of its clean windows.
+        unit_container = cap_windows_per_child(
+            unit_container, getattr(args, "max_windows_per_child", None), args.subject_col
         )
         if unit_container.dims != ("obs", "feature"):
             raise ValueError(
@@ -167,28 +173,20 @@ def _collect_scope_fit_requests(
                 container_signature=container_signature,
                 reducer_params=dict(getattr(args, "reducer_params", {}).get(reducer_name, {})),
             )
-            if request["out_path"].exists() and not request["overwrite"]:
-                num_skipped += 1
-            else:
-                logger.info(
-                    "Fitting %s/%s/%s/%s/n%d",
-                    condition,
-                    args.analysis_mode,
-                    unit_spec["unit_name"],
-                    reducer_name,
-                    int(n_components),
-                )
             requests.append(request)
-
-    if num_skipped > 0:
-        logger.info(
-            "Skipped %d existing fit(s) for %s condition '%s'.",
-            num_skipped,
-            scope,
-            condition,
-        )
-
     return requests
+
+
+def _children_in_all(containers: list[DataContainer], subject_col: str) -> list[DataContainer]:
+    """Each container restricted to the children present in all of them."""
+    children = [set(np.asarray(c.coords[subject_col]).astype(str)) for c in containers]
+    common = set.intersection(*children)
+    return [
+        c.isel(
+            obs=np.flatnonzero(np.isin(np.asarray(c.coords[subject_col]).astype(str), list(common)))
+        )
+        for c in containers
+    ]
 
 
 def _get_base_container(
@@ -309,15 +307,41 @@ def _fit_progress_label(record: dict[str, Any]) -> str:
     )
 
 
-def _run_lazy_eval_request(request: dict[str, Any]) -> dict[str, Any]:
-    """Load one fit artifact only when its evaluation worker starts.
-
-    ``build_eval_request`` materializes the stored embedding, so calling it while
-    enumerating every fit/eval pair retains thousands of embeddings at once.
-    Keeping only its lightweight arguments in the outer queue bounds resident
-    embedding memory by the worker count instead.
-    """
-    return run_eval(**build_eval_request(**request), errors="raise")
+def _evaluate_fits(
+    fit_records: list[dict[str, Any]],
+    eval_specs: list[dict[str, Any]],
+    done: set[tuple[Any, ...]],
+    unit_containers_by_key: dict[tuple[str, str, str], DataContainer],
+    output_root: Path,
+) -> list[dict[str, Any]]:
+    """Run every eval of a fit group not already in the inventory, reading each fit
+    file once (a nested sweep shares one file, sliced per dimension)."""
+    records: list[dict[str, Any]] = []
+    loaded: dict[str, dict[str, Any]] = {}
+    for fit_record in fit_records:
+        if fit_record.get("status") != "success":
+            continue
+        specs = [
+            spec
+            for spec in eval_specs or []
+            # condition_separation is only meaningful for pooled scopes
+            if not (spec["name"] == "condition_separation" and fit_record["scope"] != "pooled")
+            and (fit_record["fit_id"], spec["name"], spec["target_col"], spec["group_col"])
+            not in done
+        ]
+        if not specs:
+            continue
+        path = fit_record["artifact_path"]
+        if path not in loaded:
+            loaded[path] = load_fit_artifact(output_root / path)
+        artifact = slice_fit_artifact(loaded[path], int(fit_record["n_components"]))
+        container = unit_containers_by_key[
+            (fit_record["scope"], fit_record["condition"], fit_record["unit_key"])
+        ]
+        records.extend(
+            run_eval(artifact, container, spec, output_root, errors="raise") for spec in specs
+        )
+    return records
 
 
 def execute_analysis_mode(
@@ -426,6 +450,10 @@ def execute_analysis_mode(
             source_containers = [
                 base_containers_by_scope[("condition", cond)] for cond in args.conditions
             ]
+            if args.matched:
+                # Matching runs per condition; pooled keeps the children in every
+                # condition's matched set, so it holds one set of matched children.
+                source_containers = _children_in_all(source_containers, args.subject_col)
             pooled_container = pool_containers(source_containers)
             base_containers_by_scope[("pooled", POOLED_CONDITION)] = pooled_container
             if not args.reports_only:
@@ -450,18 +478,36 @@ def execute_analysis_mode(
                 mode,
             )
             fit_groups = group_fit_requests(fit_requests)
+            # A resumed inventory keeps only this run's fits and their evals: records
+            # of fits it no longer makes would otherwise be ranked with the new ones.
+            requested = {request["fit_payload"]["fit_id"] for request in fit_requests}
+            for path in (fit_runs_path, eval_runs_path):
+                kept = [r for r in read_json(path) if r.get("fit_id") in requested]
+                write_json(path, kept, indent=2)
+            # Evals already in the inventory are done (it is their only copy).
+            done = {
+                tuple(record.get(field) for field in EVAL_RUN_KEY_FIELDS)
+                for record in read_json(eval_runs_path)
+                if record.get("status") == "success"
+            }
+
+            def fit_and_evaluate(group):
+                fit_records = run_fit_group(group, errors="raise")
+                return fit_records, _evaluate_fits(
+                    fit_records, eval_specs, done, unit_containers_by_key, output_root
+                )
+
             fit_runs = []
-            fit_inventory_buffer: list[dict[str, Any]] = []
-            completed_fits = 0
+            fit_buffer: list[dict[str, Any]] = []
+            eval_buffer: list[dict[str, Any]] = []
+            completed_fits = completed_evals = 0
             try:
-                for group_records in _iter_shared_memory_batch(
-                    fit_groups,
-                    lambda group: run_fit_group(group, errors="raise"),
-                    resolved_n_jobs,
+                # Each worker fits a group and evaluates it right away, so no phase
+                # waits for the slowest fit of the mode.
+                for group_fits, group_evals in _iter_shared_memory_batch(
+                    fit_groups, fit_and_evaluate, resolved_n_jobs
                 ):
-                    for record in group_records:
-                        fit_runs.append(record)
-                        fit_inventory_buffer.append(record)
+                    for record in group_fits:
                         completed_fits += 1
                         logger.info(
                             "Completed fit %d/%d: %s [%s]",
@@ -470,94 +516,28 @@ def execute_analysis_mode(
                             _fit_progress_label(record),
                             record.get("status", "unknown"),
                         )
-                    if len(fit_inventory_buffer) >= RUN_INVENTORY_FLUSH_SIZE:
-                        _update_runs_bulk(
-                            fit_runs_path,
-                            fit_inventory_buffer,
-                            key_fields=FIT_RUN_KEY_FIELDS,
-                        )
-                        fit_inventory_buffer.clear()
-            finally:
-                _update_runs_bulk(
-                    fit_runs_path,
-                    fit_inventory_buffer,
-                    key_fields=FIT_RUN_KEY_FIELDS,
-                )
-
-            if eval_specs:
-                # Evals already in the inventory are done (it is their only copy).
-                done = {
-                    tuple(record.get(field) for field in EVAL_RUN_KEY_FIELDS)
-                    for record in read_json(eval_runs_path)
-                    if record.get("status") == "success"
-                }
-                eval_requests: list[dict[str, Any]] = []
-                for fit_record in fit_runs:
-                    unit_container = unit_containers_by_key[
-                        (
-                            fit_record["scope"],
-                            fit_record["condition"],
-                            fit_record["unit_key"],
-                        )
-                    ]
-                    for eval_spec in eval_specs:
-                        # The condition_separation eval is only meaningful for pooled scopes.
-                        if (
-                            eval_spec["name"] == "condition_separation"
-                            and fit_record["scope"] != "pooled"
-                        ):
-                            continue
-                        key = (
-                            fit_record["fit_id"],
-                            eval_spec["name"],
-                            eval_spec["target_col"],
-                            eval_spec["group_col"],
-                        )
-                        if key in done:
-                            continue
-                        # Keep the queue lightweight. build_eval_request loads the
-                        # full embedding artifact, so defer it to the worker rather
-                        # than retaining one copy for every fit/eval pair here.
-                        eval_requests.append(
-                            {
-                                "fit_record": fit_record,
-                                "eval_spec": eval_spec,
-                                "container": unit_container,
-                                "output_root": output_root,
-                            }
-                        )
-                logger.info("Queued %d eval request(s) for mode '%s'.", len(eval_requests), mode)
-                eval_inventory_buffer: list[dict[str, Any]] = []
-                completed_evals = 0
-                try:
-                    for record in _iter_shared_memory_batch(
-                        eval_requests,
-                        _run_lazy_eval_request,
-                        resolved_n_jobs,
-                    ):
-                        eval_inventory_buffer.append(record)
+                    for record in group_evals:
                         completed_evals += 1
                         logger.info(
-                            "Completed eval %d/%d: %s/%s [%s]",
+                            "Completed eval %d: %s/%s [%s]",
                             completed_evals,
-                            len(eval_requests),
                             _fit_progress_label(record),
                             record.get("eval_name", ""),
                             record.get("status", "unknown"),
                         )
-                        if len(eval_inventory_buffer) >= RUN_INVENTORY_FLUSH_SIZE:
-                            _update_runs_bulk(
-                                eval_runs_path,
-                                eval_inventory_buffer,
-                                key_fields=EVAL_RUN_KEY_FIELDS,
-                            )
-                            eval_inventory_buffer.clear()
-                finally:
-                    _update_runs_bulk(
-                        eval_runs_path,
-                        eval_inventory_buffer,
-                        key_fields=EVAL_RUN_KEY_FIELDS,
-                    )
+                    fit_runs.extend(group_fits)
+                    fit_buffer.extend(group_fits)
+                    eval_buffer.extend(group_evals)
+                    if len(fit_buffer) + len(eval_buffer) >= RUN_INVENTORY_FLUSH_SIZE:
+                        _update_runs_bulk(fit_runs_path, fit_buffer, key_fields=FIT_RUN_KEY_FIELDS)
+                        _update_runs_bulk(
+                            eval_runs_path, eval_buffer, key_fields=EVAL_RUN_KEY_FIELDS
+                        )
+                        fit_buffer.clear()
+                        eval_buffer.clear()
+            finally:
+                _update_runs_bulk(fit_runs_path, fit_buffer, key_fields=FIT_RUN_KEY_FIELDS)
+                _update_runs_bulk(eval_runs_path, eval_buffer, key_fields=EVAL_RUN_KEY_FIELDS)
 
         if not fit_runs:
             raise RuntimeError(
@@ -690,6 +670,7 @@ def _run_args_from_config(config: dict[str, Any]) -> SimpleNamespace:
         use_derivatives=bool(config.get("use_derivatives", True)),
         task=config.get("task", "clinical"),
         segment_duration=float(config.get("segment_duration", 60.0)),
+        max_windows_per_child=config.get("max_windows_per_child"),
         overlap=float(config.get("overlap", 0.0)),
         desc=config.get("desc", "base"),
         units=config.get("units"),

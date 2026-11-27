@@ -20,6 +20,11 @@ scaling:
 # Foundation embeddings are one dense space per model (its window vectors), so flat
 # mode only. `representation` is epoch or recording; the cluster runs both.
 representation: recording
+
+# The epoch-level runs take at most this many windows
+# per child and condition, as raw and descriptors do; one row per child (recording)
+# is unaffected.
+max_windows_per_child: {EO_baseline: 30, EC_baseline: 50}
 # PCA (fitted once at its largest n and sliced) and UMAP; more counts can be added
 # later: each fit is identified by its own n, so existing fits are reused.
 analysis_modes:

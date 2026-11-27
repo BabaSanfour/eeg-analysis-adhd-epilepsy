@@ -173,6 +173,7 @@ def generate_dataset_report(
     ctx = DimReductionReportContext(
         analysis_mode=args.analysis_mode,
         selection_metric=args.selection_metric,
+        selection_eval_name=args.selection_eval_name or "",
         reducers=list(reducers),
         conditions=list(args.conditions),
         container_builder=lambda condition: build_dataset(

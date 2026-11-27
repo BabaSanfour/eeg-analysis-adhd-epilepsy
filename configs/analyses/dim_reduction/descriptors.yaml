@@ -7,6 +7,12 @@
 input_mode: descriptors
 representation: recording
 
+# At most this many 10-s windows per child and condition (a fixed random draw), so
+# the few children with long recordings do not shape the fits: about 75 % of children
+# keep all their eyes-open windows and 65-80 % all their eyes-closed ones. One row
+# per child (recording representation) is unaffected.
+max_windows_per_child: {EO_baseline: 30, EC_baseline: 50}
+
 selection_metric: separation_rf_balanced_accuracy
 selection_eval_name: med_adhd_vs_ctrl
 use_derivatives: true

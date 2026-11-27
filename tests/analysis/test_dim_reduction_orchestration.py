@@ -181,10 +181,13 @@ def test_dim_reduction_batches_use_thread_backend_for_parallel_work():
     assert sorted(records) == [("ThreadingBackend", 1), ("ThreadingBackend", 2)]
 
 
-def test_umap_is_single_threaded_without_changing_analysis_config():
+def test_reducers_are_seeded_and_umap_single_threaded_by_default():
     args = dim_reduction._run_args_from_config({})
 
-    assert args.reducer_params == {"UMAP": {"n_jobs": 1}}
+    assert args.reducer_params == {
+        "UMAP": {"n_jobs": 1, "random_state": 42},
+        "PCA": {"random_state": 42},
+    }
 
 
 def test_bulk_inventory_update_upserts_many_records_with_one_write(tmp_path, monkeypatch):
@@ -211,39 +214,6 @@ def test_bulk_inventory_update_upserts_many_records_with_one_write(tmp_path, mon
     assert json.loads(path.read_text()) == [
         {"fit_id": "fit-1", "status": "success"},
         {"fit_id": "fit-2", "status": "success"},
-    ]
-
-
-def test_eval_request_loads_fit_artifact_only_inside_worker(monkeypatch):
-    lightweight_request = {
-        "fit_record": {"fit_id": "fit-1", "artifact_path": "fits/fit-1"},
-        "eval_spec": {"name": "diagnosis"},
-        "container": object(),
-        "output_root": object(),
-    }
-    calls = []
-
-    def fake_build_eval_request(**request):
-        calls.append(("build", request))
-        return {"fit_artifact": "loaded"}
-
-    def fake_run_eval(**request):
-        calls.append(("run", request))
-        return {"status": "success"}
-
-    monkeypatch.setattr(dim_reduction, "build_eval_request", fake_build_eval_request)
-    monkeypatch.setattr(dim_reduction, "run_eval", fake_run_eval)
-
-    assert "fit_artifact" not in lightweight_request
-    result = dim_reduction._run_lazy_eval_request(lightweight_request)
-
-    assert result == {"status": "success"}
-    assert calls == [
-        ("build", lightweight_request),
-        (
-            "run",
-            {"fit_artifact": "loaded", "errors": "raise"},
-        ),
     ]
 
 
@@ -869,3 +839,19 @@ def test_compare_only_cli_does_not_require_analysis_configs(tmp_path, monkeypatc
         "reports_root": str(reports_root),
         "dataset_name": "cohortx",
     }
+
+
+def test_matched_pooled_scope_keeps_the_children_of_every_condition():
+    def container(children):
+        return DataContainer(
+            X=np.zeros((len(children), 1)),
+            dims=("obs", "feature"),
+            coords={"subject": np.asarray(children, dtype=object)},
+        )
+
+    eo, ec = dim_reduction._children_in_all(
+        [container(["a", "a", "b", "c"]), container(["b", "c", "c", "d"])], "subject"
+    )
+
+    assert list(eo.coords["subject"]) == ["b", "c"]
+    assert list(ec.coords["subject"]) == ["b", "c", "c"]

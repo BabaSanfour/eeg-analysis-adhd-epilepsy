@@ -4,6 +4,7 @@ from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis.dataset import (
     attach_subject_metadata,
+    cap_windows_per_child,
     filter_cohort_container,
 )
 
@@ -144,3 +145,16 @@ def test_filter_cohort_container_matched_keeps_equal_groups_per_cell():
     children = kept.drop_duplicates("subject")
     cells = children.groupby(["sex", "age", "adhd"]).size().unstack("adhd")
     assert cells.to_dict("index") == {("F", 9.0): {0: 1, 1: 1}, ("M", 8.0): {0: 1, 1: 1}}
+
+
+def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():
+    container = _embedding_container(["0001"] * 12 + ["0002"] * 3)
+    cap = {"EO_baseline": 5}
+
+    capped = cap_windows_per_child(container, cap)
+
+    subjects = list(np.asarray(capped.coords["subject"]))
+    assert subjects.count("0001") == 5 and subjects.count("0002") == 3
+    alone = cap_windows_per_child(container.isel(obs=np.arange(12)), cap)
+    assert list(np.asarray(alone.ids)) == list(np.asarray(capped.ids))[:5]
+    assert cap_windows_per_child(container, {"EC_baseline": 5}).X.shape[0] == 15
