@@ -1,10 +1,5 @@
-# Stage 17 on the diagnosis with the models of coco-pipe #66 (2026-11-17), settings of
-# foundation_explore_v2.yaml (20 % validation grouped by child, LP-FT, a learning-rate grid on
-# 3 inner folds): ST-EEGFormer-largeV2 (ViT-MAE, further pretrained on HBN children) in the
-# three modes, and four small supervised networks from random weights (full training only),
-# each from three weight seeds, as the baseline a foundation model has to beat.
+# Neural decoding baselines: ST-EEGFormer-largeV2 and supervised EEG networks from random weights.
 
-# --- Foundation model sweep -------------------------------------------------
 x-scratch: &scratch
   train_modes: [full]
   segment_duration: 10.0
@@ -14,10 +9,16 @@ x-scratch: &scratch
   backend: auto
   lora: {}
   trainer:
-    full: {lr: 0.001, max_epochs: 40, early_stopping_patience: 8, batch_size: 64,
-           lr_warmup_epochs: 0, probe_epochs: 0}
+    full:
+      lr: 0.001
+      max_epochs: 40
+      early_stopping_patience: 8
+      batch_size: 64
+      lr_warmup_epochs: 0
+      probe_epochs: 0
   grid:
-    full: {trainer__lr: [0.0003, 0.001, 0.003]}
+    full:
+      trainer__lr: [0.0003, 0.001, 0.003]
 
 models:
   - model_key: steegformer_largev2
@@ -85,7 +86,6 @@ models:
     name: eegnet_seed2
     backend_kwargs: {pretrained: false, seed: 2}
 
-# --- Training regime --------------------------------------------------------
 train_modes: [linear_probe, full, lora]
 training_defaults:
   linear_probe:
@@ -118,41 +118,31 @@ tuning:
   scoring: balanced_accuracy
   n_splits: 3
 
-# --- Evaluation -------------------------------------------------------------
-targets: [med_adhd_vs_ctrl]
 cv:
   n_splits: 5
 
 chance_method: binomial
-n_permutations: 1  # unused with binomial
+n_permutations: 1
 store_null_distribution: false
 
 metrics:
   - accuracy
   - balanced_accuracy
-  - f1
-  - precision
-  - recall
   - roc_auc
 
-# --- Hardware / runtime -----------------------------------------------------
 device: auto
 on_unsupported: skip
-# The models expect microvolts; the loader default is volts.
 units: uV
 
-# --- Column identity --------------------------------------------------------
 session_col: session
 subject_col: subject
 
-# --- Run controls -----------------------------------------------------------
 random_state: 42
 verbose: true
 overwrite: false
 n_jobs: 1
 class_weight: balanced
-run_pooled: false
+run_pooled: true
 
-# --- Reporting --------------------------------------------------------------
 detailed_unit_reports: true
 report_asset_urls: inline

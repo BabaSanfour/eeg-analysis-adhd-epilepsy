@@ -1,10 +1,5 @@
-# Foundation decoding analysis config — method + hyperparameters only.
-# Pair with a cohort config via --cohort_config + --analysis_config.
-# Cohort configs supply: dataset_name, conditions, evals,
-# subject_col, group_filters, filter_col/filter_val, run_pooled.
+# Foundation-model decoding (linear probe, full fine-tuning, LoRA).
 
-# --- Foundation model sweep -------------------------------------------------
-# Each entry defines one model + windowing strategy to run.
 models:
   - model_key: cbramod
     segment_duration: 10.0
@@ -93,9 +88,6 @@ store_null_distribution: false
 metrics:
   - accuracy
   - balanced_accuracy
-  - f1
-  - precision
-  - recall
   - roc_auc
 
 # --- Hardware / runtime -----------------------------------------------------

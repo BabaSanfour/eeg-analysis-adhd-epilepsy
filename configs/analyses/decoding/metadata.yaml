@@ -1,8 +1,4 @@
-# Metadata-only model: the matching covariates (sex, age and the cohort's match_covariates,
-# minus those its groups are defined by), no EEG, on the recordings
-# of the descriptor recording table (the EEG analyses' rows), with the flat models, tuning, CV
-# and chance of classical.yaml. Its score is what these explain by themselves; on a matched
-# cohort (--matched) it should be at chance. Pair with a cohort config via --cohort_config.
+# Covariates-only decoding baseline (matching covariates, no EEG).
 
 input_mode: metadata
 
@@ -21,16 +17,14 @@ tuning:
   n_splits: 3
 
 models:
-  logreg_enet:
+  logreg:
     estimator: LogisticRegression
     params:
-      solver: saga
-      l1_ratio: 0.5
+      solver: lbfgs
       class_weight: balanced
-      max_iter: 5000
+      max_iter: 2000
     grid:
-      alpha: [100.0, 10.0, 1.0, 0.1]  # scikit-learn 1.10: the former C = 1/alpha
-      l1_ratio: [0.2, 0.5, 0.8]
+      alpha: [100.0, 10.0, 1.0, 0.1]
   random_forest:
     estimator: RandomForestClassifier
     params:
@@ -41,8 +35,6 @@ models:
 cv:
   n_splits: 5
 
-# Labels are shuffled within groups and the whole pipeline is refit
-# `n_permutations` times, so the smallest p-value is 1 / (n_permutations + 1).
 chance_method: permutation
 n_permutations: 100
 store_null_distribution: false
@@ -50,9 +42,6 @@ store_null_distribution: false
 metrics:
   - accuracy
   - balanced_accuracy
-  - f1
-  - precision
-  - recall
   - roc_auc
 
 session_col: session

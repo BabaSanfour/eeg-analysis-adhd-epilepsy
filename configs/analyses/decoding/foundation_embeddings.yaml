@@ -1,4 +1,4 @@
-# Leakage-safe classical decoding over saved foundation embeddings.
+# Classical decoding over saved foundation embeddings.
 input_mode: foundation_embeddings
 representation: epoch
 alignment_diagnostics_population: clinical_task_subset
@@ -11,14 +11,10 @@ transforms:
   - leace
 
 transform_params:
-  # Fold-local LEACE erases the directions whose subject eta^2 is at least eta2, fitted
-  # with the condition of each training window.
   leace:
     eta2: 0.5
     condition_column: condition
 
-# When enabled, every transform is decoded both with all dimensions and with
-# fold-local PCA after erasure/scaling.
 reducer:
   enabled: true
   n_components: 0.95
@@ -37,11 +33,11 @@ models:
   logreg:
     estimator: LogisticRegression
     params:
-      solver: lbfgs  # liblinear fits two classes only; age has three
+      solver: lbfgs
       class_weight: balanced
       max_iter: 2000
     grid:
-      alpha: [100.0, 10.0, 1.0, 0.1]  # scikit-learn 1.10: the former C = 1/alpha
+      alpha: [100.0, 10.0, 1.0, 0.1]
   random_forest:
     estimator: RandomForestClassifier
     params:
@@ -52,14 +48,13 @@ models:
 cv:
   n_splits: 5
 
-# Labels are shuffled within groups and the whole pipeline is refit
-# `n_permutations` times, so the smallest p-value is 1 / (n_permutations + 1).
 chance_method: permutation
 n_permutations: 100
 store_null_distribution: false
 
 metrics:
+  - accuracy
   - balanced_accuracy
-  - f1
+  - roc_auc
 
 random_state: 42
