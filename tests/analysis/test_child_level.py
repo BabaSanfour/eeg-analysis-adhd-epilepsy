@@ -1,17 +1,17 @@
+import json
+
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import StratifiedKFold
+import pytest
 
-from eeg_adhd_epilepsy.analysis.child_level import (
-    CONDITIONS,
-    attention_scores,
-    child_blocks,
-    linear_scores,
-    run,
-)
+from eeg_adhd_epilepsy.analysis import child_level
+from eeg_adhd_epilepsy.analysis.dataset import condition_blocks
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
+
+CONDITIONS = ["EO_baseline", "EC_baseline"]
 
 
-def _windows(n_children=60, n_windows=12, d=8, seed=0):
+def _windows(n_children=40, n_windows=12, d=8, seed=0):
     """Children whose label shifts the first feature of their EC windows only."""
     rng = np.random.default_rng(seed)
     y = pd.Series(np.arange(n_children) % 2, index=[f"c{i:02d}" for i in range(n_children)])
@@ -27,47 +27,136 @@ def _windows(n_children=60, n_windows=12, d=8, seed=0):
     return np.vstack(X).astype(np.float32), np.array(child), np.array(condition), y
 
 
-def test_child_blocks_are_condition_means_and_their_difference():
+def test_condition_blocks_are_condition_means_and_their_difference():
     X = np.array([[1.0], [3.0], [10.0], [0.0]])
-    blocks = child_blocks(X, ["a", "a", "a", "b"], [*CONDITIONS[:1] * 2, CONDITIONS[1], "EC"], "m")
-    assert list(blocks) == ["m_EO", "m_EC", "m_EC-EO"]
-    assert list(blocks["m_EO"].index) == ["a"]  # b has no EO window
-    assert blocks["m_EO"].iloc[0, 0] == 2.0 and blocks["m_EC-EO"].iloc[0, 0] == 8.0
-
-
-def test_linear_and_attention_scores_find_a_child_level_signal():
-    X, child, condition, y = _windows()
-    folds = list(StratifiedKFold(3, shuffle=True, random_state=0).split(y, y))
-    blocks = child_blocks(X, child, condition, "m")
-    from sklearn.metrics import roc_auc_score
-
-    assert roc_auc_score(y, linear_scores(blocks, y, folds, n_components=None)) > 0.8
-    scores, weights = attention_scores(
-        X, child, condition, y, folds, n_restarts=1, n_components=4, max_epochs=30, patience=10
+    blocks = condition_blocks(
+        X, ["a", "a", "a", "b"], [*CONDITIONS[:1] * 2, *CONDITIONS[1:] * 2], CONDITIONS
     )
-    assert scores.notna().all() and roc_auc_score(y, scores) > 0.8
-    # one weight per test window, summing to one per child
-    assert len(weights) == len(X)
-    assert np.allclose(weights.groupby("child")["attention"].sum(), 1.0, atol=1e-5)
+    assert list(blocks) == ["EO", "EC", "EC-EO"]
+    assert list(blocks["EO"].index) == ["a"]  # b has no EO window
+    assert blocks["EO"].iloc[0, 0] == 2.0 and blocks["EC-EO"].iloc[0, 0] == 8.0
 
 
-def test_run_scores_each_method_on_every_child_with_its_inputs():
-    X, child, condition, y = _windows(n_children=40)
-    # c00-c04 have no EC window, and only c00-c29 have descriptors
+@pytest.fixture
+def child_run(tmp_path, monkeypatch):
+    """The child-level run on synthetic children: c00-c04 have no EC window, only c00-c29
+    have descriptors."""
+    X, child, condition, y = _windows()
     keep = ~(np.isin(child, y.index[:5]) & (condition == CONDITIONS[1]))
     X, child, condition = X[keep], child[keep], condition[keep]
-    windows = {"m": (X, child, condition)}
-    blocks = child_blocks(X, child, condition, "m")
     has_desc = np.isin(child, y.index[:30])
-    descriptors = {
-        "summary": child_blocks(X[has_desc, :3], child[has_desc], condition[has_desc], "desc")
+    sources = {
+        "m": condition_blocks(X, child, condition, CONDITIONS),
+        "desc-summary": condition_blocks(
+            X[has_desc, :3], child[has_desc], condition[has_desc], CONDITIONS
+        ),
     }
-    table, summary, attention = run(y, windows, blocks, descriptors, n_permutations=9, n_restarts=1)
+    monkeypatch.setattr(
+        child_level, "load_inputs", lambda config, plan: (y, {"m": (X, child, condition)}, sources)
+    )
+    config = load_yaml_config("configs/analyses/decoding/child_level.yaml")
+    config |= {
+        "dataset_name": "synthetic",
+        "conditions": CONDITIONS,
+        "bids_root": str(tmp_path),
+        "derivative_root": str(tmp_path / "decoding"),
+        "evals": [{"name": "med_adhd_vs_ctrl", "target_col": "diagnosis"}],
+        "n_permutations": 9,
+        "n_jobs": 2,
+    }
+    config["attention"] |= {"n_restarts": 1}
+    return config
+
+
+def test_run_scores_each_method_on_every_child_with_its_inputs(child_run):
+    root = child_level.run(child_run)
+    summary = json.loads((root / "summary.json").read_text())
     n = {name: r["n_children"] for name, r in summary.items()}
     assert n["mean|EO|m"] == 40 and n["mean|EC|m"] == 35 and n["mean|EO+EC|m"] == 35
     assert n["mean|EO|desc-summary"] == 30 and n["early|EO|m+desc-summary"] == 30
     assert n["late|EO|m+desc-summary"] == 40  # each child's available scores
     assert n["attention|EO+EC|m"] == 40 and n["late|headline|every-input"] == 40
     assert n["stack|EO+EC+diff|embeddings"] == 40 and n["stack|EO+EC+diff|every-input"] == 40
-    assert {"late|EC-EO|m+desc-summary", "attention|EC|m"} <= set(summary) and "m" in attention
-    assert summary["mean|EC|m"]["auc"] > summary["mean|EO|m"]["auc"]  # the signal is in EC
+    # the signal is in EC, for the linear and the attention models
+    assert summary["mean|EC|m"]["auc"] > 0.9 > summary["mean|EO|m"]["auc"]
+    assert summary["attention|EC|m"]["auc"] > 0.8
+    # one weight per test window, summing to one per child
+    weights = pd.read_csv(root / "attention_m.csv")
+    assert np.allclose(weights.groupby("child")["attention"].sum(), 1.0, atol=1e-5)
+
+    # every model is a decoding unit, resumed on a rerun with the same scores
+    sweep = pd.read_csv(root / "sweep_results.csv")
+    assert len(sweep) == 18 and (sweep["status"] == "success").all()
+    scores = pd.read_csv(root / "scores.csv", index_col="child")
+    assert child_level.run(child_run) == root
+    resumed = pd.read_csv(root / "sweep_results.csv")
+    assert (resumed["reason"] == "resumed").all()
+    pd.testing.assert_frame_equal(pd.read_csv(root / "scores.csv", index_col="child"), scores)
+
+
+def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp_path):
+    from coco_pipe.io import DataContainer
+
+    from eeg_adhd_epilepsy.analysis import dataset
+    from eeg_adhd_epilepsy.analysis.utils.decoding import build_child_level_plan
+
+    children = [f"p{i}" for i in range(6)]
+    diagnosis = ["Control", "ADHD"] * 3
+
+    def build(args, metadata, condition, target_col=None):
+        windows = 1 if args.input_mode == "descriptors" else 3
+        child = np.repeat(children, windows)
+        coords = {
+            "combined_diagnosis": np.repeat(diagnosis, windows),
+            "patient_group_id": child,
+            "subject": child,
+            "session": ["01"] * len(child),
+            "condition": [condition] * len(child),
+        }
+        ids = np.array([f"{c}_{k}" for c, k in zip(child, range(len(child)))])
+        if args.input_mode == "foundation_embeddings":
+            X = np.arange(len(child) * 4, dtype=float).reshape(-1, 4)
+            return DataContainer(X=X, dims=("obs", "feature"), coords=coords, ids=ids)
+        # two measures over two sensors; p1 is flagged in one of the two measures in EC
+        container = DataContainer(
+            X=np.ones((len(child), 4)) * np.arange(4),
+            dims=("obs", "feature"),
+            coords={
+                **coords,
+                "feature": np.array(["a_s1", "a_s2", "b_s1", "b_s2"], dtype=object),
+                "feature_measure": np.array(["a", "a", "b", "b"], dtype=object),
+            },
+            ids=ids,
+        )
+        container.meta = {
+            "family_qc_bad_ids": {"a": [f"EC_baseline|{ids[1]}"]} if "EC" in condition else {},
+            "family_qc_group_by": "measure",
+        }
+        return container
+
+    monkeypatch.setattr(dataset, "build_dataset", build)
+    config = load_yaml_config("configs/analyses/decoding/child_level.yaml") | {
+        "dataset_name": "synthetic",
+        "conditions": CONDITIONS,
+        "bids_root": str(tmp_path),
+        "embedding_models": ["m"],
+        "descriptor_table_path": "table.parquet",
+        "evals": [
+            {
+                "name": "med_adhd_vs_ctrl",
+                "target_col": "combined_diagnosis",
+                "group_col": "patient_group_id",
+                "label_map": {"Control": "0", "ADHD": "1"},
+                "positive_class": "1",
+            }
+        ],
+    }
+    labels, windows, sources = child_level.load_inputs(config, build_child_level_plan(config))
+    assert labels.to_dict() == {c: i % 2 for i, c in enumerate(children)}
+    X, child, condition = windows["m"]
+    assert X.shape == (36, 4) and set(condition) == set(CONDITIONS)  # 3 windows x 6 x 2
+    assert list(sources) == ["m", "desc-summary", "desc-pca"]
+    # the summary: each measure (a, b) averaged over its sensors
+    assert sources["desc-summary"]["EO"].iloc[0].tolist() == [0.5, 2.5]
+    # the unit QC drops p1's EC descriptors (flagged in 1 of 2 measures > 0.2)
+    assert "p1" in sources["desc-pca"]["EO"].index and "p1" not in sources["desc-pca"]["EC"].index

@@ -12,11 +12,15 @@ recognising the training children. Here each child is one example, and its label
 - **descriptors**: the child's recording descriptors in EO, in EC and their difference, either
   summarised (each measure averaged over sensors) or reduced by fold-local PCA.
 - **early fusion**: the descriptor and embedding blocks in one logistic regression.
-- **late fusion**: the rank average of the separate models' out-of-fold scores.
+- **late fusion**, the pre-specified **headline** and **stacking**: combinations of the
+  separate models' out-of-fold scores.
 
-Every method uses the same children and the same stratified 5-fold split, so all scores are
-out-of-fold and comparable; each is scored with :func:`ensemble.evaluate` (child-level AUC
-with permutation p and bootstrap interval, balanced accuracy at the median split).
+Like the classical decoding, ``run`` validates the config into a plan, loads each condition
+scope through the shared loader, and runs every mean, early-fusion and attention model as
+one coco-pipe decoding unit (resumable, in ``sweep_results.csv``). Every unit uses the same
+children's stratified folds, so all scores are out-of-fold and comparable; the combinations
+are then built from the units' saved predictions and every score is evaluated on children
+(:func:`~eeg_adhd_epilepsy.analysis.utils.ensemble.evaluate`).
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -31,346 +36,83 @@ import numpy as np
 import pandas as pd
 from coco_pipe.decoding import (
     ABMILClassifierConfig,
-    ClassicalModelConfig,
     CVConfig,
-    Experiment,
+    DecodingUnit,
     ExperimentConfig,
+    ExperimentResult,
     ReducerConfig,
-    TuningConfig,
-    rank_average,
+    execute_decoding_sweep_streaming,
     stack_oof_predictions,
 )
 from coco_pipe.io import DataContainer
+from coco_pipe.utils import resolve_n_jobs, slug
 from sklearn.model_selection import StratifiedKFold
 
-from eeg_adhd_epilepsy.analysis.ensemble import evaluate
+from eeg_adhd_epilepsy.analysis.dataset import condition_blocks
+from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
+from eeg_adhd_epilepsy.analysis.utils.decoding import (
+    ChildLevelPlan,
+    build_child_level_plan,
+    linear_experiment_config,
+    load_condition_scope,
+    oof_predictions,
+    resolve_decoding_paths,
+    scientific_config,
+)
+from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, evaluate, late_fusion
+from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 logger = logging.getLogger(__name__)
 
-CONDITIONS = ("EO_baseline", "EC_baseline")
-
-
-# ---------------------------------------------------------------- child-level blocks
-
-
-def child_blocks(X: np.ndarray, child: np.ndarray, condition: np.ndarray, name: str) -> dict:
-    """Per-child mean of ``X`` in EO and in EC (each child that has it), and EC - EO."""
-    frame = pd.DataFrame(np.asarray(X, dtype=float))
-    frame["child"], frame["condition"] = np.asarray(child).astype(str), np.asarray(condition)
-    means = {
-        c: g.drop(columns="condition").groupby("child").mean()
-        for c, g in frame.groupby("condition")
-    }
-    eo, ec = means[CONDITIONS[0]], means[CONDITIONS[1]]
-    both = eo.index.intersection(ec.index)
-    return {f"{name}_EO": eo, f"{name}_EC": ec, f"{name}_EC-EO": ec.loc[both] - eo.loc[both]}
-
-
-def _blocks_container(
-    blocks: dict[str, pd.DataFrame],
-    index: pd.Index,
-    fold_vals: np.ndarray | None = None,
-) -> DataContainer:
-    """Build a :class:`DataContainer` from *blocks* aligned to *index*."""
-    parts, labels = [], []
-    for name, block in blocks.items():
-        aligned = block.loc[index]
-        parts.append(aligned.to_numpy(dtype=float))
-        labels.extend([name] * aligned.shape[1])
-    X = np.hstack(parts)
-    coords: dict[str, Any] = {
-        "feature": np.array([f"f{j}" for j in range(X.shape[1])], dtype=object),
-        "feature_block": np.array(labels, dtype=object),
-    }
-    if fold_vals is not None:
-        coords["fold"] = np.asarray(fold_vals)
-    return DataContainer(X=X, dims=("obs", "feature"), coords=coords, ids=index.to_numpy())
-
-
-def _fold_array(
-    folds: list[tuple[np.ndarray, np.ndarray]] | pd.Series, index: pd.Index
-) -> np.ndarray:
-    """Convert outer fold splits or a fold Series into a ``PredefinedSplit`` fold array."""
-    if isinstance(folds, pd.Series):
-        return folds.loc[index].to_numpy(dtype=int)
-    arr = np.full(len(index), -1, dtype=int)
-    for k, (_, test) in enumerate(folds):
-        arr[test] = k
-    return arr
-
-
-def oof_predictions(res) -> pd.DataFrame:
-    """Out-of-fold predictions of a decoding result; a failed fit raises its error."""
-    errors = [r["error"] for r in res.raw.values() if "error" in r]
-    if errors:
-        raise RuntimeError(f"Decoding failed: {errors[0]}")
-    return res.get_predictions()
-
-
-def linear_experiment_config(
-    n_components: int | None | dict[str, int | None] = 10,
-    *,
-    cv: CVConfig | None = None,
-    return_estimator: bool = False,
-    seed: int = 0,
-) -> ExperimentConfig:
-    """Standardised (+ optional per-block PCA) LogisticRegression with inner AUC tuning."""
-    use_pca = (
-        any(v is not None for v in n_components.values())
-        if isinstance(n_components, dict)
-        else n_components is not None
-    )
-    return ExperimentConfig(
-        models={
-            "lr": ClassicalModelConfig(
-                estimator="LogisticRegression",
-                params={
-                    "solver": "lbfgs",
-                    "class_weight": "balanced",
-                    "max_iter": 5000,
-                    "random_state": seed,
-                },
-            )
-        },
-        grids={"lr": {"alpha": [1e3, 1e2, 1e1, 1.0, 1e-1]}},
-        cv=cv or CVConfig(strategy="predefined", fold_col="fold"),
-        tuning=TuningConfig(
-            enabled=True,
-            search_type="grid",
-            scoring="roc_auc",
-            n_jobs=1,
-            cv=CVConfig(strategy="stratified", n_splits=3, shuffle=True, random_state=seed),
-        ),
-        use_scaler=True,
-        reducer=ReducerConfig(enabled=use_pca, n_components=n_components, random_state=seed)
-        if use_pca
-        else ReducerConfig(enabled=False),
-        return_estimator=return_estimator,
-        metrics=["accuracy"],
-        n_jobs=1,
-        verbose=False,
-    )
-
-
-def linear_scores(
-    blocks: dict[str, pd.DataFrame],
-    y: pd.Series,
-    folds: list[tuple[np.ndarray, np.ndarray]] | pd.Series,
-    n_components: int | None | dict[str, int | None] = 10,
-    seed: int = 0,
-) -> pd.Series:
-    """Out-of-fold scores of a logistic regression on standardised (and PCA-reduced) blocks.
-
-    Each block is scaled, and reduced to ``n_components`` (``None``: kept whole; a dict gives
-    it per block name) on the training children only; the inverse regularisation is chosen
-    by inner CV on the AUC.
-    """
-    fold_vals = _fold_array(folds, y.index)
-    ids = y.index.to_numpy()
-    container = _blocks_container(blocks, y.index, fold_vals=fold_vals)
-    cfg = linear_experiment_config(n_components=n_components, seed=seed)
-    res = Experiment(cfg).run(container, y.to_numpy(), groups=ids, sample_ids=ids)
-    preds = oof_predictions(res)
-    return pd.Series(preds["y_proba_1"].to_numpy(), index=preds["SampleID"]).reindex(y.index)
-
-
-def late_fusion(scores: dict[str, pd.Series]) -> pd.Series:
-    """Mean rank (0-1) over the given out-of-fold score columns."""
-    return rank_average(scores)["score"]
-
-
-def stacked_scores(
-    inputs: dict[str, dict[str, pd.DataFrame]],
-    widths: dict[str, int | None],
-    labels: pd.Series,
-    fold: pd.Series,
-    seed: int = 0,
-) -> pd.Series:
-    """Out-of-fold scores of a combiner learnt on the inputs' own out-of-fold scores."""
-    specs = {}
-    for name, blocks in inputs.items():
-        have = labels.index
-        for frame in blocks.values():
-            have = have.intersection(frame.index)
-        specs[name] = (
-            _blocks_container(blocks, have),
-            linear_experiment_config(n_components=widths[name], seed=seed),
-        )
-    return stack_oof_predictions(specs, labels, fold, random_state=seed)
-
-
-# ---------------------------------------------------------------- attention pooling
-
-
-def attention_scores(
-    X: np.ndarray,
-    child: np.ndarray,
-    condition: np.ndarray,
-    y: pd.Series,
-    folds: list[tuple[np.ndarray, np.ndarray]] | pd.Series,
-    n_restarts: int = 3,
-    n_components: int = 32,
-    max_windows: int = 128,
-    max_epochs: int = 200,
-    patience: int = 20,
-) -> tuple[pd.Series, pd.DataFrame]:
-    """Out-of-fold scores of attention-based MIL over each child's windows.
-
-    Per fold, the windows are standardised and reduced by PCA on the training children, a
-    condition flag (EO / EC) is appended, and :class:`coco_pipe.decoding.ABMILClassifier`
-    is fitted with one bag per child. Also returns the attention weight of every window of
-    the test children (mean over restarts).
-    """
-    child_arr = np.asarray(child).astype(str)
-    cond_arr = np.asarray(condition)
-    is_ec = (cond_arr == CONDITIONS[1]).astype(np.float32)[:, None]
-    X_aug = np.hstack([np.asarray(X, dtype=np.float32), is_ec])
-    child_folds = pd.Series(_fold_array(folds, y.index), index=y.index)
-    cfg = ExperimentConfig(
-        models={
-            "attention": ABMILClassifierConfig(
-                n_restarts=n_restarts,
-                max_instances=max_windows,
-                max_epochs=max_epochs,
-                patience=patience,
-                random_state=0,
-            )
-        },
-        cv=CVConfig(strategy="predefined", fold_col="fold"),
-        use_scaler=True,
-        reducer=ReducerConfig(
-            enabled=True, n_components={"window": n_components, "is_ec": None}, random_state=0
-        ),
-        metrics=["accuracy"],
-        n_jobs=1,
-        verbose=False,
-    )
-    container = DataContainer(
-        X=X_aug,
-        dims=("obs", "feature"),
-        coords={
-            "feature": np.array([f"f{j}" for j in range(X_aug.shape[1])], dtype=object),
-            "feature_block": np.array(["window"] * (X_aug.shape[1] - 1) + ["is_ec"], dtype=object),
-            "fold": child_folds.loc[child_arr].to_numpy(),
-        },
-    )
-    res = Experiment(cfg).run(
-        container,
-        y.loc[child_arr].to_numpy(dtype=int),
-        groups=child_arr,
-        sample_ids=np.arange(len(child_arr)),
-    )
-    preds = oof_predictions(res)
-    raw = res.raw["attention"]
-    scores = preds.groupby("Group")["y_proba_1"].first().reindex(y.index)
-    weights = [
-        pd.DataFrame(
-            {
-                "child": child_arr[test_idx],
-                "window": test_idx,
-                "condition": cond_arr[test_idx],
-                "attention": meta["artifacts"]["attention"],
-            }
-        )
-        for test_idx, meta in zip(raw["indices"], raw["metadata"], strict=True)
-    ]
-    return scores, pd.concat(weights, ignore_index=True)
+Sources = dict[str, dict[str, pd.DataFrame]]  # source -> condition block -> children x features
+Saved = dict[str, tuple[Path, pd.DataFrame]]  # unit name -> output folder, row metadata
 
 
 # ---------------------------------------------------------------- data
 
 
-def _load_scope(config: dict, input_mode: str, condition: str, eval_spec: dict):
-    """Rows, children and binary labels of one condition for ``eval_spec``."""
-    from eeg_adhd_epilepsy.analysis.dataset import build_dataset
-    from eeg_adhd_epilepsy.analysis.utils.decoding import (
-        build_loader_args,
-        prepare_decoding_scope,
-        resolve_decoding_paths,
-    )
-
-    metadata = resolve_decoding_paths(config, input_mode=input_mode)[3]
-    loader_args = build_loader_args(config, input_mode=input_mode, layout_mode="flat")
-    container = build_dataset(loader_args, metadata, condition, target_col=None)
-    selected, y, _, meta, _ = prepare_decoding_scope(
-        container,
-        eval_spec,
-        scope=condition,
-        group_col=eval_spec.get("group_col", config.get("group_col", "patient_group_id")),
-        session_col=config.get("session_col", "session"),
-        subject_col=config["subject_col"],
-        requested_splits=5,
-    )
-    # binary targets are encoded with the positive class as 1
-    label = (np.asarray(y) == 1).astype(int)
-    return selected, meta["group_id"].astype(str).to_numpy(), label
-
-
 def _add_labels(labels: dict, children, label) -> None:
     """Add children's labels, refusing a child whose label differs between sources (their
     ids would then name different children)."""
-    for child, value in zip(children, label):
+    for child, value in zip(children, label, strict=True):
         if labels.setdefault(child, value) != value:
             raise ValueError(f"Child {child} has two labels: its ids differ between inputs.")
 
 
-def load_inputs(args) -> tuple[pd.Series, dict, dict, dict]:
-    """Labels per child, embedding windows per model, embedding and descriptor blocks."""
-    from eeg_adhd_epilepsy.analysis.utils.common import apply_family_qc_mask
-    from eeg_adhd_epilepsy.utils.config import resolve_cli_config
-
-    common = dict(
-        cohort_config=args.cohort_config,
-        matched=args.matched,
-        bids_root=args.bids_root,
-        desc=args.desc,
-        metadata=args.metadata,
-        derivative_root=str(args.output_dir),
-    )
-    labels, windows, blocks = {}, {}, {}
-    for model in args.models:
-        config = resolve_cli_config(
-            analysis_config=args.embeddings_config,
-            embedding_derivative_root=args.embedding_derivative_root,
-            embedding_model_key=model,
-            representation="epoch",
-            **common,
-        )
-        eval_spec = next(e for e in config["evals"] if e["name"] == args.target)
+def load_inputs(
+    config: Mapping[str, Any], plan: ChildLevelPlan
+) -> tuple[pd.Series, dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], Sources]:
+    """Labels per child, each model's windows (X, child, condition) and every source's
+    condition blocks (each model's embeddings; with a descriptor table, the descriptors
+    summarised over sensors and whole)."""
+    labels, windows, sources = {}, {}, {}
+    for model in plan.embedding_models:
+        scope_config = {**config, **config["embeddings"], "embedding_model_key": model}
         parts = []
-        for condition in CONDITIONS:
-            container, child, label = _load_scope(
-                config, "foundation_embeddings", condition, eval_spec
-            )
+        for condition in plan.conditions:
+            container, meta, label = load_condition_scope(scope_config, condition, plan.target)
+            child = meta["group_id"].astype(str).to_numpy()
             _add_labels(labels, child, label)
             X = np.asarray(container.X, dtype=np.float32).reshape(len(child), -1)
             parts.append((X, child, np.full(len(child), condition)))
             logger.info(
                 "%s %s: %d windows, %d children", model, condition, len(child), len(set(child))
             )
-        X, child, condition = (np.concatenate(p) for p in zip(*parts))
+        X, child, condition = (np.concatenate(p) for p in zip(*parts, strict=True))
         windows[model] = (X, child, condition)
-        blocks.update(child_blocks(X, child, condition, model))
-    descriptors = {}
-    if args.descriptor_table_path:
-        config = resolve_cli_config(
-            analysis_config=args.descriptors_config,
-            descriptor_table_path=str(args.descriptor_table_path),
-            representation="recording",
-            **common,
-        )
-        eval_spec = next(e for e in config["evals"] if e["name"] == args.target)
+        sources[model] = condition_blocks(X, child, condition, plan.conditions)
+    if config.get("descriptor_table_path"):
+        scope_config = {**config, **config["descriptors"]}
         frames, child, condition, measure = [], [], [], {}
-        for cond in CONDITIONS:
-            container, ids, label = _load_scope(config, "descriptors", cond, eval_spec)
-            # the descriptor QC, as for a flat unit of the classical decoding
-            container, keep = apply_family_qc_mask(
-                container, list(container.meta.get("family_qc_bad_ids", {})), config.get("qc")
-            )
+        for cond in plan.conditions:
+            container, meta, label = load_condition_scope(scope_config, cond, plan.target)
+            ids = meta["group_id"].astype(str).to_numpy()
+            # the descriptor QC of a flat unit of the classical decoding
+            container, keep = apply_unit_qc(container, container, scope_config)
             ids, label = ids[keep], label[keep]
             columns = container.coords["feature"]
             frames.append(pd.DataFrame(container.X, columns=columns))
-            measure.update(zip(columns, container.coords["feature_measure"]))
+            measure.update(zip(columns, container.coords["feature_measure"], strict=True))
             _add_labels(labels, ids, label)
             child.append(ids)
             condition.append(np.full(len(ids), cond))
@@ -379,119 +121,371 @@ def load_inputs(args) -> tuple[pd.Series, dict, dict, dict]:
         flat = flat.loc[:, flat.notna().all()]
         child, condition = np.concatenate(child), np.concatenate(condition)
         summary = flat.T.groupby(pd.Series(measure).loc[flat.columns].to_numpy()).mean().T
-        descriptors["summary"] = child_blocks(summary.to_numpy(), child, condition, "desc")
-        descriptors["pca"] = child_blocks(flat.to_numpy(), child, condition, "desc")
-    return pd.Series(labels, name="y"), windows, blocks, descriptors
+        sources["desc-summary"] = condition_blocks(
+            summary.to_numpy(), child, condition, plan.conditions
+        )
+        sources["desc-pca"] = condition_blocks(flat.to_numpy(), child, condition, plan.conditions)
+    return pd.Series(labels, name="y").sort_index().astype(int), windows, sources
 
 
-# ---------------------------------------------------------------- run
-
-
-CONDITION_SETS = {
-    "EO": ("EO",),
-    "EC": ("EC",),
-    "EC-EO": ("EC-EO",),
-    "EO+EC": ("EO", "EC"),
-    "EO+EC+diff": ("EO", "EC", "EC-EO"),
-}
-
-
-def run(labels, windows, blocks, descriptors, n_permutations=1000, n_restarts=3):
-    """Every combination, each on every child that has its inputs; returns scores, summary
-    and attention weights.
-    """
-    models = list(windows)
-    sources = {
-        m: {k.removeprefix(f"{m}_"): v for k, v in blocks.items() if k.startswith(f"{m}_")}
-        for m in models
-    }
-    for kind, desc in descriptors.items():
-        sources[f"desc-{kind}"] = {k.removeprefix("desc_"): v for k, v in desc.items()}
-    for source, frames in sources.items():
-        logger.info("%s children: %s", source, {c: len(f) for c, f in frames.items()})
-    labels = labels.sort_index().astype(int)
+def child_folds(labels: pd.Series, plan: ChildLevelPlan) -> pd.Series:
+    """One stratified split of all the children, shared by every unit."""
     fold = pd.Series(-1, index=labels.index)
-    splitter = StratifiedKFold(5, shuffle=True, random_state=0)
+    splitter = StratifiedKFold(plan.n_splits, shuffle=True, random_state=plan.random_state)
     for k, (_, test) in enumerate(splitter.split(np.zeros(len(labels)), labels)):
         fold.iloc[test] = k
-    logger.info("%d children (%.2f positive)", len(labels), labels.mean())
+    return fold
 
-    def fit(fused: dict, widths) -> pd.Series:
-        children = labels.index
-        for frame in fused.values():
-            children = children.intersection(frame.index)
-        return linear_scores(fused, labels.loc[children], fold.loc[children], widths)
 
-    def width(source):  # the summary descriptors enter whole, the rest reduced by PCA
-        return None if source == "desc-summary" else 10
+def blocks_container(blocks: dict[str, pd.DataFrame], index: pd.Index) -> DataContainer:
+    """The children of ``index`` with ``blocks`` side by side, labelled by block."""
+    X = np.hstack([block.loc[index].to_numpy(dtype=float) for block in blocks.values()])
+    labels = [name for name, block in blocks.items() for _ in range(block.shape[1])]
+    return DataContainer(
+        X=X,
+        dims=("obs", "feature"),
+        coords={
+            "feature": np.array([f"f{j}" for j in range(X.shape[1])], dtype=object),
+            "feature_block": np.array(labels, dtype=object),
+        },
+        ids=index.to_numpy(),
+    )
 
-    def pick(source, conditions):
-        return {f"{source}_{c}": sources[source][c] for c in conditions}
 
+# ---------------------------------------------------------------- units
+
+
+def _width(source: str, plan: ChildLevelPlan) -> int | None:
+    """The summary descriptors enter whole, every other block reduced by PCA."""
+    return None if source == "desc-summary" else plan.n_components
+
+
+def _pick(sources: Sources, source: str, conditions) -> dict[str, pd.DataFrame]:
+    return {f"{source}_{c}": sources[source][c] for c in conditions}
+
+
+def _unit(
+    name: str,
+    experiment_config: ExperimentConfig,
+    X: np.ndarray,
+    y: np.ndarray,
+    groups: np.ndarray,
+    sample_ids: np.ndarray,
+    metadata: pd.DataFrame,
+    feature_blocks: list[str],
+    config: Mapping[str, Any],
+    plan: ChildLevelPlan,
+    derivative_root: Path,
+) -> DecodingUnit:
+    method, conditions, source = name.split("|")
+    context = {
+        "scope": "child",
+        "target": plan.target["name"],
+        "input_mode": "child_level",
+        "unit_name": name,
+        "method": method,
+        "conditions": conditions,
+        "source": source,
+    }
+    # the child is the independent unit: its id is the subject, one session each
+    metadata = metadata.assign(Subject=metadata["group_id"], Session="child")
+    return DecodingUnit(
+        experiment_config=experiment_config,
+        X=X,
+        y=y,
+        output_dir=derivative_root / "artifacts" / "fits" / f"fit_{slug(name)}",
+        context=context,
+        run_config={**scientific_config(config), **context},
+        groups=groups,
+        feature_names=[f"{block}_{j}" for j, block in enumerate(feature_blocks)],
+        feature_blocks=feature_blocks,
+        sample_ids=sample_ids,
+        sample_metadata=metadata,
+        overwrite=bool(config["overwrite"]),
+        include_p_values=False,
+    )
+
+
+def linear_unit(
+    name: str,
+    blocks: dict[str, pd.DataFrame],
+    widths: dict[str, int | None],
+    labels: pd.Series,
+    fold: pd.Series,
+    config: Mapping[str, Any],
+    plan: ChildLevelPlan,
+    derivative_root: Path,
+) -> DecodingUnit:
+    """A logistic regression on ``blocks`` (each standardised and reduced to its width
+    inside the fold), on every child that has all of them."""
+    children = labels.index
+    for frame in blocks.values():
+        children = children.intersection(frame.index)
+    container = blocks_container(blocks, children)
+    ids = children.to_numpy().astype(str)
+    return _unit(
+        name,
+        linear_experiment_config(config, widths),
+        container.X,
+        labels.loc[children].to_numpy(dtype=int),
+        ids,
+        ids,
+        pd.DataFrame({"sample_id": ids, "group_id": ids, "fold": fold.loc[children].to_numpy()}),
+        list(container.coords["feature_block"]),
+        config,
+        plan,
+        derivative_root,
+    )
+
+
+def attention_unit(
+    name: str,
+    X: np.ndarray,
+    child: np.ndarray,
+    condition: np.ndarray,
+    labels: pd.Series,
+    fold: pd.Series,
+    config: Mapping[str, Any],
+    plan: ChildLevelPlan,
+    derivative_root: Path,
+) -> DecodingUnit:
+    """Attention-based MIL with one bag per child: per fold, the windows are standardised
+    and reduced by PCA on the training children, and a condition flag is appended."""
+    flag = (condition == plan.conditions[1]).astype(np.float32)[:, None]
+    X_aug = np.hstack([np.asarray(X, dtype=np.float32), flag])
+    attention = plan.attention
+    experiment_config = ExperimentConfig(
+        models={
+            "abmil": ABMILClassifierConfig(
+                n_restarts=int(attention["n_restarts"]),
+                max_instances=attention.get("max_instances"),
+                max_epochs=int(attention["max_epochs"]),
+                patience=int(attention["patience"]),
+                random_state=plan.random_state,
+            )
+        },
+        cv=CVConfig(strategy="predefined", fold_col="fold"),
+        use_scaler=True,
+        reducer=ReducerConfig(
+            enabled=True,
+            n_components={"window": int(attention["n_components"]), "condition": None},
+            random_state=plan.random_state,
+        ),
+        metrics=list(config.get("metrics", ["accuracy"])),
+        n_jobs=1,
+        verbose=False,
+    )
+    sample_ids = np.array([f"{c}|{cond}|{i}" for i, (c, cond) in enumerate(zip(child, condition))])
+    metadata = pd.DataFrame(
+        {
+            "sample_id": sample_ids,
+            "group_id": child,
+            "condition": condition,
+            "fold": fold.loc[child].to_numpy(),
+        }
+    )
+    return _unit(
+        name,
+        experiment_config,
+        X_aug,
+        labels.loc[child].to_numpy(dtype=int),
+        child,
+        sample_ids,
+        metadata,
+        ["window"] * (X_aug.shape[1] - 1) + ["condition"],
+        config,
+        plan,
+        derivative_root,
+    )
+
+
+def _short(condition: str) -> str:
+    return condition.split("_")[0]
+
+
+def unit_batches(
+    labels: pd.Series,
+    windows: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
+    sources: Sources,
+    fold: pd.Series,
+    config: Mapping[str, Any],
+    plan: ChildLevelPlan,
+    derivative_root: Path,
+    saved: Saved,
+) -> Iterator[list[DecodingUnit]]:
+    """The linear units (each source per condition set, and their early fusions), then
+    each model's attention units, recording each unit's output folder and rows in
+    ``saved`` (not its data, which is freed once its batch has run)."""
+    models = list(windows)
+    kinds = [s.removeprefix("desc-") for s in sources if s.startswith("desc-")]
     groups = [[m] for m in models] + ([models] if len(models) > 1 else [])
-    kinds = list(descriptors)
-    scores, single = {}, {}
-    for cname, conditions in CONDITION_SETS.items():
+    batch = []
+    for cname, conditions in plan.condition_sets.items():
         for source in sources:
-            single[source, cname] = fit(pick(source, conditions), width(source))
-            scores[f"mean|{cname}|{source}"] = single[source, cname]
+            name = f"mean|{cname}|{source}"
+            blocks = _pick(sources, source, conditions)
+            widths = dict.fromkeys(blocks, _width(source, plan))
+            batch.append(
+                linear_unit(name, blocks, widths, labels, fold, config, plan, derivative_root)
+            )
         for kind in [None, *kinds]:
             for group in groups:
                 if kind is None and len(group) == 1:
                     continue
                 parts = group + ([f"desc-{kind}"] if kind else [])
                 label = (group[0] if len(group) == 1 else "all") + (f"+desc-{kind}" if kind else "")
-                fused = {k: v for part in parts for k, v in pick(part, conditions).items()}
-                widths = {k: width(part) for part in parts for k in pick(part, conditions)}
-                scores[f"early|{cname}|{label}"] = fit(fused, widths)
-                scores[f"late|{cname}|{label}"] = late_fusion({p: single[p, cname] for p in parts})
-        logger.info("%s done", cname)
-
-    attention = {}
-    bags = {"EO": CONDITIONS[:1], "EC": CONDITIONS[1:], "EO+EC": CONDITIONS}
+                blocks = {
+                    k: v for part in parts for k, v in _pick(sources, part, conditions).items()
+                }
+                widths = {
+                    k: _width(part, plan)
+                    for part in parts
+                    for k in _pick(sources, part, conditions)
+                }
+                name = f"early|{cname}|{label}"
+                batch.append(
+                    linear_unit(name, blocks, widths, labels, fold, config, plan, derivative_root)
+                )
+    for unit in batch:
+        saved[unit.context["unit_name"]] = (Path(unit.output_dir), unit.sample_metadata)
+    yield batch
+    bags = {_short(c): [c] for c in plan.conditions}
+    bags["+".join(bags)] = list(plan.conditions)
     for model in models:
         X, child, condition = windows[model]
-        child = np.asarray(child).astype(str)
+        batch = []
         for bag, conditions in bags.items():
             rows = np.isin(child, labels.index) & np.isin(condition, conditions)
-            have = labels.index.intersection(pd.unique(child[rows]))
-            scores[f"attention|{bag}|{model}"], weights = attention_scores(
-                X[rows],
-                child[rows],
-                condition[rows],
-                labels.loc[have],
-                fold.loc[have],
-                n_restarts=n_restarts,
+            name = f"attention|{bag}|{model}"
+            batch.append(
+                attention_unit(
+                    name,
+                    X[rows],
+                    child[rows],
+                    condition[rows],
+                    labels,
+                    fold,
+                    config,
+                    plan,
+                    derivative_root,
+                )
             )
-            if bag == "EO+EC":
-                attention[model] = weights
-        logger.info("attention %s done", model)
+        for unit in batch:
+            saved[unit.context["unit_name"]] = (Path(unit.output_dir), unit.sample_metadata)
+        yield batch
 
-    headline = {f"{s}-{c}": single[s, c] for s in sources if s != "desc-pca" for c in ("EO", "EC")}
-    headline |= {f"attention-{m}": scores[f"attention|EO+EC|{m}"] for m in models}
-    scores["late|headline|every-input"] = late_fusion(headline)
 
-    # stacking: a combiner learns how much each input is worth (nested CV)
-    per_condition = {
-        f"{s}-{c}": (pick(s, (c,)), width(s))
+def _saved_result(output_dir: Path) -> ExperimentResult | None:
+    path = output_dir / "result.joblib"
+    return ExperimentResult.load(path) if path.exists() else None
+
+
+def unit_scores(output_dir: Path) -> pd.Series | None:
+    """A unit's out-of-fold score per child, from its saved fit (``None`` if it failed)."""
+    result = _saved_result(output_dir)
+    if result is None:
+        return None
+    scores = child_scores(oof_predictions(result))
+    return pd.Series(scores["score"].to_numpy(), index=scores["child"].astype(str))
+
+
+def attention_weights(output_dir: Path, meta: pd.DataFrame) -> pd.DataFrame:
+    """The attention weight of every window of the test children (mean over restarts)."""
+    raw = _saved_result(output_dir).raw["abmil"]
+    return pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "child": meta["group_id"].to_numpy()[test_idx],
+                    "window": test_idx,
+                    "condition": meta["condition"].to_numpy()[test_idx],
+                    "attention": fold_meta["artifacts"]["attention"],
+                }
+            )
+            for test_idx, fold_meta in zip(raw["indices"], raw["metadata"], strict=True)
+        ],
+        ignore_index=True,
+    )
+
+
+# ---------------------------------------------------------------- combinations
+
+
+def combinations(
+    scores: dict[str, pd.Series],
+    sources: Sources,
+    models: list[str],
+    labels: pd.Series,
+    fold: pd.Series,
+    config: Mapping[str, Any],
+    plan: ChildLevelPlan,
+) -> dict[str, pd.Series]:
+    """Late fusions (each child's mean rank over the sources' scores it has), the
+    pre-specified headline, and stacking (a combiner learnt on inner out-of-fold scores)."""
+    first, second = (_short(c) for c in plan.conditions)
+    kinds = [s.removeprefix("desc-") for s in sources if s.startswith("desc-")]
+    groups = [[m] for m in models] + ([models] if len(models) > 1 else [])
+    out = {}
+    for cname in plan.condition_sets:
+        for kind in [None, *kinds]:
+            for group in groups:
+                if kind is None and len(group) == 1:
+                    continue
+                parts = group + ([f"desc-{kind}"] if kind else [])
+                label = (group[0] if len(group) == 1 else "all") + (f"+desc-{kind}" if kind else "")
+                parts_scores = {p: scores.get(f"mean|{cname}|{p}") for p in parts}
+                if any(s is None for s in parts_scores.values()):
+                    logger.warning("late|%s|%s left out: a part failed", cname, label)
+                    continue
+                out[f"late|{cname}|{label}"] = late_fusion(parts_scores)
+
+    headline = {
+        f"{s}-{c}": scores.get(f"mean|{c}|{s}")
         for s in sources
         if s != "desc-pca"
-        for c in ("EO", "EC", "EC-EO")
+        for c in (first, second)
     }
-    for label, names in (
-        ("embeddings", [n for n in per_condition if not n.startswith("desc-")]),
-        ("every-input", list(per_condition)),
-    ):
-        if label == "every-input" and not descriptors:
-            continue
-        scores[f"stack|EO+EC+diff|{label}"] = stacked_scores(
-            {n: per_condition[n][0] for n in names},
-            {n: per_condition[n][1] for n in names},
+    headline |= {f"attention-{m}": scores.get(f"attention|{first}+{second}|{m}") for m in models}
+    if any(s is None for s in headline.values()):
+        logger.warning("The headline is left out: an input failed.")
+    else:
+        out["late|headline|every-input"] = late_fusion(headline)
+
+    per_condition = {
+        f"{s}-{c}": (_pick(sources, s, (c,)), _width(s, plan))
+        for s in sources
+        if s != "desc-pca"
+        for c in (first, second, f"{second}-{first}")
+    }
+    sets = {"embeddings": [n for n in per_condition if not n.startswith("desc-")]}
+    if kinds:
+        sets["every-input"] = list(per_condition)
+    for label, names in sets.items():
+        specs = {}
+        for name in names:
+            blocks, width = per_condition[name]
+            have = labels.index
+            for frame in blocks.values():
+                have = have.intersection(frame.index)
+            specs[name] = (
+                blocks_container(blocks, have),
+                linear_experiment_config(config, dict.fromkeys(blocks, width)),
+            )
+        out[f"stack|{first}+{second}+diff|{label}"] = stack_oof_predictions(
+            specs,
             labels,
             fold,
+            n_jobs=resolve_n_jobs(int(config["n_jobs"])),
+            random_state=plan.random_state,
         )
         logger.info("stacking %s done", label)
+    return out
 
+
+def score_table(
+    scores: dict[str, pd.Series], labels: pd.Series, n_permutations: int
+) -> tuple[pd.DataFrame, dict[str, dict[str, float]]]:
+    """Every score per child, and each score evaluated on the children it scores."""
     table = pd.DataFrame(scores).assign(y=labels).dropna(how="all", subset=list(scores))
     summary = {}
     for name in scores:
@@ -500,49 +494,118 @@ def run(labels, windows, blocks, descriptors, n_permutations=1000, n_restarts=3)
             {"child": table.index[rows], "y": table["y"][rows], "score": table[name][rows]}
         )
         summary[name] = evaluate(frame, n_permutations=n_permutations)
-    return table, summary, attention
+    return table, summary
+
+
+# ---------------------------------------------------------------- run
+
+
+def run(config: dict[str, Any]) -> Path:
+    config = {
+        "session_col": "session",
+        "n_jobs": -1,
+        "verbose": False,
+        "overwrite": False,
+        **config,
+    }
+    plan = build_child_level_plan(config)
+    _, derivative_root, _, _, config_hash, _, _ = resolve_decoding_paths(
+        config, input_mode="child_level"
+    )
+    labels, windows, sources = load_inputs(config, plan)
+    for source, frames in sources.items():
+        logger.info("%s children: %s", source, {c: len(f) for c, f in frames.items()})
+    logger.info("%d children (%.2f positive)", len(labels), labels.mean())
+    fold = child_folds(labels, plan)
+
+    saved: Saved = {}
+    failures: list[dict[str, Any]] = []
+    execute_decoding_sweep_streaming(
+        unit_batches(labels, windows, sources, fold, config, plan, derivative_root, saved),
+        failures,
+        config=config,
+        output_root=derivative_root,
+        results_filename="sweep_results.csv",
+        run_metadata={
+            "dataset_name": config["dataset_name"],
+            "input_mode": "child_level",
+            "config_hash": config_hash,
+            "run_variant": derivative_root.name,
+        },
+    )
+    if len({output_dir for output_dir, _ in saved.values()}) != len(saved):
+        raise RuntimeError("Two child-level units share an output folder.")
+    scores = {}
+    for name, (output_dir, _) in saved.items():
+        score = unit_scores(output_dir)
+        if score is None:
+            logger.warning("%s failed and is left out (see sweep_results.csv).", name)
+        else:
+            scores[name] = score
+    scores |= combinations(scores, sources, list(windows), labels, fold, config, plan)
+    table, summary = score_table(scores, labels, plan.n_permutations)
+
+    table.to_csv(derivative_root / "scores.csv", index_label="child")
+    (derivative_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    first, second = (_short(c) for c in plan.conditions)
+    for model in windows:
+        name = f"attention|{first}+{second}|{model}"
+        if name in scores:
+            attention_weights(*saved[name]).to_csv(
+                derivative_root / f"attention_{model}.csv", index=False
+            )
+    for name, r in sorted(summary.items(), key=lambda item: -item[1]["auc"]):
+        logger.info(
+            "%-45s AUC %.3f [%.3f-%.3f] p %.4f BA %.3f n %d",
+            name,
+            r["auc"],
+            r["auc_ci_low"],
+            r["auc_ci_high"],
+            r["auc_p"],
+            r["balanced_accuracy_median_split"],
+            r["n_children"],
+        )
+    return derivative_root
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--cohort_config", required=True)
-    parser.add_argument("--matched", action="store_true")
-    parser.add_argument("--desc", default="base", choices=["base", "baserejected"])
-    parser.add_argument("--target", default="med_adhd_vs_ctrl")
-    parser.add_argument("--models", nargs="+", default=["cbramod", "labram", "reve", "luna"])
+    parser.add_argument("--cohort_config", required=True, help="Cohort config (configs/cohorts/).")
+    parser.add_argument(
+        "--analysis_config",
+        required=True,
+        help="Analysis config (configs/analyses/decoding/child_level.yaml).",
+    )
+    parser.add_argument("--matched", action="store_true", help="Match the cohort's groups.")
     parser.add_argument("--bids_root", default=None)
     parser.add_argument("--metadata", default=None)
+    parser.add_argument("--desc", default="base", choices=["base", "baserejected"])
+    parser.add_argument("--target", default=None, help="Override the config's target eval.")
     parser.add_argument("--embedding_derivative_root", required=True)
     parser.add_argument(
         "--descriptor_table_path", default=None, help="sensor_recording_features.parquet"
     )
-    parser.add_argument(
-        "--embeddings_config", default="configs/analyses/decoding/foundation_embeddings.yaml"
-    )
-    parser.add_argument("--descriptors_config", default="configs/analyses/decoding/classical.yaml")
-    parser.add_argument("--n_permutations", type=int, default=1000)
-    parser.add_argument("--n_restarts", type=int, default=3)
-    parser.add_argument("--n_threads", type=int, default=None)
-    parser.add_argument("--output_dir", type=Path, required=True)
+    parser.add_argument("--derivative_root", default=None, help="Decoding output root.")
+    parser.add_argument("--n_jobs", type=int, default=None)
+    parser.add_argument("--overwrite", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    if args.n_threads:
-        import torch
-
-        torch.set_num_threads(args.n_threads)
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    table, summary, attention = run(*load_inputs(args), args.n_permutations, args.n_restarts)
-    table.to_csv(args.output_dir / "scores.csv", index_label="child")
-    for model, frame in attention.items():
-        frame.to_csv(args.output_dir / f"attention_{model}.csv", index=False)
-    text = json.dumps(summary, indent=2)
-    (args.output_dir / "summary.json").write_text(text + "\n")
-    for name, r in sorted(summary.items(), key=lambda item: -item[1]["auc"]):
-        auc = (
-            f"AUC {r['auc']:.3f} [{r['auc_ci_low']:.3f}-{r['auc_ci_high']:.3f}] p {r['auc_p']:.4f}"
+    run(
+        resolve_cli_config(
+            cohort_config=args.cohort_config,
+            analysis_config=args.analysis_config,
+            matched=args.matched,
+            bids_root=args.bids_root,
+            metadata=args.metadata,
+            desc=args.desc,
+            target=args.target,
+            embedding_derivative_root=args.embedding_derivative_root,
+            descriptor_table_path=args.descriptor_table_path,
+            derivative_root=args.derivative_root,
+            n_jobs=args.n_jobs,
+            overwrite=args.overwrite,
         )
-        ba = r["balanced_accuracy_median_split"]
-        print(f"{name:45s} {auc} BA {ba:.3f} n {r['n_children']}")
+    )
 
 
 if __name__ == "__main__":

@@ -89,7 +89,7 @@ COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets 
 | 16 | `16_submit_compare_classical_decode.sh` | aggregate stage-15 decoding results | single (run after stage 15) |
 | 17 | `17_submit_foundation_decode.sh` | direct foundation decoding | array (per model, GPU) |
 | 18 | `18_submit_compare_foundation_decode.sh` | aggregate stage-17 decoding results | single (run after stage 17) |
-| 19 | `19_submit_child_level.sh` | child-level decoding (mean / attention pooling, descriptor fusion) | single (after stages 08 and 06) |
+| 19 | `19_submit_child_level.sh` | child-level decoding (mean / attention pooling, descriptor fusion, stacking; each model a resumable unit) | single (after stages 08 and 06) |
 | 20 | `20_submit_main_decoding.sh` | stages 15–18 one-cohort integration runner | single (CPU/GPU branches via `sbatch`) |
 | 22 | `22_submit_medication_contrast.sh` | medication contrasts (unmedicated vs medicated ADHD against controls, normalisation axis, drugs) | array (per pooled family / stratum config × matching scheme) |
 

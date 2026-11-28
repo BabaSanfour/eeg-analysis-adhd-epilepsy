@@ -1,0 +1,81 @@
+# Child-level decoding: one example per child, from all of its windows (child_level.py).
+# Every method is decoded on the same stratified folds of the children; the methods and
+# the pre-specified headline are defined in docs/methods.md.
+
+target: med_adhd_vs_ctrl
+
+embedding_models: [cbramod, labram, reve, luna]
+
+# How each input is loaded (merged over this config for its scopes).
+embeddings:
+  input_mode: foundation_embeddings
+  representation: epoch
+descriptors: # used when --descriptor_table_path is given
+  input_mode: descriptors
+  representation: recording
+  location_statistic: mean
+  qc:
+    column_prune:
+      enabled: true
+      max_missing_rate: 0.2
+      drop_constant: true
+      max_row_drop_rate: 0.01
+    outlier:
+      z_threshold: 5.0
+      group_by: measure
+      epoch_outlier_fraction: 0.3
+      subject_outlier_fraction: 0.2
+      unit_outlier_group_fraction: 0.2
+    min_obs: 3
+
+# Blocks of the two cohort conditions decoded together (EC-EO: their difference).
+condition_sets:
+  EO: [EO]
+  EC: [EC]
+  EC-EO: [EC-EO]
+  EO+EC: [EO, EC]
+  EO+EC+diff: [EO, EC, EC-EO]
+
+# Fold-local PCA size of each block (the summary descriptors enter whole).
+reducer:
+  n_components: 10
+
+# Attention-based MIL over each child's windows (EO, EC and EO+EC bags).
+attention:
+  n_components: 32
+  max_instances: 128
+  n_restarts: 3
+  max_epochs: 200
+  patience: 20
+
+models:
+  logreg:
+    estimator: LogisticRegression
+    params:
+      solver: lbfgs
+      class_weight: balanced
+      max_iter: 5000
+    grid:
+      alpha: [1000.0, 100.0, 10.0, 1.0, 0.1]
+
+tuning:
+  enabled: true
+  scoring: roc_auc
+  n_splits: 3
+
+cv:
+  n_splits: 5
+
+n_permutations: 1000
+
+metrics:
+  - accuracy
+  - roc_auc
+
+session_col: session
+subject_col: subject
+task: clinical
+random_state: 0
+n_jobs: -1
+verbose: false
+overwrite: false

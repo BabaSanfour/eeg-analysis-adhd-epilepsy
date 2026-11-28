@@ -2,7 +2,7 @@
 
 Small utilities plus a thin re-export layer over coco-pipe decoding primitives,
 together with the sweep-preparation and result-summarization logic shared by the
-classical and foundation decoding entry points.
+classical, foundation, child-level and medication-contrast entry points.
 """
 
 from __future__ import annotations
@@ -13,9 +13,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from coco_pipe.decoding import (
     ClassicalModelConfig,
+    CVConfig,
+    ExperimentConfig,
+    ReducerConfig,
+    TuningConfig,
     prepare_target,
     redact_sensitive,
     safe_group_n_splits,
@@ -313,6 +318,206 @@ def build_classical_plan(config: Mapping[str, Any]) -> ClassicalPlan:
     )
 
 
+def load_condition_scope(
+    config: Mapping[str, Any], condition: str, eval_spec: Mapping[str, Any]
+) -> tuple[DataContainer, pd.DataFrame, np.ndarray]:
+    """One condition's rows for ``eval_spec``, loaded as classical decoding loads them.
+
+    Returns the selected container, its decoding metadata (``group_id`` is the child) and
+    the binary labels (the positive class as 1).
+    """
+    from eeg_adhd_epilepsy.analysis.dataset import build_dataset
+
+    input_mode = config["input_mode"]
+    metadata = resolve_decoding_paths(config, input_mode=input_mode)[3]
+    loader_args = build_loader_args(config, input_mode=input_mode, layout_mode="flat")
+    container = build_dataset(loader_args, metadata, condition, target_col=None)
+    selected, y, _, meta, _ = prepare_decoding_scope(
+        container,
+        eval_spec,
+        scope=condition,
+        group_col=eval_spec.get("group_col", config.get("group_col", "patient_group_id")),
+        session_col=config.get("session_col", "session"),
+        subject_col=config["subject_col"],
+        requested_splits=int(config.get("cv", {}).get("n_splits", 5)),
+    )
+    return selected, meta, (np.asarray(y) == 1).astype(int)
+
+
+def oof_predictions(result: Any) -> pd.DataFrame:
+    """Out-of-fold predictions of a decoding result; a failed fit raises its error."""
+    errors = [r["error"] for r in result.raw.values() if "error" in r]
+    if errors:
+        raise RuntimeError(f"Decoding failed: {errors[0]}")
+    return result.get_predictions()
+
+
+def linear_experiment_config(
+    config: Mapping[str, Any],
+    n_components: int | None | dict[str, int | None],
+    *,
+    cv: CVConfig | None = None,
+    return_estimator: bool = False,
+) -> ExperimentConfig:
+    """The config's one classical model on standardised, optionally PCA-reduced features.
+
+    ``n_components`` is one PCA size, one per feature block, or ``None`` (no PCA). The
+    model's grid is tuned by an inner stratified CV (``tuning``); the outer CV defaults to
+    the predefined ``fold`` column.
+    """
+    (name, spec), *rest = dict(config["models"]).items()
+    if rest:
+        raise ValueError("A linear decoding config must define exactly one model.")
+    seed = int(config["random_state"])
+    tuning = dict(config.get("tuning") or {})
+    grid = dict(spec.get("grid") or {})
+    sizes = n_components.values() if isinstance(n_components, dict) else [n_components]
+    use_pca = any(size is not None for size in sizes)
+    return ExperimentConfig(
+        models={
+            name: ClassicalModelConfig(
+                estimator=spec["estimator"],
+                params={**dict(spec.get("params", {})), "random_state": seed},
+            )
+        },
+        grids={name: grid} if grid else None,
+        cv=cv or CVConfig(strategy="predefined", fold_col="fold"),
+        tuning=TuningConfig(
+            enabled=True,
+            search_type="grid",
+            scoring=tuning.get("scoring", "roc_auc"),
+            n_jobs=1,
+            cv=CVConfig(
+                strategy="stratified",
+                n_splits=int(tuning.get("n_splits", 3)),
+                shuffle=True,
+                random_state=seed,
+            ),
+        )
+        if grid and tuning.get("enabled", True)
+        else TuningConfig(enabled=False),
+        use_scaler=True,
+        reducer=ReducerConfig(enabled=True, n_components=n_components, random_state=seed)
+        if use_pca
+        else ReducerConfig(enabled=False),
+        return_estimator=return_estimator,
+        metrics=list(config.get("metrics", ["accuracy"])),
+        n_jobs=1,
+        verbose=False,
+    )
+
+
+def _eval_spec(config: Mapping[str, Any]) -> dict[str, Any]:
+    target = str(config["target"])
+    for spec in config["evals"]:
+        if spec["name"] == target:
+            return dict(spec)
+    raise ValueError(f"target '{target}' is not one of the cohort's evals.")
+
+
+def _two_conditions(config: Mapping[str, Any]) -> list[str]:
+    conditions = require_config(dict(config), "conditions", expected_type=list, cast_str=True)
+    if len(conditions) != 2:
+        raise ValueError(f"Child-level analyses need two conditions (EO, EC); got {conditions}.")
+    return conditions
+
+
+@dataclass
+class ChildLevelPlan:
+    """Validated plan of a child-level decoding run (see ``child_level.py``)."""
+
+    target: dict[str, Any]
+    conditions: list[str]
+    embedding_models: list[str]
+    condition_sets: dict[str, list[str]]
+    n_components: int | None
+    attention: dict[str, Any]
+    n_splits: int
+    n_permutations: int
+    random_state: int
+
+
+def build_child_level_plan(config: Mapping[str, Any]) -> ChildLevelPlan:
+    """Validate config into a :class:`ChildLevelPlan` (raises on bad input)."""
+    conditions = _two_conditions(config)
+    first, second = (c.split("_")[0] for c in conditions)
+    blocks = {first, second, f"{second}-{first}"}
+    condition_sets = {
+        str(name): [str(c) for c in parts]
+        for name, parts in require_config(dict(config), "condition_sets", dict).items()
+    }
+    for name, parts in condition_sets.items():
+        if unknown := set(parts) - blocks:
+            raise ValueError(f"condition set {name} names unknown blocks {sorted(unknown)}.")
+    linear_experiment_config(config, None)  # one model, valid config
+    return ChildLevelPlan(
+        target=_eval_spec(config),
+        conditions=conditions,
+        embedding_models=require_config(
+            dict(config), "embedding_models", expected_type=list, cast_str=True
+        ),
+        condition_sets=condition_sets,
+        n_components=(config.get("reducer") or {}).get("n_components"),
+        attention=dict(require_config(dict(config), "attention", expected_type=dict)),
+        n_splits=int(config.get("cv", {}).get("n_splits", 5)),
+        n_permutations=int(config.get("n_permutations", 1000)),
+        random_state=int(config["random_state"]),
+    )
+
+
+@dataclass
+class MedicationContrastPlan:
+    """Validated plan of a medication-contrast run (see ``medication_contrast.py``)."""
+
+    config: dict[str, Any]
+    target: dict[str, Any]
+    conditions: list[str]
+    embedding_models: list[str]
+    groups: dict[str, dict[str, list[Any]]]
+    drugs: dict[str, dict[str, list[Any]]]
+    covariates: list[str]
+    match: list[str]
+    control_ratio: int
+    min_group: int
+    n_draws: int
+    n_repeats: int
+    n_components: int | None
+    random_state: int
+
+
+def build_medication_contrast_plan(config: Mapping[str, Any]) -> MedicationContrastPlan:
+    """Validate config into a :class:`MedicationContrastPlan` (raises on bad input)."""
+    groups = dict(require_config(dict(config), "groups", expected_type=dict))
+    if missing := {"control", "unmedicated", "medicated"} - set(groups):
+        raise ValueError(f"groups must define {sorted(missing)}.")
+    drugs = dict(require_config(dict(config), "drugs", expected_type=dict))
+    if len(drugs) != 2:
+        raise ValueError(f"drugs must define two drugs; got {sorted(drugs)}.")
+    linear_experiment_config(config, None)  # one model, valid config
+    covariates = [str(c) for c in require_config(dict(config), "covariates", expected_type=list)]
+    match = [str(c) for c in config.get("match", covariates) or []]
+    if unknown := set(match) - set(covariates):
+        raise ValueError(f"match names covariates {sorted(unknown)} not in covariates.")
+    return MedicationContrastPlan(
+        config=dict(config),
+        target=_eval_spec(config),
+        conditions=_two_conditions(config),
+        embedding_models=require_config(
+            dict(config), "embedding_models", expected_type=list, cast_str=True
+        ),
+        groups=groups,
+        drugs=drugs,
+        covariates=covariates,
+        match=match,
+        control_ratio=int(config.get("control_ratio", 2)),
+        min_group=int(config.get("min_group", 20)),
+        n_draws=int(config.get("n_draws", 100)),
+        n_repeats=int(config.get("n_repeats", 3)),
+        n_components=(config.get("reducer") or {}).get("n_components"),
+        random_state=int(config["random_state"]),
+    )
+
+
 def build_loader_args(
     config: Mapping[str, Any],
     *,
@@ -375,9 +580,16 @@ def build_loader_args(
 
 
 __all__ = [
+    "ChildLevelPlan",
     "ClassicalPlan",
+    "MedicationContrastPlan",
+    "build_child_level_plan",
     "build_classical_plan",
     "build_loader_args",
+    "build_medication_contrast_plan",
+    "linear_experiment_config",
+    "load_condition_scope",
+    "oof_predictions",
     "foundation_provenance",
     "prepare_decoding_scope",
     "resolve_decoding_paths",

@@ -576,7 +576,7 @@ wheels = [
 [[package]]
 name = "coco-pipe"
 version = "0.0.3"
-source = { git = "https://github.com/BabaSanfour/coco-pipe.git?rev=feat%2Fanalysis-unification#dcbffdac0f325ddc1cd3d17ab0d5650b94c9e72a" }
+source = { git = "https://github.com/BabaSanfour/coco-pipe.git?rev=feat%2Fanalysis-unification#1688aedabf419b64db80ee20c8df0dbe549a6f82" }
 dependencies = [
     { name = "filelock" },
     { name = "h5netcdf", extra = ["h5py"] },

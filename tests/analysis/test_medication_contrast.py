@@ -1,13 +1,34 @@
+import json
+
 import numpy as np
 import pandas as pd
+import yaml
 
+from eeg_adhd_epilepsy.analysis import medication_contrast
+from eeg_adhd_epilepsy.analysis.dataset import matched_draw
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
-    COVARIATES,
     _drug_transfer,
-    matched_draw,
-    run,
-    widen_cohort,
+    contrasts,
+    widen_group_filters,
 )
+from eeg_adhd_epilepsy.analysis.utils.decoding import build_medication_contrast_plan
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
+
+CONFIG = "configs/analyses/decoding/medication_contrast.yaml"
+COVARIATES = ["epilepsy", "autism", "age_group", "sex"]
+
+
+def _config(**overrides):
+    config = load_yaml_config(CONFIG) | {
+        "conditions": ["EO_baseline", "EC_baseline"],
+        "evals": [{"name": "med_adhd_vs_ctrl", "target_col": "diagnosis"}],
+        "n_repeats": 1,
+    }
+    return config | overrides
+
+
+def _plan(**overrides):
+    return build_medication_contrast_plan(_config(**overrides))
 
 
 def _children(seed=0, drug_shift=(0.3, 0.3)):
@@ -48,17 +69,33 @@ def test_matched_draw_copies_the_reference_make_up():
     _, meta = _children()
     reference = meta[meta.psychostimulant_category == "unmedicated"]
     pool = meta[meta.psychostimulant == "1"]
-    chosen = matched_draw(pool, reference, np.random.default_rng(0))
+    chosen = matched_draw(pool, reference, np.random.default_rng(0), COVARIATES)
     assert chosen.is_unique and chosen.isin(pool.index).all()
     pd.testing.assert_series_equal(
-        meta.loc[chosen].groupby(list(COVARIATES)).size(),
-        reference.groupby(list(COVARIATES)).size(),
+        meta.loc[chosen].groupby(COVARIATES).size(),
+        reference.groupby(COVARIATES).size(),
     )
 
 
-def test_run_finds_that_medication_brings_children_towards_controls():
+def test_run_finds_that_medication_brings_children_towards_controls(tmp_path, monkeypatch):
     blocks, meta = _children()
-    summary, draws = run(blocks, meta, n_draws=5, n_repeats=1)
+    monkeypatch.setattr(medication_contrast, "load_children", lambda config, plan: (blocks, meta))
+    config = _config(
+        n_draws=5,
+        dataset_name="pooled_02",
+        bids_root=str(tmp_path),
+        derivative_root=str(tmp_path / "decoding"),
+        group_filters=[
+            {"adhd": [0], "psychostimulant": [0]},
+            {"adhd": [1], "psychostimulant": [1]},
+        ],
+    )
+    root = medication_contrast.run(config)
+    summary = json.loads((root / "summary.json").read_text())
+    draws = pd.read_csv(root / "draws.csv")
+    # the cohort as run: every ADHD child
+    used = yaml.safe_load((root / "config_used.yaml").read_text())
+    assert used["group_filters"][1] == {"adhd": [1]}
     unmedicated = summary["unmedicated_vs_control"]
     assert unmedicated["reference_auc"]["median"] > 0.75 > unmedicated["drawn_auc"]["95"][1]
     assert unmedicated["share_of_draws_reference_higher"] == 1.0
@@ -73,20 +110,18 @@ def test_run_finds_that_medication_brings_children_towards_controls():
     assert len(draws) == 5 and "normalisation_index" in draws
 
 
-def test_widen_cohort_keeps_every_adhd_child_and_the_family_filters():
-    source = {
-        "dataset_name": "pooled_02",
-        "group_filters": [
+def test_widen_group_filters_keeps_every_adhd_child_and_the_family_filters():
+    source = _config(
+        group_filters=[
             {"adhd": [0], "psychostimulant": [0], "epilepsy": [0]},
             {"adhd": [1], "psychostimulant": [1], "epilepsy": [0]},
-        ],
-    }
-    out = widen_cohort(source)
+        ]
+    )
+    out = widen_group_filters(source)
     assert out["group_filters"] == [
         {"adhd": [0], "psychostimulant": [0], "epilepsy": [0]},
         {"adhd": [1], "epilepsy": [0]},
     ]
-    assert out["dataset_name"] == "contrast_pooled_02"
     # Does not mutate the input config in place
     assert source["group_filters"][1]["psychostimulant"] == [1]
 
@@ -94,7 +129,7 @@ def test_widen_cohort_keeps_every_adhd_child_and_the_family_filters():
 def test_run_skips_contrasts_whose_groups_are_too_small():
     blocks, meta = _children()
     meta = meta.drop(meta.index[meta.psychostimulant_category == "unmedicated"][5:])
-    summary, _ = run(blocks, meta, n_draws=2, n_repeats=1)
+    summary, _ = contrasts(blocks, meta, _plan(n_draws=2))
     assert "skipped" in summary["unmedicated_vs_control"] and "skipped" in summary["axis"]
     assert "skipped" in summary["transfer"]
     assert "difference" in summary["lisdexamfetamine_vs_control"]
@@ -111,11 +146,9 @@ def test_drug_transfer_tells_a_shared_signal_from_a_drug_specific_one():
             ids["Lisdexamfetamine"],
             ids["Methylphenidate"],
             ids["control"],
-            n_draws=3,
-            n_repeats=1,
-            seed=0,
-            n_jobs=1,
-            covariates=COVARIATES,
+            _plan(n_draws=3),
+            1,
+            ("lisdexamfetamine", "methylphenidate"),
         )
         return summary["methylphenidate_on_lisdexamfetamine_axis_index"]["median"]
 
@@ -131,5 +164,5 @@ def test_unmatched_draws_are_random_draws_of_the_reference_size():
     chosen = matched_draw(pool, reference, np.random.default_rng(0), covariates=(), ratio=2)
     assert len(chosen) == 2 * len(reference) and chosen.is_unique
     blocks, meta = _children()
-    summary, _ = run(blocks, meta, n_draws=2, n_repeats=1, covariates=())
+    summary, _ = contrasts(blocks, meta, _plan(n_draws=2, match=[]))
     assert summary["matched_on"] == [] and "difference" in summary["unmedicated_vs_control"]

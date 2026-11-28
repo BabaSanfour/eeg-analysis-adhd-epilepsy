@@ -43,9 +43,8 @@ from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.analysis.dataset import build_dataset
 from eeg_adhd_epilepsy.analysis.utils.common import (
-    apply_family_qc_mask,
+    apply_unit_qc,
     container_pool_spec,
-    families_for_analysis_unit,
     pool_containers_streaming,
     require_config,
 )
@@ -494,13 +493,8 @@ def _enumerate_scope(
                 continue
 
             for unit in analysis_units:
-                families = families_for_analysis_unit(
-                    target_container,
-                    unit,
-                    config.get("descriptor_families"),
-                )
-                unit_container, keep_indices = apply_family_qc_mask(
-                    unit["container"], families, config.get("qc")
+                unit_container, keep_indices = apply_unit_qc(
+                    target_container, unit["container"], config, unit.get("family")
                 )
                 unit["container"] = unit_container
                 unit_y = pd.Series(y).iloc[keep_indices].reset_index(drop=True)
