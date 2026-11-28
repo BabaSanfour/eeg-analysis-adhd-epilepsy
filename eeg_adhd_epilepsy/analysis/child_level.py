@@ -29,8 +29,21 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from coco_pipe.decoding import (
+    ClassicalModelConfig,
+    CVConfig,
+    Experiment,
+    ExperimentConfig,
+    ReducerConfig,
+    TuningConfig,
+    ensemble_predictions,
+    register_estimator,
+    register_estimator_spec,
+    stack_oof_predictions,
+)
+from coco_pipe.decoding._specs import ESTIMATOR_SPECS, EstimatorSpec
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.decomposition import PCA
-from sklearn.linear_model import LogisticRegressionCV
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import make_pipeline
@@ -41,6 +54,7 @@ from eeg_adhd_epilepsy.analysis.ensemble import evaluate
 logger = logging.getLogger(__name__)
 
 CONDITIONS = ("EO_baseline", "EC_baseline")
+_MIL_ESTIMATOR_NAME = "GatedAttentionMIL"
 
 
 # ---------------------------------------------------------------- child-level blocks
@@ -59,10 +73,79 @@ def child_blocks(X: np.ndarray, child: np.ndarray, condition: np.ndarray, name: 
     return {f"{name}_EO": eo, f"{name}_EC": ec, f"{name}_EC-EO": ec.loc[both] - eo.loc[both]}
 
 
+def _concat_blocks(
+    blocks: dict[str, pd.DataFrame], index: pd.Index
+) -> tuple[pd.DataFrame, list[str]]:
+    """Horizontally concatenate *blocks* aligned to *index* with per-column block labels."""
+    parts, labels = [], []
+    for name, block in blocks.items():
+        aligned = block.loc[index]
+        parts.append(aligned.to_numpy(dtype=float))
+        labels.extend([name] * aligned.shape[1])
+    return pd.DataFrame(np.hstack(parts), index=index), labels
+
+
+def _fold_array(
+    folds: list[tuple[np.ndarray, np.ndarray]] | pd.Series, index: pd.Index
+) -> np.ndarray:
+    """Convert outer fold splits or a fold Series into a ``PredefinedSplit`` fold array."""
+    if isinstance(folds, pd.Series):
+        return folds.loc[index].to_numpy(dtype=int)
+    arr = np.full(len(index), -1, dtype=int)
+    for k, (_, test) in enumerate(folds):
+        arr[test] = k
+    return arr
+
+
+def linear_experiment_config(
+    n_components: int | None | dict[str, int | None] = 10,
+    *,
+    cv: CVConfig | None = None,
+    return_estimator: bool = False,
+    seed: int = 0,
+) -> ExperimentConfig:
+    """Standardised (+ optional per-block PCA) LogisticRegression with inner AUC tuning."""
+    use_pca = (
+        any(v is not None for v in n_components.values())
+        if isinstance(n_components, dict)
+        else n_components is not None
+    )
+    return ExperimentConfig(
+        models={
+            "lr": ClassicalModelConfig(
+                estimator="LogisticRegression",
+                params={
+                    "solver": "lbfgs",
+                    "class_weight": "balanced",
+                    "max_iter": 5000,
+                    "random_state": seed,
+                },
+            )
+        },
+        grids={"lr": {"alpha": [1e3, 1e2, 1e1, 1.0, 1e-1]}},
+        cv=cv or CVConfig(strategy="predefined", fold_col="fold"),
+        tuning=TuningConfig(
+            enabled=True,
+            search_type="grid",
+            scoring="roc_auc",
+            n_jobs=1,
+            cv=CVConfig(strategy="stratified", n_splits=3, shuffle=True, random_state=seed),
+        ),
+        use_scaler=True,
+        reducer=ReducerConfig(enabled=use_pca, n_components=n_components, random_state=seed)
+        if use_pca
+        else ReducerConfig(enabled=False),
+        return_estimator=return_estimator,
+        metrics=["accuracy"],
+        n_jobs=1,
+        verbose=False,
+    )
+
+
 def linear_scores(
     blocks: dict[str, pd.DataFrame],
     y: pd.Series,
-    folds: list[tuple[np.ndarray, np.ndarray]],
+    folds: list[tuple[np.ndarray, np.ndarray]] | pd.Series,
     n_components: int | None | dict[str, int | None] = 10,
     seed: int = 0,
 ) -> pd.Series:
@@ -72,32 +155,30 @@ def linear_scores(
     it per block name) on the training children only; the inverse regularisation is chosen
     by inner CV on the AUC.
     """
-    scores = pd.Series(np.nan, index=y.index)
-    for train, test in folds:
-        parts_train, parts_test = [], []
-        for name, block in blocks.items():
-            block = block.loc[y.index].to_numpy()
-            k = n_components.get(name) if isinstance(n_components, dict) else n_components
-            steps = [StandardScaler()]
-            if k is not None and block.shape[1] > k:
-                steps.append(PCA(k, random_state=seed))
-            pipe = make_pipeline(*steps)
-            parts_train.append(pipe.fit_transform(block[train]))
-            parts_test.append(pipe.transform(block[test]))
-        model = LogisticRegressionCV(
-            alphas=[1e3, 1e2, 1e1, 1.0, 1e-1],  # the former C = 1/alpha
-            cv=StratifiedKFold(3, shuffle=True, random_state=seed),
-            scoring="roc_auc",
-            class_weight="balanced",
-            max_iter=5000,
-        ).fit(np.hstack(parts_train), y.iloc[train])
-        scores.iloc[test] = model.predict_proba(np.hstack(parts_test))[:, 1]
-    return scores
+    X_df, block_labels = _concat_blocks(blocks, y.index)
+    fold_vals = _fold_array(folds, y.index)
+    ids = y.index.to_numpy()
+    cfg = linear_experiment_config(n_components=n_components, seed=seed)
+    res = Experiment(cfg).run(
+        X_df.to_numpy(),
+        y.to_numpy(),
+        groups=ids,
+        sample_ids=ids,
+        sample_metadata=pd.DataFrame({"Subject": ids, "Session": "01", "fold": fold_vals}),
+        feature_blocks=block_labels,
+    )
+    preds = res.get_predictions()
+    return pd.Series(preds["y_proba_1"].to_numpy(), index=preds["SampleID"]).reindex(y.index)
 
 
 def late_fusion(scores: dict[str, pd.Series]) -> pd.Series:
     """Mean rank (0-1) over the given out-of-fold score columns."""
-    return pd.concat([s.rank(pct=True) for s in scores.values()], axis=1).mean(axis=1)
+    fits = {
+        name: pd.DataFrame({"unit": s.index, "score": s.to_numpy(dtype=float)})
+        for name, s in scores.items()
+    }
+    ens = ensemble_predictions(fits, unit_col="unit", score_col="score")
+    return pd.Series(ens["score"].to_numpy(), index=ens["unit"])
 
 
 def stacked_scores(
@@ -107,58 +188,127 @@ def stacked_scores(
     fold: pd.Series,
     seed: int = 0,
 ) -> pd.Series:
-    """Out-of-fold scores of a combiner learnt on the inputs' own out-of-fold scores.
-
-    For each outer fold, every input (a set of blocks, scored by :func:`linear_scores`) is
-    scored on the training children by an inner 5-fold CV, and a shallow gradient-boosting
-    combiner learns from those scores; it sends a child without an input down its own branch
-    (nothing is filled in). The inputs refit on all training children score the test
-    children, which the combiner then scores. Children are those of ``labels``; ``fold``
-    gives their outer fold.
-    """
-    from sklearn.ensemble import HistGradientBoostingClassifier
-
-    def score(blocks, width, train_children, test_children, inner=None):
+    """Out-of-fold scores of a combiner learnt on the inputs' own out-of-fold scores."""
+    specs = {}
+    for name, blocks in inputs.items():
         have = labels.index
         for frame in blocks.values():
             have = have.intersection(frame.index)
-        train, test = train_children.intersection(have), test_children.intersection(have)
-        if inner is not None:  # out-of-fold on the training children
-            y, f = labels.loc[train], inner.loc[train].to_numpy()
-            folds = [(np.flatnonzero(f != j), np.flatnonzero(f == j)) for j in range(5)]
-            return linear_scores(blocks, y, folds, width, seed)
-        y = labels.loc[train.append(test)]
-        folds = [(np.arange(len(train)), np.arange(len(train), len(y)))]
-        return linear_scores(blocks, y, folds, width, seed).loc[test]
-
-    out = pd.Series(np.nan, index=labels.index)
-    for k in sorted(fold.unique()):
-        train_children, test_children = labels.index[fold != k], labels.index[fold == k]
-        inner = pd.Series(-1, index=train_children)
-        splitter = StratifiedKFold(5, shuffle=True, random_state=seed + 1)
-        y_train = labels.loc[train_children]
-        for j, (_, rows) in enumerate(splitter.split(np.zeros(len(y_train)), y_train)):
-            inner.iloc[rows] = j
-        meta_train = pd.DataFrame(index=train_children, columns=list(inputs), dtype=float)
-        meta_test = pd.DataFrame(index=test_children, columns=list(inputs), dtype=float)
-        for name, blocks in inputs.items():
-            oof = score(blocks, widths[name], train_children, test_children, inner)
-            meta_train.loc[oof.index, name] = oof
-            fitted = score(blocks, widths[name], train_children, test_children)
-            meta_test.loc[fitted.index, name] = fitted
-        combiner = HistGradientBoostingClassifier(
-            max_depth=2,
-            learning_rate=0.05,
-            max_iter=200,
-            l2_regularization=1.0,
-            class_weight="balanced",
-            random_state=seed,
-        ).fit(meta_train, y_train)
-        out.loc[test_children] = combiner.predict_proba(meta_test)[:, 1]
-    return out
+        x_df, block_labels = _concat_blocks(blocks, have)
+        specs[name] = {
+            "X": x_df,
+            "config": linear_experiment_config(n_components=widths[name], seed=seed),
+            "feature_blocks": block_labels,
+        }
+    return stack_oof_predictions(specs, labels, fold, inner_splits=5, random_state=seed)
 
 
 # ---------------------------------------------------------------- attention pooling
+
+
+class GatedAttentionMIL(ClassifierMixin, BaseEstimator):
+    """Gated-attention MIL classifier (Ilse et al. 2018) pooling windows per child."""
+
+    def __init__(
+        self,
+        seeds: tuple[int, ...] = (0, 1, 2),
+        n_components: int = 32,
+        max_windows: int = 128,
+        max_epochs: int = 200,
+        patience: int = 20,
+        batch_size: int = 32,
+    ):
+        self.seeds = seeds
+        self.n_components = n_components
+        self.max_windows = max_windows
+        self.max_epochs = max_epochs
+        self.patience = patience
+        self.batch_size = batch_size
+
+    def get_metadata_routing(self):
+        requests = super().get_metadata_routing()
+        requests.fit.add_auto_request("groups")
+        requests.predict.add_auto_request("groups")
+        requests.predict_proba.add_auto_request("groups")
+        return requests
+
+    def fit(self, X, y, groups=None):
+        import torch
+
+        X = np.asarray(X, dtype=np.float32)
+        y = np.asarray(y, dtype=int)
+        child = np.asarray(groups).astype(str)
+        feats, is_ec = X[:, :-1], X[:, -1:]
+        self.pipe_ = make_pipeline(
+            StandardScaler(), PCA(min(self.n_components, feats.shape[1]), random_state=0)
+        )
+        sample = np.random.default_rng(0).permutation(len(feats))[:50000]
+        self.pipe_.fit(feats[sample])
+        Z = np.hstack([self.pipe_.transform(feats).astype(np.float32), is_ec])
+        rows = pd.Series(np.arange(len(child))).groupby(child, sort=False).apply(np.asarray)
+        y_child = pd.Series(y).groupby(child, sort=False).first()
+        bags = {c: torch.from_numpy(Z[rows[c]]) for c in y_child.index}
+        self.models_ = [
+            _fit_attention(
+                bags,
+                y_child,
+                y_child.index,
+                seed,
+                self.max_windows,
+                self.max_epochs,
+                self.patience,
+                self.batch_size,
+            )
+            for seed in self.seeds
+        ]
+        self.classes_ = np.array([0, 1])
+        self._last_attention: np.ndarray | None = None
+        return self
+
+    def predict_proba(self, X, groups=None):
+        import torch
+
+        X = np.asarray(X, dtype=np.float32)
+        child = np.asarray(groups).astype(str)
+        Z = np.hstack([self.pipe_.transform(X[:, :-1]).astype(np.float32), X[:, -1:]])
+        rows = pd.Series(np.arange(len(child))).groupby(child, sort=False).apply(np.asarray)
+        order = list(rows.index)
+        bags = {c: torch.from_numpy(Z[rows[c]]) for c in order}
+        fold_scores, fold_weights = [], []
+        for model in self.models_:
+            logits, attn = _predict(model, bags, order)
+            fold_scores.append(torch.sigmoid(logits).numpy())
+            fold_weights.append(attn)
+        child_prob = np.mean(fold_scores, axis=0)
+        p1 = np.empty(len(X), dtype=float)
+        attn_out = np.empty(len(X), dtype=float)
+        for i, c in enumerate(order):
+            idx = rows[c]
+            p1[idx] = child_prob[i]
+            attn_out[idx] = np.mean([w[i] for w in fold_weights], axis=0)
+        self._last_attention = attn_out
+        return np.column_stack([1.0 - p1, p1])
+
+    def predict(self, X, groups=None):
+        return (self.predict_proba(X, groups=groups)[:, 1] >= 0.5).astype(int)
+
+    def get_artifact_metadata(self):
+        return {"attention": self._last_attention}
+
+
+def _ensure_mil_registered() -> None:
+    if _MIL_ESTIMATOR_NAME not in ESTIMATOR_SPECS:
+        register_estimator(_MIL_ESTIMATOR_NAME)(GatedAttentionMIL)
+        register_estimator_spec(
+            EstimatorSpec(
+                name=_MIL_ESTIMATOR_NAME,
+                import_path=f"{__name__}:GatedAttentionMIL",
+                family="neural",
+                task=("classification",),
+                supports_groups=True,
+                supports_proba=True,
+            )
+        )
 
 
 def attention_scores(
@@ -166,7 +316,7 @@ def attention_scores(
     child: np.ndarray,
     condition: np.ndarray,
     y: pd.Series,
-    folds: list[tuple[np.ndarray, np.ndarray]],
+    folds: list[tuple[np.ndarray, np.ndarray]] | pd.Series,
     seeds: tuple[int, ...] = (0, 1, 2),
     n_components: int = 32,
     max_windows: int = 128,
@@ -180,39 +330,55 @@ def attention_scores(
     (validation AUC). Scores are averaged over ``seeds``. Also returns the attention weight
     of every window of the test children (mean over seeds).
     """
-    import torch
+    _ensure_mil_registered()
+    child_arr = np.asarray(child).astype(str)
+    cond_arr = np.asarray(condition)
+    is_ec = (cond_arr == CONDITIONS[1]).astype(np.float32)[:, None]
+    X_aug = np.hstack([np.asarray(X, dtype=np.float32), is_ec])
+    child_folds = pd.Series(_fold_array(folds, y.index), index=y.index)
+    win_folds = child_folds.loc[child_arr].to_numpy()
+    win_y = y.loc[child_arr].to_numpy(dtype=int)
 
-    child = np.asarray(child).astype(str)
-    is_ec = (np.asarray(condition) == CONDITIONS[1]).astype(np.float32)[:, None]
-    rows = pd.Series(np.arange(len(child))).groupby(child).apply(np.asarray)
-    scores = pd.Series(np.nan, index=y.index)
-    weights = []
-    for train, test in folds:
-        train_children, test_children = y.index[train], y.index[test]
-        fit_rows = np.concatenate(rows.loc[train_children].to_numpy())
-        pipe = make_pipeline(StandardScaler(), PCA(min(n_components, X.shape[1]), random_state=0))
-        sample = fit_rows[np.random.default_rng(0).permutation(len(fit_rows))[:50000]]
-        pipe.fit(X[sample])
-        Z = np.hstack([pipe.transform(X).astype(np.float32), is_ec])
-        bags = {c: torch.from_numpy(Z[rows[c]]) for c in y.index}
-        fold_scores, fold_weights = [], []
-        for seed in seeds:
-            model = _fit_attention(bags, y, train_children, seed, max_windows, max_epochs, patience)
-            logits, attn = _predict(model, bags, test_children)
-            fold_scores.append(torch.sigmoid(logits).numpy())
-            fold_weights.append(attn)
-        scores.loc[test_children] = np.mean(fold_scores, axis=0)
-        for i, c in enumerate(test_children):
-            weights.append(
-                pd.DataFrame(
-                    {
-                        "child": c,
-                        "window": rows[c],
-                        "condition": np.asarray(condition)[rows[c]],
-                        "attention": np.mean([w[i] for w in fold_weights], axis=0),
-                    }
-                )
+    cfg = ExperimentConfig(
+        models={
+            "attention": ClassicalModelConfig(
+                estimator=_MIL_ESTIMATOR_NAME,
+                params={
+                    "seeds": tuple(seeds),
+                    "n_components": n_components,
+                    "max_windows": max_windows,
+                    "max_epochs": max_epochs,
+                    "patience": patience,
+                },
             )
+        },
+        cv=CVConfig(strategy="predefined", fold_col="fold"),
+        use_scaler=False,
+        metrics=["accuracy"],
+        n_jobs=1,
+        verbose=False,
+    )
+    res = Experiment(cfg).run(
+        X_aug,
+        win_y,
+        groups=child_arr,
+        sample_ids=np.arange(len(child_arr)),
+        sample_metadata=pd.DataFrame({"Subject": child_arr, "Session": "01", "fold": win_folds}),
+    )
+    preds = res.get_predictions()
+    scores = preds.groupby("Group")["y_proba_1"].first().reindex(y.index)
+    raw = res.raw["attention"]
+    weights = [
+        pd.DataFrame(
+            {
+                "child": child_arr[test_idx],
+                "window": test_idx,
+                "condition": cond_arr[test_idx],
+                "attention": meta["artifacts"]["attention"],
+            }
+        )
+        for test_idx, meta in zip(raw["indices"], raw["metadata"], strict=True)
+    ]
     return scores, pd.concat(weights, ignore_index=True)
 
 
@@ -420,17 +586,6 @@ CONDITION_SETS = {
 def run(labels, windows, blocks, descriptors, n_permutations=1000, seeds=(0, 1, 2)):
     """Every combination, each on every child that has its inputs; returns scores, summary
     and attention weights.
-
-    The children are split once into 5 stratified folds; a method uses the children that
-    have all of its blocks (no imputation), trains on those of the other folds and scores
-    those of each fold. For each condition set (EO, EC, EC - EO, EO + EC, EO + EC +
-    difference) and each source (one model's embeddings, the descriptors): a logistic
-    regression; then each model and all models together, alone or with the descriptors, by
-    early fusion (one logistic regression on all blocks, children with all of them) and late
-    fusion (per child, the mean rank of the sources' scores it has). Attention pooling runs
-    per model on EO, EC and EO + EC bags. The headline is fixed in advance: per child, the
-    mean rank over every model's EO and EC scores, the summary descriptors' EO and EC scores
-    and every model's EO + EC attention score, so every child with any input is scored.
     """
     models = list(windows)
     sources = {
@@ -452,9 +607,7 @@ def run(labels, windows, blocks, descriptors, n_permutations=1000, seeds=(0, 1, 
         children = labels.index
         for frame in fused.values():
             children = children.intersection(frame.index)
-        y, f = labels.loc[children], fold.loc[children].to_numpy()
-        folds = [(np.flatnonzero(f != k), np.flatnonzero(f == k)) for k in range(5)]
-        return linear_scores(fused, y, folds, widths)
+        return linear_scores(fused, labels.loc[children], fold.loc[children], widths)
 
     def width(source):  # the summary descriptors enter whole, the rest reduced by PCA
         return None if source == "desc-summary" else 10
@@ -489,10 +642,8 @@ def run(labels, windows, blocks, descriptors, n_permutations=1000, seeds=(0, 1, 
         for bag, conditions in bags.items():
             rows = np.isin(child, labels.index) & np.isin(condition, conditions)
             have = labels.index.intersection(pd.unique(child[rows]))
-            y, f = labels.loc[have], fold.loc[have].to_numpy()
-            folds = [(np.flatnonzero(f != k), np.flatnonzero(f == k)) for k in range(5)]
             scores[f"attention|{bag}|{model}"], weights = attention_scores(
-                X[rows], child[rows], condition[rows], y, folds, seeds=seeds
+                X[rows], child[rows], condition[rows], labels.loc[have], fold.loc[have], seeds=seeds
             )
             if bag == "EO+EC":
                 attention[model] = weights

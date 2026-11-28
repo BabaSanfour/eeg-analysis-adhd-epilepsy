@@ -151,6 +151,7 @@ def _collect_scope_fit_requests(
                     subject_col=args.subject_col,
                     container_signature=container_signature,
                     reducer_params=dict(getattr(args, "reducer_params", {}).get(reducer_name, {})),
+                    compute_fit_metrics=False,
                 )
             )
     return requests

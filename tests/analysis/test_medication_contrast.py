@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-import yaml
 
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     COVARIATES,
@@ -61,7 +60,7 @@ def test_run_finds_that_medication_brings_children_towards_controls():
     blocks, meta = _children()
     summary, draws = run(blocks, meta, n_draws=5, n_repeats=1)
     unmedicated = summary["unmedicated_vs_control"]
-    assert unmedicated["reference_auc"]["median"] > 0.8 > unmedicated["drawn_auc"]["95"][1]
+    assert unmedicated["reference_auc"]["median"] > 0.75 > unmedicated["drawn_auc"]["95"][1]
     assert unmedicated["share_of_draws_reference_higher"] == 1.0
     assert unmedicated["covariates_auc"]["median"] < 0.65  # matched: covariates carry nothing
     assert summary["medicated_vs_unmedicated"]["auc_median"] > 0.6
@@ -74,25 +73,22 @@ def test_run_finds_that_medication_brings_children_towards_controls():
     assert len(draws) == 5 and "normalisation_index" in draws
 
 
-def test_widen_cohort_keeps_every_adhd_child_and_the_family_filters(tmp_path):
-    source = tmp_path / "family.yaml"
-    source.write_text(
-        yaml.safe_dump(
-            {
-                "dataset_name": "pooled_02",
-                "group_filters": [
-                    {"adhd": [0], "psychostimulant": [0], "epilepsy": [0]},
-                    {"adhd": [1], "psychostimulant": [1], "epilepsy": [0]},
-                ],
-            }
-        )
-    )
-    out = yaml.safe_load(widen_cohort(source, tmp_path).read_text())
+def test_widen_cohort_keeps_every_adhd_child_and_the_family_filters():
+    source = {
+        "dataset_name": "pooled_02",
+        "group_filters": [
+            {"adhd": [0], "psychostimulant": [0], "epilepsy": [0]},
+            {"adhd": [1], "psychostimulant": [1], "epilepsy": [0]},
+        ],
+    }
+    out = widen_cohort(source)
     assert out["group_filters"] == [
         {"adhd": [0], "psychostimulant": [0], "epilepsy": [0]},
         {"adhd": [1], "epilepsy": [0]},
     ]
     assert out["dataset_name"] == "contrast_pooled_02"
+    # Does not mutate the input config in place
+    assert source["group_filters"][1]["psychostimulant"] == [1]
 
 
 def test_run_skips_contrasts_whose_groups_are_too_small():

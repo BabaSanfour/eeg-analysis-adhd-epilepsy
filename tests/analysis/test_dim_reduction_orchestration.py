@@ -309,6 +309,7 @@ def test_main_fits_2d_3d_modes_without_evals(tmp_path, monkeypatch, caplog):
         reducer_sets.append({record.get("reducer") for record in records})
         for record in records:
             assert record.get("status") == "success"
+            assert record.get("trustworthiness") is None or np.isnan(record["trustworthiness"])
             ncomp_by_mode.setdefault(record["analysis_mode"], set()).add(
                 int(record["n_components"])
             )

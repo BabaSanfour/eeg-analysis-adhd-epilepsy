@@ -24,61 +24,53 @@ import json
 import re
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
-from sklearn.metrics import balanced_accuracy_score, roc_auc_score
+from coco_pipe.decoding import (
+    aggregate_predictions_for_inference,
+    ensemble_predictions,
+    evaluate_binary_scores,
+)
 
 
 def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
     """One row per child of a fit's predictions: its label and mean positive-class probability."""
-    proba = sorted(column for column in predictions if column.startswith("y_proba_"))
+    proba = sorted(
+        (column for column in predictions if column.startswith("y_proba_")),
+        key=lambda c: int(c.rsplit("_", 1)[-1]),
+    )
     if not proba:
         raise ValueError("The predictions hold no class probabilities (y_proba_*).")
     group = "group_id" if "group_id" in predictions else "Group"
-    children = predictions.groupby(group).agg(y=("y_true", "first"), score=(proba[-1], "mean"))
-    return children.rename_axis("child").reset_index()
+    agg = aggregate_predictions_for_inference(
+        predictions,
+        metric="roc_auc",
+        task="classification",
+        unit_of_inference="custom",
+        custom_unit_column=group,
+        custom_aggregation="mean",
+    )
+    return pd.DataFrame(
+        {"child": agg["InferentialUnitID"], "y": agg["y_true"], "score": agg[proba[-1]]}
+    )
 
 
 def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Mean rank per child over ``fits`` (name -> :func:`child_scores` frame)."""
-    ranked = []
-    for name, children in fits.items():
-        ranked.append(children.assign(rank=children["score"].rank(pct=True), fit=name))
-    stacked = pd.concat(ranked, ignore_index=True)
-    labels = stacked.groupby("child")["y"].nunique()
-    if (labels > 1).any():
-        raise ValueError(f"Children with two labels across fits: {list(labels[labels > 1].index)}")
-    return (
-        stacked.groupby("child")
-        .agg(y=("y", "first"), score=("rank", "mean"), n_fits=("fit", "nunique"))
-        .reset_index()
-    )
+    """Mean rank per child over ``fits`` (name -> :func:`child_scores` or predictions frame)."""
+    return ensemble_predictions(fits).rename(columns={"unit": "child"})
 
 
 def evaluate(
     children: pd.DataFrame, n_permutations: int = 2000, n_bootstrap: int = 1000, seed: int = 0
 ) -> dict[str, float]:
     """AUC (permutation p, bootstrap 95 % interval) and median-split balanced accuracy."""
-    rng = np.random.default_rng(seed)
-    y, score = children["y"].to_numpy(), children["score"].to_numpy()
-    auc = roc_auc_score(y, score)
-    null = np.array([roc_auc_score(rng.permutation(y), score) for _ in range(n_permutations)])
-    boots = []
-    for _ in range(n_bootstrap):
-        idx = rng.integers(0, len(y), len(y))
-        if len(np.unique(y[idx])) == 2:
-            boots.append(roc_auc_score(y[idx], score[idx]))
-    return {
-        "n_children": int(len(y)),
-        "positive_share": float(y.mean()),
-        "auc": float(auc),
-        "auc_ci_low": float(np.percentile(boots, 2.5)),
-        "auc_ci_high": float(np.percentile(boots, 97.5)),
-        "auc_p": float((1 + (null >= auc).sum()) / (n_permutations + 1)),
-        "balanced_accuracy_median_split": float(
-            balanced_accuracy_score(y, (score > np.median(score)).astype(int))
-        ),
-    }
+    metrics = evaluate_binary_scores(
+        children["y"],
+        children["score"],
+        n_permutations=n_permutations,
+        n_bootstrap=n_bootstrap,
+        random_state=seed,
+    )
+    return {"n_children": metrics.pop("n_units"), **metrics}
 
 
 def load_fits(

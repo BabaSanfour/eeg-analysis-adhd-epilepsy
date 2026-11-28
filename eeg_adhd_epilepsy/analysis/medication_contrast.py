@@ -4,8 +4,8 @@
 Children (one first recording each) are controls, unmedicated ADHD or medicated ADHD
 (methylphenidate or lisdexamfetamine). Each child is described by its mean frozen
 foundation-model embedding per condition (EO, EC), and every contrast is decoded the same
-way: a logistic regression per model and condition (fold-local scaling, PCA,
-:func:`child_level.linear_scores`), rank-averaged over those that the child has, out of
+way: a logistic regression per model and condition (fold-local scaling, PCA, via
+:class:`coco_pipe.decoding.Experiment`), rank-averaged over those that the child has, out of
 fold over repeated stratified 5-fold splits.
 
 Groups of different size or make-up are never compared directly. Where a contrast is
@@ -15,35 +15,9 @@ reference's make-up in every cell of :data:`COVARIATES` (epilepsy, autism, age g
 make-up; the reference and the drawn group are each set against the same drawn controls,
 so they differ only in medication and the covariates carry nothing.
 
-Contrasts:
-
-- ``unmedicated_vs_control`` against ``medicated_vs_control``: if medication normalises
-  the EEG, unmedicated children separate from the controls better than medicated ones
-  (difference per draw, same controls).
-- ``axis``: a classifier trained on unmedicated ADHD vs the drawn controls places the drawn
-  medicated children (never seen in training) on that axis; the normalisation index is
-  their mean score's distance from the controls', relative to the unmedicated children's
-  (0: like controls, 1: like unmedicated ADHD).
-- ``transfer``: the reverse, a classifier trained on medicated ADHD vs controls (both drawn
-  with the unmedicated children's make-up, :data:`CONTROL_RATIO` times their size) scores
-  the unmedicated children (never seen in training); the ADHD index is their mean score's
-  distance from the controls', relative to the medicated children's (1: like medicated
-  ADHD, so the classifier finds ADHD itself; 0: like controls, so it finds the drug).
-- ``drug_transfer``: the same between the drugs. Per draw, controls and methylphenidate
-  children are drawn with the lisdexamfetamine children's make-up; a classifier trained on
-  one drug vs the controls scores the other drug's children (index 1: like the training drug,
-  a shared signal; 0: like controls, a drug-specific one).
-- ``medicated_vs_unmedicated``: the two ADHD groups directly, medicated drawn matched.
-- ``lisdexamfetamine_vs_control`` against ``methylphenidate_vs_control`` draws matched to
-  the lisdexamfetamine children, and ``methylphenidate_vs_lisdexamfetamine`` directly.
-
-Each contrast also gets the AUC of the covariates alone, its floor. A contrast whose
-groups are too small in the cohort (fewer than :data:`MIN_GROUP` children, or too few to
-draw from) is recorded as skipped.
-
 The cohort is any ADHD-vs-controls config (a family or stratum of
-``configs/cohorts/medicated_adhd_vs_controls/pooled``) with its ADHD group widened to
-every ADHD child, medicated or not (:func:`widen_cohort`).
+``configs/cohorts/medicated_adhd_vs_controls/pooled``) with its ADHD group widened in memory
+to every ADHD child, medicated or not (:func:`widen_cohort`).
 """
 
 from __future__ import annotations
@@ -55,19 +29,16 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from coco_pipe.decoding import CVConfig, Experiment
+from coco_pipe.io import DataContainer
 from joblib import Parallel, delayed
-from sklearn.decomposition import PCA
-from sklearn.linear_model import LogisticRegressionCV
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import StratifiedKFold
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 
 from eeg_adhd_epilepsy.analysis.child_level import (
     CONDITIONS,
     _load_scope,
     late_fusion,
-    linear_scores,
+    linear_experiment_config,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,20 +49,16 @@ MIN_GROUP = 20
 DRUGS = {"Methylphenidate": "methylphenidate", "Lisdexamfetamine": "lisdexamfetamine"}
 
 
-def widen_cohort(config_path: Path, out_dir: Path) -> Path:
-    """The cohort config with its ADHD group(s) no longer filtered on medication, written
-    to ``out_dir``."""
-    import yaml
-
-    config = yaml.safe_load(Path(config_path).read_text())
-    for group in config["group_filters"]:
-        if [str(v) for v in group.get("adhd", [])] == ["1"]:
-            group.pop("psychostimulant", None)
-            group.pop("psychostimulant_category", None)
-    config["dataset_name"] = f"contrast_{config['dataset_name']}"
-    path = Path(out_dir) / "cohort.yaml"
-    path.write_text(yaml.safe_dump(config, sort_keys=False))
-    return path
+def widen_cohort(config: dict) -> dict:
+    """Copy ``config`` with its ADHD group(s) no longer filtered on medication."""
+    widened = {**config, "dataset_name": f"contrast_{config['dataset_name']}"}
+    widened["group_filters"] = [
+        {k: v for k, v in group.items() if k not in ("psychostimulant", "psychostimulant_category")}
+        if [str(v) for v in group.get("adhd", [])] == ["1"]
+        else dict(group)
+        for group in config["group_filters"]
+    ]
+    return widened
 
 
 def _check_size(*groups) -> None:
@@ -115,27 +82,43 @@ def matched_draw(
     ratio: int = 1,
 ) -> pd.Index:
     """Children of ``pool``, ``ratio`` times as many as ``reference`` has in every covariate
-    cell.
+    cell, via :meth:`DataContainer.balance`.
 
     Drops the last covariate (and so on) while a cell of the reference has more children
     than the pool has in it. Without covariates it is a random draw of that size.
     """
+    combined = pd.concat([reference, pool])
+    role = np.array(["reference"] * len(reference) + ["pool"] * len(pool), dtype=object)
+    coords = {
+        "feature": np.array(["_"], dtype=object),
+        "_role": role,
+        **{c: combined[c].astype(str).to_numpy() for c in covariates},
+    }
+    container = DataContainer(
+        X=np.zeros((len(combined), 1), dtype=float),
+        dims=("obs", "feature"),
+        coords=coords,
+        ids=combined.index.to_numpy(),
+    )
+    ratio_map = {"reference": 1, "pool": ratio}
     if not covariates:
-        return pd.Index(rng.choice(pool.index, size=len(reference) * ratio, replace=False))
+        balanced = container.balance(target="_role", ratio=ratio_map, random_state=rng)
+        if (balanced.coords["_role"] == "reference").sum() < len(reference):
+            raise ValueError("The pool is smaller than the reference.")
+        return pd.Index(balanced.ids[balanced.coords["_role"] == "pool"])
     for k in range(len(covariates), 0, -1):
-        cols = list(covariates[:k])
-        need = reference.groupby(cols).size() * ratio
-        have = pool.groupby(cols).size().reindex(need.index, fill_value=0)
-        if (have >= need).all():
-            break
-    else:
-        raise ValueError("The pool is smaller than the reference.")
-    chosen = []
-    for cell, n in need.items():
-        cell = cell if isinstance(cell, tuple) else (cell,)
-        members = pool.index[(pool[cols] == pd.Series(cell, index=cols)).all(axis=1)]
-        chosen.extend(rng.choice(members, size=n, replace=False))
-    return pd.Index(chosen)
+        try:
+            balanced = container.balance(
+                target="_role",
+                covariates=list(covariates[:k]),
+                ratio=ratio_map,
+                random_state=rng,
+            )
+        except ValueError:
+            continue
+        if (balanced.coords["_role"] == "reference").sum() == len(reference):
+            return pd.Index(balanced.ids[balanced.coords["_role"] == "pool"])
+    raise ValueError("The pool is smaller than the reference.")
 
 
 def contrast_scores(
@@ -144,14 +127,28 @@ def contrast_scores(
     """Out-of-fold scores of ``y``'s children, late-fused over blocks, mean over repeats."""
     runs = []
     for repeat in range(n_repeats):
+        cfg = linear_experiment_config(
+            n_components=10,
+            cv=CVConfig(
+                strategy="stratified", n_splits=5, shuffle=True, random_state=seed + repeat
+            ),
+            seed=seed,
+        )
         per_block = {}
         for name, block in blocks.items():
             have = y.index.intersection(block.index)
             ys = y.loc[have]
             if ys.nunique() < 2 or ys.value_counts().min() < 5:
                 continue
-            folds = list(StratifiedKFold(5, shuffle=True, random_state=seed + repeat).split(ys, ys))
-            per_block[name] = linear_scores({name: block}, ys, folds, seed=seed)
+            res = Experiment(cfg).run(
+                block.loc[have].to_numpy(dtype=float),
+                ys.to_numpy(dtype=int),
+                sample_ids=have.to_numpy(),
+            )
+            preds = res.get_predictions()
+            per_block[name] = pd.Series(
+                preds["y_proba_1"].to_numpy(), index=preds["SampleID"]
+            ).reindex(have)
         runs.append(late_fusion(per_block).reindex(y.index))
     return pd.concat(runs, axis=1).mean(axis=1)
 
@@ -173,29 +170,27 @@ def axis_scores(
 ) -> pd.Series:
     """Out-of-fold scores of ``y``'s children and, averaged over the folds' models, of the
     ``others`` (never in training), late-fused over blocks."""
+    cfg = linear_experiment_config(
+        n_components=10,
+        cv=CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=seed),
+        return_estimator=True,
+        seed=seed,
+    )
     per_block = {}
     for name, block in blocks.items():
         have = y.index.intersection(block.index)
         ys, extra = y.loc[have], others.intersection(block.index)
-        out = pd.Series(np.nan, index=have.append(extra))
-        extra_scores = []
-        for train, test in StratifiedKFold(5, shuffle=True, random_state=seed).split(ys, ys):
-            X = block.loc[have].to_numpy()
-            steps = [StandardScaler()] + ([PCA(10, random_state=seed)] if X.shape[1] > 10 else [])
-            pipe = make_pipeline(*steps).fit(X[train])
-            model = LogisticRegressionCV(
-                alphas=[1e3, 1e2, 1e1, 1.0, 1e-1],  # the former C = 1/alpha
-                cv=StratifiedKFold(3, shuffle=True, random_state=seed),
-                scoring="roc_auc",
-                class_weight="balanced",
-                max_iter=5000,
-            ).fit(pipe.transform(X[train]), ys.iloc[train])
-            out.loc[have[test]] = model.decision_function(pipe.transform(X[test]))
-            extra_scores.append(
-                model.decision_function(pipe.transform(block.loc[extra].to_numpy()))
-            )
-        out.loc[extra] = np.mean(extra_scores, axis=0)
-        per_block[name] = out
+        res = Experiment(cfg).run(
+            block.loc[have].to_numpy(dtype=float),
+            ys.to_numpy(dtype=int),
+            sample_ids=have.to_numpy(),
+        )
+        oof = res.get_predictions().set_index("SampleID")["y_score"]
+        ext = pd.Series(
+            res.predict(block.loc[extra].to_numpy(dtype=float), method="decision_function"),
+            index=extra,
+        )
+        per_block[name] = pd.concat([oof, ext])
     return late_fusion(per_block)
 
 
@@ -469,16 +464,18 @@ def load_children(args) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
     blocks, rows = {}, []
     columns = ["adhd", "psychostimulant", "psychostimulant_category", *COVARIATES]
     for model in args.models:
-        config = resolve_cli_config(
-            cohort_config=args.cohort_config,
-            analysis_config=args.embeddings_config,
-            bids_root=args.bids_root,
-            desc=args.desc,
-            metadata=args.metadata,
-            derivative_root=str(args.output_dir),
-            embedding_derivative_root=args.embedding_derivative_root,
-            embedding_model_key=model,
-            representation="recording",
+        config = widen_cohort(
+            resolve_cli_config(
+                cohort_config=args.cohort_config,
+                analysis_config=args.embeddings_config,
+                bids_root=args.bids_root,
+                desc=args.desc,
+                metadata=args.metadata,
+                derivative_root=str(args.output_dir),
+                embedding_derivative_root=args.embedding_derivative_root,
+                embedding_model_key=model,
+                representation="recording",
+            )
         )
         eval_spec = next(e for e in config["evals"] if e["name"] == args.target)
         for condition in CONDITIONS:
@@ -528,7 +525,6 @@ def main() -> None:
         parser.error(f"--match names unknown covariates {sorted(unknown)}.")
     logging.basicConfig(level=logging.INFO)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    args.cohort_config = str(widen_cohort(args.cohort_config, args.output_dir))
     blocks, meta = load_children(args)
     summary, draws = run(
         blocks, meta, args.n_draws, args.n_repeats, n_jobs=args.n_jobs, covariates=covariates
