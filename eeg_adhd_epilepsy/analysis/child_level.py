@@ -32,16 +32,18 @@ import pandas as pd
 from coco_pipe.decoding import (
     ClassicalModelConfig,
     CVConfig,
+    EstimatorSpec,
     Experiment,
     ExperimentConfig,
     ReducerConfig,
     TuningConfig,
     ensemble_predictions,
+    list_capabilities,
     register_estimator,
     register_estimator_spec,
     stack_oof_predictions,
 )
-from coco_pipe.decoding._specs import ESTIMATOR_SPECS, EstimatorSpec
+from coco_pipe.io import DataContainer
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.decomposition import PCA
 from sklearn.metrics import roc_auc_score
@@ -73,16 +75,25 @@ def child_blocks(X: np.ndarray, child: np.ndarray, condition: np.ndarray, name: 
     return {f"{name}_EO": eo, f"{name}_EC": ec, f"{name}_EC-EO": ec.loc[both] - eo.loc[both]}
 
 
-def _concat_blocks(
-    blocks: dict[str, pd.DataFrame], index: pd.Index
-) -> tuple[pd.DataFrame, list[str]]:
-    """Horizontally concatenate *blocks* aligned to *index* with per-column block labels."""
+def _blocks_container(
+    blocks: dict[str, pd.DataFrame],
+    index: pd.Index,
+    fold_vals: np.ndarray | None = None,
+) -> DataContainer:
+    """Build a :class:`DataContainer` from *blocks* aligned to *index*."""
     parts, labels = [], []
     for name, block in blocks.items():
         aligned = block.loc[index]
         parts.append(aligned.to_numpy(dtype=float))
         labels.extend([name] * aligned.shape[1])
-    return pd.DataFrame(np.hstack(parts), index=index), labels
+    X = np.hstack(parts)
+    coords: dict[str, Any] = {
+        "feature": np.array([f"f{j}" for j in range(X.shape[1])], dtype=object),
+        "feature_block": np.array(labels, dtype=object),
+    }
+    if fold_vals is not None:
+        coords["fold"] = np.asarray(fold_vals)
+    return DataContainer(X=X, dims=("obs", "feature"), coords=coords, ids=index.to_numpy())
 
 
 def _fold_array(
@@ -155,18 +166,11 @@ def linear_scores(
     it per block name) on the training children only; the inverse regularisation is chosen
     by inner CV on the AUC.
     """
-    X_df, block_labels = _concat_blocks(blocks, y.index)
     fold_vals = _fold_array(folds, y.index)
     ids = y.index.to_numpy()
+    container = _blocks_container(blocks, y.index, fold_vals=fold_vals)
     cfg = linear_experiment_config(n_components=n_components, seed=seed)
-    res = Experiment(cfg).run(
-        X_df.to_numpy(),
-        y.to_numpy(),
-        groups=ids,
-        sample_ids=ids,
-        sample_metadata=pd.DataFrame({"Subject": ids, "Session": "01", "fold": fold_vals}),
-        feature_blocks=block_labels,
-    )
+    res = Experiment(cfg).run(container, y.to_numpy(), groups=ids, sample_ids=ids)
     preds = res.get_predictions()
     return pd.Series(preds["y_proba_1"].to_numpy(), index=preds["SampleID"]).reindex(y.index)
 
@@ -194,13 +198,11 @@ def stacked_scores(
         have = labels.index
         for frame in blocks.values():
             have = have.intersection(frame.index)
-        x_df, block_labels = _concat_blocks(blocks, have)
-        specs[name] = {
-            "X": x_df,
-            "config": linear_experiment_config(n_components=widths[name], seed=seed),
-            "feature_blocks": block_labels,
-        }
-    return stack_oof_predictions(specs, labels, fold, inner_splits=5, random_state=seed)
+        specs[name] = (
+            _blocks_container(blocks, have),
+            linear_experiment_config(n_components=widths[name], seed=seed),
+        )
+    return stack_oof_predictions(specs, labels, fold, random_state=seed)
 
 
 # ---------------------------------------------------------------- attention pooling
@@ -297,7 +299,7 @@ class GatedAttentionMIL(ClassifierMixin, BaseEstimator):
 
 
 def _ensure_mil_registered() -> None:
-    if _MIL_ESTIMATOR_NAME not in ESTIMATOR_SPECS:
+    if _MIL_ESTIMATOR_NAME not in list_capabilities():
         register_estimator(_MIL_ESTIMATOR_NAME)(GatedAttentionMIL)
         register_estimator_spec(
             EstimatorSpec(
@@ -358,12 +360,16 @@ def attention_scores(
         n_jobs=1,
         verbose=False,
     )
+    container = DataContainer(
+        X=X_aug,
+        dims=("obs", "feature"),
+        coords={"fold": win_folds},
+    )
     res = Experiment(cfg).run(
-        X_aug,
+        container,
         win_y,
         groups=child_arr,
         sample_ids=np.arange(len(child_arr)),
-        sample_metadata=pd.DataFrame({"Subject": child_arr, "Session": "01", "fold": win_folds}),
     )
     preds = res.get_predictions()
     scores = preds.groupby("Group")["y_proba_1"].first().reindex(y.index)

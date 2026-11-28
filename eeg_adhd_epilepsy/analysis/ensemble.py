@@ -54,9 +54,15 @@ def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:
+def ensemble(fits: dict[str, pd.DataFrame], *, unit_col: str | None = None) -> pd.DataFrame:
     """Mean rank per child over ``fits`` (name -> :func:`child_scores` or predictions frame)."""
-    return ensemble_predictions(fits).rename(columns={"unit": "child"})
+    if unit_col is None and fits:
+        first = next(iter(fits.values()))
+        for candidate in ("child", "group_id"):
+            if candidate in first:
+                unit_col = candidate
+                break
+    return ensemble_predictions(fits, unit_col=unit_col).rename(columns={"unit": "child"})
 
 
 def evaluate(
