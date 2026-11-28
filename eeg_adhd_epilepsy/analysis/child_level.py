@@ -37,7 +37,7 @@ from coco_pipe.decoding import (
     ExperimentConfig,
     ReducerConfig,
     TuningConfig,
-    ensemble_predictions,
+    rank_average,
     stack_oof_predictions,
 )
 from coco_pipe.io import DataContainer
@@ -176,12 +176,7 @@ def linear_scores(
 
 def late_fusion(scores: dict[str, pd.Series]) -> pd.Series:
     """Mean rank (0-1) over the given out-of-fold score columns."""
-    fits = {
-        name: pd.DataFrame({"unit": s.index, "score": s.to_numpy(dtype=float)})
-        for name, s in scores.items()
-    }
-    ens = ensemble_predictions(fits, unit_col="unit", score_col="score")
-    return pd.Series(ens["score"].to_numpy(), index=ens["unit"])
+    return rank_average(scores)["score"]
 
 
 def stacked_scores(

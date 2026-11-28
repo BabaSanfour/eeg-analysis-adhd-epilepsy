@@ -24,12 +24,11 @@ import json
 import re
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
-from coco_pipe.decoding import (
-    aggregate_predictions_for_inference,
-    ensemble_predictions,
-    evaluate_binary_scores,
-)
+from coco_pipe.decoding import aggregate_predictions_for_inference, rank_average
+from scipy.stats import rankdata
+from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
 
 def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
@@ -54,29 +53,57 @@ def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def ensemble(fits: dict[str, pd.DataFrame], *, unit_col: str | None = None) -> pd.DataFrame:
-    """Mean rank per child over ``fits`` (name -> :func:`child_scores` or predictions frame)."""
-    if unit_col is None and fits:
-        first = next(iter(fits.values()))
-        for candidate in ("child", "group_id"):
-            if candidate in first:
-                unit_col = candidate
-                break
-    return ensemble_predictions(fits, unit_col=unit_col).rename(columns={"unit": "child"})
+def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Mean rank per child over ``fits`` (name -> :func:`child_scores`)."""
+    frames = {name: frame.set_index("child") for name, frame in fits.items()}
+    labels = pd.concat([frame["y"] for frame in frames.values()]).groupby(level=0)
+    n_labels = labels.nunique()
+    if (n_labels > 1).any():
+        bad = list(n_labels.index[n_labels > 1])
+        raise ValueError(f"Children with two labels across fits: {bad}")
+    ranks = rank_average({name: frame["score"] for name, frame in frames.items()})
+    out = ranks.join(labels.first().rename("y")).sort_index().rename_axis("child")
+    return out.reset_index()[["child", "y", "score", "n_fits"]]
 
 
 def evaluate(
     children: pd.DataFrame, n_permutations: int = 2000, n_bootstrap: int = 1000, seed: int = 0
 ) -> dict[str, float]:
-    """AUC (permutation p, bootstrap 95 % interval) and median-split balanced accuracy."""
-    metrics = evaluate_binary_scores(
-        children["y"],
-        children["score"],
-        n_permutations=n_permutations,
-        n_bootstrap=n_bootstrap,
-        random_state=seed,
-    )
-    return {"n_children": metrics.pop("n_units"), **metrics}
+    """AUC (one-sided permutation p, bootstrap 95 % interval) and median-split balanced accuracy."""
+    y = children["y"].to_numpy(dtype=int)
+    score = children["score"].to_numpy(dtype=float)
+    if set(np.unique(y)) != {0, 1}:
+        raise ValueError("evaluate needs both labels 0 and 1.")
+    rng = np.random.default_rng(seed)
+    n1 = int(y.sum())
+    n0 = len(y) - n1
+    ranks = rankdata(score)
+
+    def auc(labels: np.ndarray) -> np.ndarray:  # Mann-Whitney U / (n1 n0), ties count half
+        return ((labels * ranks).sum(axis=-1) - n1 * (n1 + 1) / 2) / (n1 * n0)
+
+    observed = float(auc(y))
+    null = auc(rng.permuted(np.tile(y, (n_permutations, 1)), axis=1))
+    boots = []
+    for _ in range(n_bootstrap):
+        idx = rng.integers(0, len(y), len(y))
+        if len(np.unique(y[idx])) == 2:
+            boots.append(roc_auc_score(y[idx], score[idx]))
+    return {
+        "n_children": len(y),
+        "positive_share": float(y.mean()),
+        "auc": observed,
+        "auc_ci_low": float(np.percentile(boots, 2.5)) if boots else float("nan"),
+        "auc_ci_high": float(np.percentile(boots, 97.5)) if boots else float("nan"),
+        "auc_p": (
+            float((1 + (null >= observed).sum()) / (n_permutations + 1))
+            if n_permutations > 0
+            else float("nan")
+        ),
+        "balanced_accuracy_median_split": float(
+            balanced_accuracy_score(y, (score > np.median(score)).astype(int))
+        ),
+    }
 
 
 def load_fits(
