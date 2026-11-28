@@ -303,7 +303,6 @@ def execute_analysis_mode(
     # A --scope job keeps its own fit inventory; the reports job merges them.
     suffix = f"_{slug(args.scope)}" if args.scope else ""
     fit_runs_path = runs_dir / f"fit_runs{suffix}.json"
-    eval_runs_path = runs_dir / "eval_runs.json"
     run_summary_path = runs_dir / "run_summary.json"
     if args.reports_only:
         parts = sorted(runs_dir.glob("fit_runs_*.json"))
@@ -508,7 +507,6 @@ def execute_analysis_mode(
             write_run_status(
                 output_root,
                 fit_runs_path,
-                eval_runs_path,
                 run_summary_path=run_summary_path,
                 fatal_error=fatal_error,
                 report_path=report_path,

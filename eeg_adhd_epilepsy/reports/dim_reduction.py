@@ -132,8 +132,6 @@ def generate_dataset_report(
 
     ctx = DimReductionReportContext(
         analysis_mode=args.analysis_mode,
-        selection_metric="",
-        selection_eval_name="",
         reducers=list(reducers),
         conditions=list(args.conditions),
         container_builder=lambda condition: build_dataset(
@@ -157,13 +155,11 @@ def generate_dataset_report(
         topomap_channels=frozenset(BASIC_1020_CHANNELS),
         unit_labels=_UNIT_LABELS,
         fit_failure_columns=_FIT_FAILURE_COLUMNS,
-        eval_failure_columns=[],
     )
 
     return build_dataset_report(
         ctx,
         fit_runs_path=fit_runs_path,
-        eval_runs_path=output_root / "runs" / "eval_runs.json",
         containers_by_scope=containers_by_scope,
         dataset_stats=dataset_stats,
         overview_extras=lambda overview_sec: add_overview_cohort_summary(

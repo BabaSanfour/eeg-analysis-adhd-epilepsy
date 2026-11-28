@@ -43,7 +43,7 @@ def test_linear_and_attention_scores_find_a_child_level_signal():
 
     assert roc_auc_score(y, linear_scores(blocks, y, folds, n_components=None)) > 0.8
     scores, weights = attention_scores(
-        X, child, condition, y, folds, seeds=(0,), n_components=4, max_epochs=30, patience=10
+        X, child, condition, y, folds, n_restarts=1, n_components=4, max_epochs=30, patience=10
     )
     assert scores.notna().all() and roc_auc_score(y, scores) > 0.8
     # one weight per test window, summing to one per child
@@ -62,7 +62,7 @@ def test_run_scores_each_method_on_every_child_with_its_inputs():
     descriptors = {
         "summary": child_blocks(X[has_desc, :3], child[has_desc], condition[has_desc], "desc")
     }
-    table, summary, attention = run(y, windows, blocks, descriptors, n_permutations=9, seeds=(0,))
+    table, summary, attention = run(y, windows, blocks, descriptors, n_permutations=9, n_restarts=1)
     n = {name: r["n_children"] for name, r in summary.items()}
     assert n["mean|EO|m"] == 40 and n["mean|EC|m"] == 35 and n["mean|EO+EC|m"] == 35
     assert n["mean|EO|desc-summary"] == 30 and n["early|EO|m+desc-summary"] == 30

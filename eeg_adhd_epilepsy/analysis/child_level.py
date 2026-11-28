@@ -6,9 +6,9 @@ recognising the training children. Here each child is one example, and its label
 
 - **mean**: the child's mean frozen embedding in EO, in EC and their difference (EC - EO);
   each block is standardised and reduced by PCA inside the fold, then a logistic regression.
-- **attention**: a gated-attention network (Ilse et al. 2018) pools all of a child's EO and
-  EC windows into one vector and classifies it, with one loss per child; the attention weights
-  say which windows carry the decision.
+- **attention**: attention-based MIL (Ilse et al. 2018, coco-pipe's ``ABMILClassifier``) pools
+  all of a child's EO and EC windows into one vector and classifies it, with one loss per
+  child; the attention weights say which windows carry the decision.
 - **descriptors**: the child's recording descriptors in EO, in EC and their difference, either
   summarised (each measure averaged over sensors) or reduced by fold-local PCA.
 - **early fusion**: the descriptor and embedding blocks in one logistic regression.
@@ -30,33 +30,24 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from coco_pipe.decoding import (
+    ABMILClassifierConfig,
     ClassicalModelConfig,
     CVConfig,
-    EstimatorSpec,
     Experiment,
     ExperimentConfig,
     ReducerConfig,
     TuningConfig,
     ensemble_predictions,
-    list_capabilities,
-    register_estimator,
-    register_estimator_spec,
     stack_oof_predictions,
 )
 from coco_pipe.io import DataContainer
-from sklearn.base import BaseEstimator, ClassifierMixin
-from sklearn.decomposition import PCA
-from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import StratifiedKFold, train_test_split
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import StratifiedKFold
 
 from eeg_adhd_epilepsy.analysis.ensemble import evaluate
 
 logger = logging.getLogger(__name__)
 
 CONDITIONS = ("EO_baseline", "EC_baseline")
-_MIL_ESTIMATOR_NAME = "GatedAttentionMIL"
 
 
 # ---------------------------------------------------------------- child-level blocks
@@ -106,6 +97,14 @@ def _fold_array(
     for k, (_, test) in enumerate(folds):
         arr[test] = k
     return arr
+
+
+def oof_predictions(res) -> pd.DataFrame:
+    """Out-of-fold predictions of a decoding result; a failed fit raises its error."""
+    errors = [r["error"] for r in res.raw.values() if "error" in r]
+    if errors:
+        raise RuntimeError(f"Decoding failed: {errors[0]}")
+    return res.get_predictions()
 
 
 def linear_experiment_config(
@@ -171,7 +170,7 @@ def linear_scores(
     container = _blocks_container(blocks, y.index, fold_vals=fold_vals)
     cfg = linear_experiment_config(n_components=n_components, seed=seed)
     res = Experiment(cfg).run(container, y.to_numpy(), groups=ids, sample_ids=ids)
-    preds = res.get_predictions()
+    preds = oof_predictions(res)
     return pd.Series(preds["y_proba_1"].to_numpy(), index=preds["SampleID"]).reindex(y.index)
 
 
@@ -208,154 +207,45 @@ def stacked_scores(
 # ---------------------------------------------------------------- attention pooling
 
 
-class GatedAttentionMIL(ClassifierMixin, BaseEstimator):
-    """Gated-attention MIL classifier (Ilse et al. 2018) pooling windows per child."""
-
-    def __init__(
-        self,
-        seeds: tuple[int, ...] = (0, 1, 2),
-        n_components: int = 32,
-        max_windows: int = 128,
-        max_epochs: int = 200,
-        patience: int = 20,
-        batch_size: int = 32,
-    ):
-        self.seeds = seeds
-        self.n_components = n_components
-        self.max_windows = max_windows
-        self.max_epochs = max_epochs
-        self.patience = patience
-        self.batch_size = batch_size
-
-    def get_metadata_routing(self):
-        requests = super().get_metadata_routing()
-        requests.fit.add_auto_request("groups")
-        requests.predict.add_auto_request("groups")
-        requests.predict_proba.add_auto_request("groups")
-        return requests
-
-    def fit(self, X, y, groups=None):
-        import torch
-
-        X = np.asarray(X, dtype=np.float32)
-        y = np.asarray(y, dtype=int)
-        child = np.asarray(groups).astype(str)
-        feats, is_ec = X[:, :-1], X[:, -1:]
-        self.pipe_ = make_pipeline(
-            StandardScaler(), PCA(min(self.n_components, feats.shape[1]), random_state=0)
-        )
-        sample = np.random.default_rng(0).permutation(len(feats))[:50000]
-        self.pipe_.fit(feats[sample])
-        Z = np.hstack([self.pipe_.transform(feats).astype(np.float32), is_ec])
-        rows = pd.Series(np.arange(len(child))).groupby(child, sort=False).apply(np.asarray)
-        y_child = pd.Series(y).groupby(child, sort=False).first()
-        bags = {c: torch.from_numpy(Z[rows[c]]) for c in y_child.index}
-        self.models_ = [
-            _fit_attention(
-                bags,
-                y_child,
-                y_child.index,
-                seed,
-                self.max_windows,
-                self.max_epochs,
-                self.patience,
-                self.batch_size,
-            )
-            for seed in self.seeds
-        ]
-        self.classes_ = np.array([0, 1])
-        self._last_attention: np.ndarray | None = None
-        return self
-
-    def predict_proba(self, X, groups=None):
-        import torch
-
-        X = np.asarray(X, dtype=np.float32)
-        child = np.asarray(groups).astype(str)
-        Z = np.hstack([self.pipe_.transform(X[:, :-1]).astype(np.float32), X[:, -1:]])
-        rows = pd.Series(np.arange(len(child))).groupby(child, sort=False).apply(np.asarray)
-        order = list(rows.index)
-        bags = {c: torch.from_numpy(Z[rows[c]]) for c in order}
-        fold_scores, fold_weights = [], []
-        for model in self.models_:
-            logits, attn = _predict(model, bags, order)
-            fold_scores.append(torch.sigmoid(logits).numpy())
-            fold_weights.append(attn)
-        child_prob = np.mean(fold_scores, axis=0)
-        p1 = np.empty(len(X), dtype=float)
-        attn_out = np.empty(len(X), dtype=float)
-        for i, c in enumerate(order):
-            idx = rows[c]
-            p1[idx] = child_prob[i]
-            attn_out[idx] = np.mean([w[i] for w in fold_weights], axis=0)
-        self._last_attention = attn_out
-        return np.column_stack([1.0 - p1, p1])
-
-    def predict(self, X, groups=None):
-        return (self.predict_proba(X, groups=groups)[:, 1] >= 0.5).astype(int)
-
-    def get_artifact_metadata(self):
-        return {"attention": self._last_attention}
-
-
-def _ensure_mil_registered() -> None:
-    if _MIL_ESTIMATOR_NAME not in list_capabilities():
-        register_estimator(_MIL_ESTIMATOR_NAME)(GatedAttentionMIL)
-        register_estimator_spec(
-            EstimatorSpec(
-                name=_MIL_ESTIMATOR_NAME,
-                import_path=f"{__name__}:GatedAttentionMIL",
-                family="neural",
-                task=("classification",),
-                supports_groups=True,
-                supports_proba=True,
-            )
-        )
-
-
 def attention_scores(
     X: np.ndarray,
     child: np.ndarray,
     condition: np.ndarray,
     y: pd.Series,
     folds: list[tuple[np.ndarray, np.ndarray]] | pd.Series,
-    seeds: tuple[int, ...] = (0, 1, 2),
+    n_restarts: int = 3,
     n_components: int = 32,
     max_windows: int = 128,
     max_epochs: int = 200,
     patience: int = 20,
 ) -> tuple[pd.Series, pd.DataFrame]:
-    """Out-of-fold scores of a gated-attention network over each child's windows.
+    """Out-of-fold scores of attention-based MIL over each child's windows.
 
-    Per fold, windows are standardised and reduced by PCA on the training children, and a
-    condition flag (EO / EC) is appended; 20 % of the training children stop the training
-    (validation AUC). Scores are averaged over ``seeds``. Also returns the attention weight
-    of every window of the test children (mean over seeds).
+    Per fold, the windows are standardised and reduced by PCA on the training children, a
+    condition flag (EO / EC) is appended, and :class:`coco_pipe.decoding.ABMILClassifier`
+    is fitted with one bag per child. Also returns the attention weight of every window of
+    the test children (mean over restarts).
     """
-    _ensure_mil_registered()
     child_arr = np.asarray(child).astype(str)
     cond_arr = np.asarray(condition)
     is_ec = (cond_arr == CONDITIONS[1]).astype(np.float32)[:, None]
     X_aug = np.hstack([np.asarray(X, dtype=np.float32), is_ec])
     child_folds = pd.Series(_fold_array(folds, y.index), index=y.index)
-    win_folds = child_folds.loc[child_arr].to_numpy()
-    win_y = y.loc[child_arr].to_numpy(dtype=int)
-
     cfg = ExperimentConfig(
         models={
-            "attention": ClassicalModelConfig(
-                estimator=_MIL_ESTIMATOR_NAME,
-                params={
-                    "seeds": tuple(seeds),
-                    "n_components": n_components,
-                    "max_windows": max_windows,
-                    "max_epochs": max_epochs,
-                    "patience": patience,
-                },
+            "attention": ABMILClassifierConfig(
+                n_restarts=n_restarts,
+                max_instances=max_windows,
+                max_epochs=max_epochs,
+                patience=patience,
+                random_state=0,
             )
         },
         cv=CVConfig(strategy="predefined", fold_col="fold"),
-        use_scaler=False,
+        use_scaler=True,
+        reducer=ReducerConfig(
+            enabled=True, n_components={"window": n_components, "is_ec": None}, random_state=0
+        ),
         metrics=["accuracy"],
         n_jobs=1,
         verbose=False,
@@ -363,17 +253,21 @@ def attention_scores(
     container = DataContainer(
         X=X_aug,
         dims=("obs", "feature"),
-        coords={"fold": win_folds},
+        coords={
+            "feature": np.array([f"f{j}" for j in range(X_aug.shape[1])], dtype=object),
+            "feature_block": np.array(["window"] * (X_aug.shape[1] - 1) + ["is_ec"], dtype=object),
+            "fold": child_folds.loc[child_arr].to_numpy(),
+        },
     )
     res = Experiment(cfg).run(
         container,
-        win_y,
+        y.loc[child_arr].to_numpy(dtype=int),
         groups=child_arr,
         sample_ids=np.arange(len(child_arr)),
     )
-    preds = res.get_predictions()
-    scores = preds.groupby("Group")["y_proba_1"].first().reindex(y.index)
+    preds = oof_predictions(res)
     raw = res.raw["attention"]
+    scores = preds.groupby("Group")["y_proba_1"].first().reindex(y.index)
     weights = [
         pd.DataFrame(
             {
@@ -386,88 +280,6 @@ def attention_scores(
         for test_idx, meta in zip(raw["indices"], raw["metadata"], strict=True)
     ]
     return scores, pd.concat(weights, ignore_index=True)
-
-
-def _attention_net(n_features: int, hidden: int = 64, dropout: float = 0.25):
-    import torch
-    from torch import nn
-
-    class GatedAttention(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.embed = nn.Sequential(
-                nn.Linear(n_features, hidden), nn.ReLU(), nn.Dropout(dropout)
-            )
-            self.V, self.U = nn.Linear(hidden, hidden), nn.Linear(hidden, hidden)
-            self.w, self.out = nn.Linear(hidden, 1), nn.Linear(hidden, 1)
-
-        def forward(self, x, mask):
-            h = self.embed(x)
-            a = self.w(torch.tanh(self.V(h)) * torch.sigmoid(self.U(h))).squeeze(-1)
-            a = a.masked_fill(~mask, float("-inf")).softmax(dim=-1)
-            return self.out((a.unsqueeze(-1) * h).sum(dim=1)).squeeze(-1), a
-
-    return GatedAttention()
-
-
-def _batch(bags: dict, children, rng=None, max_windows: int | None = None):
-    import torch
-
-    tensors = []
-    for c in children:
-        bag = bags[c]
-        if rng is not None and max_windows and len(bag) > max_windows:
-            bag = bag[torch.from_numpy(rng.choice(len(bag), max_windows, replace=False))]
-        tensors.append(bag)
-    lengths = torch.tensor([len(t) for t in tensors])
-    x = torch.nn.utils.rnn.pad_sequence(tensors, batch_first=True)
-    return x, torch.arange(x.shape[1])[None, :] < lengths[:, None]
-
-
-def _predict(model, bags: dict, children) -> tuple[Any, list[np.ndarray]]:
-    import torch
-
-    model.eval()
-    with torch.no_grad():
-        x, mask = _batch(bags, children)
-        logits, attn = model(x, mask)
-    return logits, [attn[i, : int(mask[i].sum())].numpy() for i in range(len(children))]
-
-
-def _fit_attention(bags, y, children, seed, max_windows, max_epochs, patience, batch_size=32):
-    import torch
-
-    torch.manual_seed(seed)
-    rng = np.random.default_rng(seed)
-    fit, valid = train_test_split(
-        np.asarray(children), test_size=0.2, stratify=y.loc[children], random_state=seed
-    )
-    y_fit = torch.tensor(y.loc[fit].to_numpy(), dtype=torch.float32)
-    positive = float(y_fit.mean())
-    loss_fn = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor((1 - positive) / positive))
-    model = _attention_net(next(iter(bags.values())).shape[1])
-    optimiser = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)
-    best, best_state, waited = -np.inf, None, 0
-    for _ in range(max_epochs):
-        model.train()
-        order = rng.permutation(len(fit))
-        for start in range(0, len(fit), batch_size):
-            idx = order[start : start + batch_size]
-            x, mask = _batch(bags, fit[idx], rng, max_windows)
-            optimiser.zero_grad()
-            loss_fn(model(x, mask)[0], y_fit[idx]).backward()
-            optimiser.step()
-        logits, _ = _predict(model, bags, valid)
-        auc = roc_auc_score(y.loc[valid], logits.numpy())
-        if auc > best:
-            best, waited = auc, 0
-            best_state = {k: v.clone() for k, v in model.state_dict().items()}
-        else:
-            waited += 1
-            if waited >= patience:
-                break
-    model.load_state_dict(best_state)
-    return model
 
 
 # ---------------------------------------------------------------- data
@@ -589,7 +401,7 @@ CONDITION_SETS = {
 }
 
 
-def run(labels, windows, blocks, descriptors, n_permutations=1000, seeds=(0, 1, 2)):
+def run(labels, windows, blocks, descriptors, n_permutations=1000, n_restarts=3):
     """Every combination, each on every child that has its inputs; returns scores, summary
     and attention weights.
     """
@@ -649,7 +461,12 @@ def run(labels, windows, blocks, descriptors, n_permutations=1000, seeds=(0, 1, 
             rows = np.isin(child, labels.index) & np.isin(condition, conditions)
             have = labels.index.intersection(pd.unique(child[rows]))
             scores[f"attention|{bag}|{model}"], weights = attention_scores(
-                X[rows], child[rows], condition[rows], labels.loc[have], fold.loc[have], seeds=seeds
+                X[rows],
+                child[rows],
+                condition[rows],
+                labels.loc[have],
+                fold.loc[have],
+                n_restarts=n_restarts,
             )
             if bag == "EO+EC":
                 attention[model] = weights
@@ -709,7 +526,7 @@ def main() -> None:
     )
     parser.add_argument("--descriptors_config", default="configs/analyses/decoding/classical.yaml")
     parser.add_argument("--n_permutations", type=int, default=1000)
-    parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    parser.add_argument("--n_restarts", type=int, default=3)
     parser.add_argument("--n_threads", type=int, default=None)
     parser.add_argument("--output_dir", type=Path, required=True)
     args = parser.parse_args()
@@ -719,7 +536,7 @@ def main() -> None:
 
         torch.set_num_threads(args.n_threads)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    table, summary, attention = run(*load_inputs(args), args.n_permutations, tuple(args.seeds))
+    table, summary, attention = run(*load_inputs(args), args.n_permutations, args.n_restarts)
     table.to_csv(args.output_dir / "scores.csv", index_label="child")
     for model, frame in attention.items():
         frame.to_csv(args.output_dir / f"attention_{model}.csv", index=False)

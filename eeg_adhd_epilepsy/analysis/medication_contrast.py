@@ -29,8 +29,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 from coco_pipe.decoding import CVConfig, Experiment
-from coco_pipe.io import DataContainer
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -39,7 +39,9 @@ from eeg_adhd_epilepsy.analysis.child_level import (
     _load_scope,
     late_fusion,
     linear_experiment_config,
+    oof_predictions,
 )
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 logger = logging.getLogger(__name__)
 
@@ -82,43 +84,34 @@ def matched_draw(
     ratio: int = 1,
 ) -> pd.Index:
     """Children of ``pool``, ``ratio`` times as many as ``reference`` has in every covariate
-    cell, via :meth:`DataContainer.balance`.
+    cell.
 
     Drops the last covariate (and so on) while a cell of the reference has more children
     than the pool has in it. Without covariates it is a random draw of that size.
     """
-    combined = pd.concat([reference, pool])
-    role = np.array(["reference"] * len(reference) + ["pool"] * len(pool), dtype=object)
-    coords = {
-        "feature": np.array(["_"], dtype=object),
-        "_role": role,
-        **{c: combined[c].astype(str).to_numpy() for c in covariates},
-    }
-    container = DataContainer(
-        X=np.zeros((len(combined), 1), dtype=float),
-        dims=("obs", "feature"),
-        coords=coords,
-        ids=combined.index.to_numpy(),
-    )
-    ratio_map = {"reference": 1, "pool": ratio}
     if not covariates:
-        balanced = container.balance(target="_role", ratio=ratio_map, random_state=rng)
-        if (balanced.coords["_role"] == "reference").sum() < len(reference):
+        if len(pool) < len(reference) * ratio:
             raise ValueError("The pool is smaller than the reference.")
-        return pd.Index(balanced.ids[balanced.coords["_role"] == "pool"])
+        return pd.Index(rng.choice(pool.index, size=len(reference) * ratio, replace=False))
     for k in range(len(covariates), 0, -1):
-        try:
-            balanced = container.balance(
-                target="_role",
-                covariates=list(covariates[:k]),
-                ratio=ratio_map,
-                random_state=rng,
-            )
-        except ValueError:
-            continue
-        if (balanced.coords["_role"] == "reference").sum() == len(reference):
-            return pd.Index(balanced.ids[balanced.coords["_role"] == "pool"])
-    raise ValueError("The pool is smaller than the reference.")
+        cols = list(covariates[:k])
+        need = reference.groupby(cols).size() * ratio
+        have = pool.groupby(cols).size().reindex(need.index, fill_value=0)
+        if (have >= need).all():
+            break
+    else:
+        raise ValueError("The pool is smaller than the reference.")
+    chosen = []
+    for cell, n in need.items():
+        cell = cell if isinstance(cell, tuple) else (cell,)
+        members = pool.index[(pool[cols] == pd.Series(cell, index=cols)).all(axis=1)]
+        chosen.extend(rng.choice(members, size=n, replace=False))
+    return pd.Index(chosen)
+
+
+def _pca_size(block: pd.DataFrame) -> int | None:
+    """10 PCA components for a block wider than 10, none for a narrower one."""
+    return 10 if block.shape[1] > 10 else None
 
 
 def contrast_scores(
@@ -127,25 +120,20 @@ def contrast_scores(
     """Out-of-fold scores of ``y``'s children, late-fused over blocks, mean over repeats."""
     runs = []
     for repeat in range(n_repeats):
-        cfg = linear_experiment_config(
-            n_components=10,
-            cv=CVConfig(
-                strategy="stratified", n_splits=5, shuffle=True, random_state=seed + repeat
-            ),
-            seed=seed,
-        )
+        cv = CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=seed + repeat)
         per_block = {}
         for name, block in blocks.items():
             have = y.index.intersection(block.index)
             ys = y.loc[have]
             if ys.nunique() < 2 or ys.value_counts().min() < 5:
                 continue
+            cfg = linear_experiment_config(n_components=_pca_size(block), cv=cv, seed=seed)
             res = Experiment(cfg).run(
                 block.loc[have].to_numpy(dtype=float),
                 ys.to_numpy(dtype=int),
                 sample_ids=have.to_numpy(),
             )
-            preds = res.get_predictions()
+            preds = oof_predictions(res)
             per_block[name] = pd.Series(
                 preds["y_proba_1"].to_numpy(), index=preds["SampleID"]
             ).reindex(have)
@@ -170,22 +158,20 @@ def axis_scores(
 ) -> pd.Series:
     """Out-of-fold scores of ``y``'s children and, averaged over the folds' models, of the
     ``others`` (never in training), late-fused over blocks."""
-    cfg = linear_experiment_config(
-        n_components=10,
-        cv=CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=seed),
-        return_estimator=True,
-        seed=seed,
-    )
+    cv = CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=seed)
     per_block = {}
     for name, block in blocks.items():
         have = y.index.intersection(block.index)
         ys, extra = y.loc[have], others.intersection(block.index)
+        cfg = linear_experiment_config(
+            n_components=_pca_size(block), cv=cv, return_estimator=True, seed=seed
+        )
         res = Experiment(cfg).run(
             block.loc[have].to_numpy(dtype=float),
             ys.to_numpy(dtype=int),
             sample_ids=have.to_numpy(),
         )
-        oof = res.get_predictions().set_index("SampleID")["y_score"]
+        oof = oof_predictions(res).set_index("SampleID")["y_score"]
         ext = pd.Series(
             res.predict(block.loc[extra].to_numpy(dtype=float), method="decision_function"),
             index=extra,
@@ -525,6 +511,9 @@ def main() -> None:
         parser.error(f"--match names unknown covariates {sorted(unknown)}.")
     logging.basicConfig(level=logging.INFO)
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    # the cohort as run: its ADHD group widened to every ADHD child
+    cohort = widen_cohort(load_yaml_config(args.cohort_config))
+    (args.output_dir / "cohort.yaml").write_text(yaml.safe_dump(cohort, sort_keys=False))
     blocks, meta = load_children(args)
     summary, draws = run(
         blocks, meta, args.n_draws, args.n_repeats, n_jobs=args.n_jobs, covariates=covariates

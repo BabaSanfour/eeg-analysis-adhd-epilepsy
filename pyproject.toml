@@ -29,7 +29,7 @@ dependencies = [
   "pybv>=0.7.3",
   "bids-validator-deno",
   # coco-pipe PR #71 (analysis unification primitives), until merged into main.
-  "coco-pipe[decoding,descriptors,foundation] @ git+https://github.com/BabaSanfour/coco-pipe.git@feat/analysis-unification",
+  "coco-pipe[decoding,descriptors,foundation,mil] @ git+https://github.com/BabaSanfour/coco-pipe.git@feat/analysis-unification",
   "mne-denoise @ git+https://github.com/mne-tools/mne-denoise.git@main",
   "torch",
   "tqdm",

@@ -266,14 +266,16 @@ def _build_selection_units(
     ]
 
     # Fold-local PCA: `reducer.n_components` is one size (mode "pca") or a list of sizes
-    # (modes "pca_<n>"), each decoded next to all dimensions unless
-    # `reducer.keep_all_dimensions` is false; a size of at least the unit's width is skipped.
+    # (modes "pca_<n>"), each decoded next to all dimensions, in the analysis modes of
+    # `reducer.analysis_modes` (every mode when unset); a size of at least the unit's
+    # width is skipped.
     reductions = [("all_dimensions", None)]
-    if plan.reducer_enabled:
+    reducer_modes = plan.reducer_cfg.get("analysis_modes")
+    if plan.reducer_enabled and (
+        not reducer_modes or analysis_mode in {str(mode) for mode in reducer_modes}
+    ):
         sizes = plan.reducer_cfg.get("n_components")
         sizes = sizes if isinstance(sizes, list) else [sizes]
-        if not plan.reducer_cfg.get("keep_all_dimensions", True):
-            reductions = []
         reductions += [
             ("pca" if len(sizes) == 1 else f"pca_{size}", size)
             for size in sizes

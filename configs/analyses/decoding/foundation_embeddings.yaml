@@ -17,7 +17,9 @@ transform_params:
 
 reducer:
   enabled: true
-  n_components: [2, 3, 5, 10, 20, 50, 0.95]
+  n_components: [3, 10, 0.95]
+  analysis_modes:
+    - flat
   whiten: false
 
 feature_selection:
