@@ -1,4 +1,4 @@
-"""Multi-mode orchestration, budgeting, and roll-up for dimensionality reduction."""
+"""Multi-mode orchestration and budgeting for 2D/3D dimensionality reduction."""
 
 from __future__ import annotations
 
@@ -10,27 +10,17 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
-from coco_pipe.dim_reduction import SEPARATION_METRIC_KEY
 from coco_pipe.io import DataContainer
-from coco_pipe.utils import slug
 from joblib.parallel import get_active_backend
 
 import eeg_adhd_epilepsy.analysis.dimensionality_reduction as dim_reduction
 from eeg_adhd_epilepsy.analysis.utils.dim_reduction import (
-    DEFAULT_DIM_REDUCTION_SELECTION_METRIC,
-    SEPARATION_RF_METRIC_KEY,
     build_and_validate_mode_specs,
     build_output_root,
     group_fit_requests,
 )
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root
 from eeg_adhd_epilepsy.reports._common import AlignmentDiagnosticsSpec
-from eeg_adhd_epilepsy.reports.dim_reduction import (
-    collect_mode_leaderboard,
-    generate_rollup_report,
-)
-
-# --- Mode / budgeting resolution -------------------------------------------------
 
 
 def test_dim_reduction_derivative_root_relocates_existing_run_namespace(tmp_path):
@@ -53,7 +43,6 @@ def test_dim_reduction_derivative_root_relocates_existing_run_namespace(tmp_path
 
 
 def _mode_args(analysis_modes, *, input_mode, representation=None):
-    """Minimal args for build_and_validate_mode_specs (the only fields it reads)."""
     return SimpleNamespace(
         analysis_modes=analysis_modes,
         input_mode=input_mode,
@@ -65,21 +54,19 @@ def test_build_mode_specs_from_analysis_modes_mapping():
     specs, _ = build_and_validate_mode_specs(
         _mode_args(
             {
-                "flat": {"PCA": [2, 5, 10], "UMAP": [2, 5, 10]},
+                "flat": {"PCA": [2, 3], "UMAP": [2, 3]},
                 "feature": {"PCA": [2, 3]},
             },
             input_mode="descriptors",
             representation="features",
         )
     )
-    # Declaration order preserved; each mode fully declares its reducers + sweep.
     assert list(specs) == ["flat", "feature"]
-    assert specs["flat"] == {"PCA": [2, 5, 10], "UMAP": [2, 5, 10]}
+    assert specs["flat"] == {"PCA": [2, 3], "UMAP": [2, 3]}
     assert specs["feature"] == {"PCA": [2, 3]}
 
 
 def test_build_mode_specs_requires_n_components_per_reducer():
-    # Every mode maps its reducers to the n_components to fit; an empty list is an error.
     with pytest.raises(ValueError, match="must map reducers to n_components"):
         build_and_validate_mode_specs(_mode_args({"flat": {"PCA": []}}, input_mode="descriptors"))
 
@@ -89,18 +76,10 @@ def test_build_mode_specs_requires_a_source():
         build_and_validate_mode_specs(_mode_args(None, input_mode="raw"))
 
 
-# --- Task expansion / per-mode validation ---------------------------------------
-
-
 def test_resolve_mode_tasks_raw_uses_top_level_representation():
-    # Raw's averaging granularity (epoch|subject) is one per run, taken from args;
-    # specs carry only the sensor axis (analysis_mode) + reducers.
     _, tasks = build_and_validate_mode_specs(
         _mode_args(
-            {
-                "flat": {"PCA": [2]},
-                "sensor": {"PCA": [2]},
-            },
+            {"flat": {"PCA": [2]}, "sensor": {"PCA": [2]}},
             input_mode="raw",
             representation="subject",
         )
@@ -109,14 +88,9 @@ def test_resolve_mode_tasks_raw_uses_top_level_representation():
 
 
 def test_resolve_mode_tasks_descriptors_share_representation():
-    # Specs with no representation fall back to the input's single representation.
     _, tasks = build_and_validate_mode_specs(
         _mode_args(
-            {
-                "flat": {"PCA": [2]},
-                "family": {"PCA": [2]},
-                "sensor": {"PCA": [2]},
-            },
+            {"flat": {"PCA": [2]}, "family": {"PCA": [2]}, "sensor": {"PCA": [2]}},
             input_mode="descriptors",
             representation="features",
         )
@@ -127,37 +101,23 @@ def test_resolve_mode_tasks_descriptors_share_representation():
 def test_validate_rejects_descriptor_mode_on_raw():
     with pytest.raises(ValueError, match="descriptor inputs"):
         build_and_validate_mode_specs(
-            _mode_args(
-                {"family": {"PCA": [2]}},
-                input_mode="raw",
-                representation="subject",
-            )
+            _mode_args({"family": {"PCA": [2]}}, input_mode="raw", representation="subject")
         )
 
 
 def test_validate_raw_axes_are_independent():
-    # The two raw axes don't constrain each other: flat and sensor each accept
-    # either averaging granularity (epoch or subject).
     for representation in ("epoch", "subject"):
         _, tasks = build_and_validate_mode_specs(
             _mode_args(
-                {
-                    "flat": {"PCA": [2]},
-                    "sensor": {"PCA": [2]},
-                },
+                {"flat": {"PCA": [2]}, "sensor": {"PCA": [2]}},
                 input_mode="raw",
                 representation=representation,
             )
         )
         assert tasks == [("flat", representation), ("sensor", representation)]
-    # A granularity outside {epoch, subject} is rejected.
     with pytest.raises(ValueError, match="epoch.*subject|subject.*epoch"):
         build_and_validate_mode_specs(
-            _mode_args(
-                {"sensor": {"PCA": [2]}},
-                input_mode="raw",
-                representation="subject_native",
-            )
+            _mode_args({"sensor": {"PCA": [2]}}, input_mode="raw", representation="subject_native")
         )
 
 
@@ -177,13 +137,11 @@ def test_dim_reduction_batches_use_thread_backend_for_parallel_work():
         return get_active_backend()[0].__class__.__name__, task
 
     records = dim_reduction._run_shared_memory_batch([1, 2], worker, max_workers=2)
-
     assert sorted(records) == [("ThreadingBackend", 1), ("ThreadingBackend", 2)]
 
 
 def test_reducers_are_seeded_and_umap_single_threaded_by_default():
     args = dim_reduction._run_args_from_config({})
-
     assert args.reducer_params == {
         "UMAP": {"n_jobs": 1, "random_state": 42},
         "PCA": {"random_state": 42},
@@ -217,217 +175,8 @@ def test_bulk_inventory_update_upserts_many_records_with_one_write(tmp_path, mon
     ]
 
 
-# --- Leaderboard collection + roll-up rendering ---------------------------------
-
-
-def _write_inventories(tmp_path):
-    fit_runs = [
-        {
-            "fit_id": "fit_pca",
-            "scope": "condition",
-            "condition": "EO_baseline",
-            "analysis_mode": "flat",
-            "input_mode": "descriptors",
-            "representation": "features",
-            "reducer": "PCA",
-            "n_components": 5,
-            "unit_name": "all",
-            "status": "success",
-            "trustworthiness": 0.80,
-            "continuity": 0.75,
-        },
-        {
-            "fit_id": "fit_umap",
-            "scope": "condition",
-            "condition": "EO_baseline",
-            "analysis_mode": "flat",
-            "input_mode": "descriptors",
-            "representation": "features",
-            "reducer": "UMAP",
-            "n_components": 5,
-            "unit_name": "all",
-            "status": "success",
-            "trustworthiness": 0.95,
-            "continuity": 0.90,
-        },
-    ]
-    eval_runs = [
-        {
-            "fit_id": "fit_pca",
-            "scope": "condition",
-            "condition": "EO_baseline",
-            "analysis_mode": "flat",
-            "input_mode": "descriptors",
-            "representation": "features",
-            "reducer": "PCA",
-            "n_components": 5,
-            "eval_name": "med_adhd_vs_ctrl",
-            "target_col": "dx",
-            "status": "success",
-            SEPARATION_RF_METRIC_KEY: 0.64,
-            SEPARATION_METRIC_KEY: 0.62,
-        },
-        {
-            "fit_id": "fit_umap",
-            "scope": "condition",
-            "condition": "EO_baseline",
-            "analysis_mode": "flat",
-            "input_mode": "descriptors",
-            "representation": "features",
-            "reducer": "UMAP",
-            "n_components": 5,
-            "eval_name": "med_adhd_vs_ctrl",
-            "target_col": "dx",
-            "status": "success",
-            SEPARATION_RF_METRIC_KEY: 0.73,
-            SEPARATION_METRIC_KEY: 0.71,
-        },
-    ]
-    fit_path = tmp_path / "fit_runs.json"
-    eval_path = tmp_path / "eval_runs.json"
-    fit_path.write_text(json.dumps(fit_runs), encoding="utf-8")
-    eval_path.write_text(json.dumps(eval_runs), encoding="utf-8")
-    return fit_path, eval_path
-
-
-def _leaderboard_args():
-    return SimpleNamespace(
-        input_mode="descriptors",
-        analysis_mode="flat",
-        representation="features",
-        conditions=["EO_baseline"],
-        run_pooled=False,
-        selection_metric=DEFAULT_DIM_REDUCTION_SELECTION_METRIC,
-        selection_eval_name="med_adhd_vs_ctrl",
-        descriptor_families=None,
-        descriptor_max_abs_value=None,
-        run_config_hash=None,
-        embedding_model_key=None,
-        run_label="cohortX",
-        dataset_name="cohortX",
-    )
-
-
-def test_collect_mode_leaderboard_picks_best_by_separation(tmp_path):
-    fit_path, eval_path = _write_inventories(tmp_path)
-    board = collect_mode_leaderboard(
-        args=_leaderboard_args(),
-        fit_runs_path=fit_path,
-        eval_runs_path=eval_path,
-        reducers=["PCA", "UMAP"],
-        pooled_condition="pooled_all",
-    )
-    assert len(board) == 1  # one row per (scope, condition)
-    row = board.iloc[0]
-    assert row["analysis_mode"] == "flat"
-    assert row["reducer"] == "UMAP"  # higher separation than PCA
-    assert list(board.columns).index(SEPARATION_RF_METRIC_KEY) < list(board.columns).index(
-        SEPARATION_METRIC_KEY
-    )
-    assert row[SEPARATION_RF_METRIC_KEY] == 0.73
-    assert row[SEPARATION_METRIC_KEY] == 0.71
-
-
-def test_generate_rollup_report_builds_leaderboard_and_scatter(tmp_path):
-    fit_path, eval_path = _write_inventories(tmp_path)
-    args = _leaderboard_args()
-    board = collect_mode_leaderboard(
-        args=args,
-        fit_runs_path=fit_path,
-        eval_runs_path=eval_path,
-        reducers=["PCA", "UMAP"],
-        pooled_condition="pooled_all",
-    )
-    summaries = [
-        {
-            "analysis_mode": "flat",
-            "representation": "features",
-            "run_variant": "flat_descriptors_features_cfg-abc",
-            "report_path": str(tmp_path / "flat.html"),
-            "leaderboard": board,
-        },
-        {
-            "analysis_mode": "family",
-            "representation": "features",
-            "run_variant": "family_descriptors_features_cfg-def",
-            "report_path": str(tmp_path / "family.html"),
-            "leaderboard": pd.DataFrame(),  # a mode with no successful runs
-        },
-    ]
-    report = generate_rollup_report(
-        args=args,
-        summaries=summaries,
-        task_failures=[
-            {"analysis_mode": "descriptor_sensor", "representation": "features", "error": "boom"}
-        ],
-    )
-    titles = [getattr(section, "title", None) for section in report.children]
-    assert "Roll-up Overview" in titles
-    assert "Leaderboard" in titles
-    assert "Per-mode reports" in titles
-    assert "Task Failures" in titles
-
-
-def test_foundation_leaderboard_tags_alignment_transform(tmp_path):
-    fit_path, eval_path = _write_inventories(tmp_path)
-    args = _leaderboard_args()
-    args.input_mode = "foundation_embeddings"
-    args.embedding_model_key = "labram_align-leace"
-    board = collect_mode_leaderboard(
-        args=args,
-        fit_runs_path=fit_path,
-        eval_runs_path=eval_path,
-        reducers=["PCA", "UMAP"],
-    )
-    assert set(board["transform"]) == {"leace"}
-
-
-def test_rollup_adds_subject_alignment_diagnostics(tmp_path):
-    args = _leaderboard_args()
-    args.embedding_model_key = "demo"
-    diagnostics_spec = AlignmentDiagnosticsSpec(
-        base_model_key="demo",
-        cohort_name="cohortX",
-        population="clinical_task_subset",
-        root=tmp_path / "variance_diagnostics",
-        desc="base",
-    )
-    root = tmp_path / "variance_diagnostics" / "base" / slug(args.embedding_model_key)
-    root.mkdir(parents=True)
-    pd.DataFrame(
-        [
-            {
-                "transform": transform,
-                "cohort_name": "cohortX",
-                "population": "clinical_task_subset",
-                "selection_fingerprint": "cohort-selection",
-                "scope": "pooled",
-                "eval_name": "condition_separation",
-                "target_col": "condition",
-                "metric": metric,
-                "value": value,
-            }
-            for transform, value in (("none", 0.8), ("leace", 0.2))
-            for metric in (
-                "subject_probe_linear_balanced_accuracy",
-                "between_subject_eta2",
-            )
-        ]
-    ).to_csv(root / "variance_diagnostics.csv", index=False)
-    report = generate_rollup_report(
-        args=args,
-        summaries=[],
-        alignment_diagnostics=diagnostics_spec,
-    )
-    titles = [getattr(section, "title", None) for section in report.children]
-    assert "Subject Alignment Diagnostics" in titles
-
-
 def test_alignment_diagnostics_spec_requires_explicit_identity():
-    with pytest.raises(
-        ValueError,
-        match="exact non-empty base model key",
-    ):
+    with pytest.raises(ValueError, match="exact non-empty base model key"):
         AlignmentDiagnosticsSpec(
             base_model_key="",
             cohort_name="cohortX",
@@ -444,21 +193,6 @@ def test_alignment_diagnostics_spec_requires_explicit_identity():
             root=Path("variance_diagnostics"),
             desc="base",
         )
-
-
-def test_rollup_does_not_probe_legacy_diagnostic_locations(tmp_path):
-    args = _leaderboard_args()
-    pd.DataFrame([{"metric": "between_subject_eta2", "value": 0.4}]).to_csv(
-        tmp_path / "variance_diagnostics.csv", index=False
-    )
-
-    report = generate_rollup_report(args=args, summaries=[])
-
-    titles = [getattr(section, "title", None) for section in report.children]
-    assert "Subject Alignment Diagnostics" not in titles
-
-
-# --- End-to-end orchestration through main() ------------------------------------
 
 
 def _synthetic_descriptor_container():
@@ -494,7 +228,6 @@ def _synthetic_descriptor_container():
 
 
 def _smoke_run(tmp_path, monkeypatch, *, conditions="[EO_baseline]", run_pooled="false"):
-    """Stub inputs for an in-process dimensionality-reduction run; returns (argv, roots)."""
     bids_root = tmp_path / "BIDS"
     bids_root.mkdir(exist_ok=True)
     reports_root = tmp_path / "reports"
@@ -518,13 +251,9 @@ def _smoke_run(tmp_path, monkeypatch, *, conditions="[EO_baseline]", run_pooled=
     analysis = tmp_path / "analysis.yaml"
     analysis.write_text(
         "input_mode: descriptors\n"
-        "selection_metric: separation_rf_balanced_accuracy\n"
-        "selection_eval_name: med_adhd_vs_ctrl\n"
-        # flat fits PCA and UMAP over [2, 3]; family PCA over [2].
         "analysis_modes:\n"
         "  flat: {PCA: [2, 3], UMAP: [2, 3]}\n"
         "  family: {PCA: [2]}\n"
-        # build_dataset is stubbed below, so the table path only satisfies validation.
         f"descriptor_table_path: {tmp_path / 'features.parquet'}\n"
         "qc: {}\n",
         encoding="utf-8",
@@ -535,7 +264,6 @@ def _smoke_run(tmp_path, monkeypatch, *, conditions="[EO_baseline]", run_pooled=
         load_calls["n"] += 1
         return _synthetic_descriptor_container()
 
-    # Stub the heavy per-mode report: these tests check orchestration, not viz.
     monkeypatch.setattr(dim_reduction, "build_dataset", fake_build_dataset)
     monkeypatch.setattr(
         dim_reduction,
@@ -560,51 +288,35 @@ def _smoke_run(tmp_path, monkeypatch, *, conditions="[EO_baseline]", run_pooled=
     return argv, bids_root, reports_root, load_calls
 
 
-def test_main_sweeps_modes_in_process_and_writes_rollup(tmp_path, monkeypatch, caplog):
+def test_main_fits_2d_3d_modes_without_evals(tmp_path, monkeypatch, caplog):
     argv, bids_root, reports_root, load_calls = _smoke_run(tmp_path, monkeypatch)
     monkeypatch.setattr("sys.argv", argv)
     caplog.set_level(logging.INFO)
     dim_reduction.main()
 
-    # Two modes (flat, family) share ONE load of the single condition.
     assert load_calls["n"] == 1
 
-    fit_inventories = list(
-        get_results_root(bids_root, ResultStage.DIM_REDUCTION).rglob("fit_runs.json")
-    )
-    assert len(fit_inventories) == 2  # one run namespace per mode
-    statuses = set()
+    dim_root = get_results_root(bids_root, ResultStage.DIM_REDUCTION)
+    fit_inventories = list(dim_root.rglob("fit_runs.json"))
+    assert len(fit_inventories) == 2
+    assert list(dim_root.rglob("eval_runs*.json")) == []
+    assert list(reports_root.rglob("*_rollup_leaderboard.html")) == []
+
     reducer_sets = []
     ncomp_by_mode: dict[str, set[int]] = {}
     for path in fit_inventories:
         records = json.loads(path.read_text(encoding="utf-8"))
         reducer_sets.append({record.get("reducer") for record in records})
         for record in records:
-            statuses.add(record.get("status"))
-            if record.get("status") == "success":
-                ncomp_by_mode.setdefault(record["analysis_mode"], set()).add(
-                    int(record["n_components"])
-                )
-    assert "success" in statuses
-    # flat's spec lists [PCA, UMAP]; family's lists [PCA] -> one namespace has
-    # {PCA, UMAP}, the other only {PCA}. Proves the per-mode reducer set is applied.
+            assert record.get("status") == "success"
+            ncomp_by_mode.setdefault(record["analysis_mode"], set()).add(
+                int(record["n_components"])
+            )
     assert sorted(reducer_sets, key=len) == [{"PCA"}, {"PCA", "UMAP"}]
-    # flat sweeps the global [2, 3]; family is capped to [2] by its mode spec.
     assert ncomp_by_mode["flat"] == {2, 3}
     assert ncomp_by_mode["family"] == {2}
-
-    rollups = list(reports_root.rglob("*_rollup_leaderboard.html"))
-    assert len(rollups) == 1
     assert "Completed fit" in caplog.text
-    assert "Completed eval" in caplog.text
-
-    # A rerun resumes: the evals already in the inventory are not run again.
-    evals = sorted(get_results_root(bids_root, ResultStage.DIM_REDUCTION).rglob("eval_runs.json"))
-    before = [path.read_text(encoding="utf-8") for path in evals]
-    caplog.clear()
-    dim_reduction.main()
     assert "Completed eval" not in caplog.text
-    assert [path.read_text(encoding="utf-8") for path in evals] == before
 
 
 def test_scope_jobs_share_a_run_and_the_reports_run_merges_them(tmp_path, monkeypatch):
@@ -620,7 +332,6 @@ def test_scope_jobs_share_a_run_and_the_reports_run_merges_them(tmp_path, monkey
         dim_reduction.main()
     runs = get_results_root(bids_root, ResultStage.DIM_REDUCTION)
     flat = next(path for path in runs.rglob("runs") if "_flat_" in str(path))
-    # Each scope job wrote only its own inventory, into the same run folder.
     assert sorted(path.name for path in flat.glob("fit_runs*.json")) == [
         "fit_runs_EC_baseline.json",
         "fit_runs_EO_baseline.json",
@@ -634,7 +345,6 @@ def test_scope_jobs_share_a_run_and_the_reports_run_merges_them(tmp_path, monkey
         "EC_baseline",
         "pooled_all",
     }
-    # The reports run loads the inputs again for the cohort summary.
     summary = json.loads((flat / "run_summary.json").read_text(encoding="utf-8"))
     stats = summary["dataset_stats"]
     assert {stat["condition"] for stat in stats} == {"EO_baseline", "EC_baseline", "pooled_all"}
@@ -653,192 +363,19 @@ def _fit_request(reducer, n_components):
 
 
 def test_group_fit_requests_splits_non_nested_reducer_sweep():
-    # PCA is nested (slice-once -> one group); UMAP refits per dimension, so its
-    # sweep must split into one parallel task per n_components.
     requests = [
         _fit_request("PCA", 2),
-        _fit_request("PCA", 5),
+        _fit_request("PCA", 3),
         _fit_request("UMAP", 2),
-        _fit_request("UMAP", 5),
-        _fit_request("UMAP", 10),
+        _fit_request("UMAP", 3),
     ]
     groups = group_fit_requests(requests)
     sizes = sorted(len(group) for group in groups)
-    assert sizes == [1, 1, 1, 2]  # PCA group of 2, three singleton UMAP groups
+    assert sizes == [1, 1, 2]
     pca_groups = [g for g in groups if g[0]["fit_payload"]["reducer"] == "PCA"]
     umap_groups = [g for g in groups if g[0]["fit_payload"]["reducer"] == "UMAP"]
     assert len(pca_groups) == 1 and len(pca_groups[0]) == 2
-    assert len(umap_groups) == 3 and all(len(g) == 1 for g in umap_groups)
-
-
-def test_collect_mode_leaderboard_ignores_offtarget_eval(tmp_path):
-    # A fit that separates sex strongly but the target contrast weakly must not be
-    # ranked on the off-target eval. Guards the selection_eval_name filter.
-    fit_runs = [
-        {
-            "fit_id": "fit_a",
-            "scope": "condition",
-            "condition": "EO_baseline",
-            "reducer": "PCA",
-            "n_components": 5,
-            "unit_name": "all",
-            "status": "success",
-        },
-        {
-            "fit_id": "fit_b",
-            "scope": "condition",
-            "condition": "EO_baseline",
-            "reducer": "UMAP",
-            "n_components": 5,
-            "unit_name": "all",
-            "status": "success",
-        },
-    ]
-    eval_runs = [
-        # fit_a wins on the off-target eval, loses on the selection eval.
-        {
-            "fit_id": "fit_a",
-            "eval_name": "sex_separation",
-            "status": "success",
-            SEPARATION_RF_METRIC_KEY: 0.99,
-            SEPARATION_METRIC_KEY: 0.99,
-        },
-        {
-            "fit_id": "fit_a",
-            "eval_name": "med_adhd_vs_ctrl",
-            "status": "success",
-            SEPARATION_RF_METRIC_KEY: 0.55,
-            SEPARATION_METRIC_KEY: 0.55,
-        },
-        {
-            "fit_id": "fit_b",
-            "eval_name": "med_adhd_vs_ctrl",
-            "status": "success",
-            SEPARATION_RF_METRIC_KEY: 0.80,
-            SEPARATION_METRIC_KEY: 0.80,
-        },
-    ]
-    fit_path = tmp_path / "fit_runs.json"
-    eval_path = tmp_path / "eval_runs.json"
-    fit_path.write_text(json.dumps(fit_runs), encoding="utf-8")
-    eval_path.write_text(json.dumps(eval_runs), encoding="utf-8")
-
-    board = collect_mode_leaderboard(
-        args=_leaderboard_args(),
-        fit_runs_path=fit_path,
-        eval_runs_path=eval_path,
-        reducers=["PCA", "UMAP"],
-        pooled_condition="pooled_all",
-    )
-    assert len(board) == 1
-    row = board.iloc[0]
-    assert row["reducer"] == "UMAP"  # the selection eval, not sex_separation, decides
-    assert row[SEPARATION_RF_METRIC_KEY] == 0.80
-    assert row[SEPARATION_METRIC_KEY] == 0.80
-
-
-def _write_foundation_run(cohort_dir, variant, model, representation, separation):
-    run_dir = cohort_dir / variant
-    (run_dir / "runs").mkdir(parents=True)
-    pd.DataFrame(
-        [
-            {
-                "analysis_mode": "flat",
-                "input_mode": "foundation_embeddings",
-                "representation": representation,
-                "scope": "condition",
-                "condition": "EO_baseline",
-                "unit_name": "all",
-                "reducer": "UMAP",
-                "n_components": 10,
-                "model": model,
-                "trustworthiness": 0.9,
-                SEPARATION_RF_METRIC_KEY: separation,
-                SEPARATION_METRIC_KEY: separation,
-            }
-        ]
-    ).to_json(run_dir / "runs" / "leaderboard.json", orient="records")
-    (run_dir / "runs" / "run_summary.json").write_text(
-        json.dumps(
-            {
-                "status": "success",
-                "report_path": str(run_dir / "rep.html"),
-                "analysis_mode": "flat",
-                "representation": representation,
-                "run_variant": variant,
-            }
-        ),
-        encoding="utf-8",
-    )
-    (run_dir / "config_used.yaml").write_text(
-        "selection_metric: separation_rf_balanced_accuracy\n"
-        "selection_eval_name: med_adhd_vs_ctrl\n",
-        encoding="utf-8",
-    )
-
-
-def test_compare_cohort_merges_per_model_leaderboards(tmp_path):
-    from eeg_adhd_epilepsy.analysis.dimensionality_reduction import compare_cohort
-
-    dim_root = tmp_path / "dim_reduction"
-    cohort_dir = dim_root / "cohortx"
-    _write_foundation_run(
-        cohort_dir, "foundation_cbramod_flat_recording_cfg-a", "cbramod", "recording", 0.62
-    )
-    _write_foundation_run(
-        cohort_dir, "foundation_labram_flat_subject_cfg-b", "labram", "subject", 0.74
-    )
-    _write_foundation_run(
-        cohort_dir,
-        "foundation_cbramod_align-leace_flat_epoch_cfg-c",
-        "cbramod_align-leace",
-        "epoch",
-        0.70,
-    )
-
-    reports_root = tmp_path / "reports"
-    out_path = compare_cohort(dim_root, "cohortx", reports_root)
-    assert out_path is not None and out_path.exists()
-
-    merged = pd.read_csv(out_path.parent / "foundation_model_comparison.csv")
-    assert sorted(merged["model"]) == ["cbramod", "cbramod", "labram"]
-    assert sorted(merged["transform"]) == ["leace", "none", "none"]
-    assert sorted(merged["representation"]) == ["epoch", "recording", "subject"]
-
-
-def test_compare_only_cli_does_not_require_analysis_configs(tmp_path, monkeypatch):
-    bids_root = tmp_path / "BIDS"
-    bids_root.mkdir()
-    derivative_root = tmp_path / "dim_reduction"
-    reports_root = tmp_path / "reports"
-    captured = {}
-
-    monkeypatch.setattr(dim_reduction, "run", lambda config: captured.update(config))
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "dimensionality_reduction",
-            "--compare_only",
-            "--bids_root",
-            str(bids_root),
-            "--derivative_root",
-            str(derivative_root),
-            "--reports_root",
-            str(reports_root),
-            "--dataset_name",
-            "cohortx",
-        ],
-    )
-
-    dim_reduction.main()
-
-    assert captured == {
-        "compare_only": True,
-        "bids_root": str(bids_root),
-        "derivative_root": str(derivative_root),
-        "reports_root": str(reports_root),
-        "dataset_name": "cohortx",
-    }
+    assert len(umap_groups) == 2 and all(len(g) == 1 for g in umap_groups)
 
 
 def test_matched_pooled_scope_keeps_the_children_of_every_condition():

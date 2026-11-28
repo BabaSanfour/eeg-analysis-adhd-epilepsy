@@ -24,6 +24,11 @@ analysis_modes:
   - subfamily
   - descriptor
 
+reducer:
+  enabled: true
+  n_components: [2, 3, 5, 10, 20, 50, 0.95]
+  whiten: false
+
 feature_selection:
   - name: baseline
     method: none

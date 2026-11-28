@@ -80,10 +80,9 @@ COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets 
 | 09 | `09_submit_align_subject_embeddings.sh` | all-recordings window file (project, from 10) → LEACE-erased window file of every recording (project) | array (per weight set of one model and variant, CPU; after 10) |
 | 10 | `10_submit_merge_foundation_embeddings.sh` | per-recording embedding files (scratch) → one file per label and view of every recording, manifests, dataset files (project) | single (per model, both variants and every weight set) |
 | 10b | `10b_submit_archive_embeddings.sh` | per-recording embedding files → one `desc-<label>_shards.tar.zst` per label on the project; scratch copy deleted after the entry-count check | single (per model) |
-| 11 | `11_batch_run_dim_reduction.sh` | raw dim-reduction | array (per cohort) |
-| 12 | `12_batch_run_dim_reduction_descriptors.sh` | descriptor dim-reduction | array (per cohort) |
-| 13 | `13_batch_run_dim_reduction_foundation.sh` | foundation dim-reduction | array (cohorts × raw/aligned spaces × representations) |
-| 14 | `14_submit_compare_foundation_dim_reduction.sh` | per-model dim-reduction runs → cross-model comparison report | single (run after 13) |
+| 11 | `11_batch_run_dim_reduction.sh` | raw 2D/3D dim-reduction | array (per cohort) |
+| 12 | `12_batch_run_dim_reduction_descriptors.sh` | descriptor 2D/3D dim-reduction | array (per cohort) |
+| 13 | `13_batch_run_dim_reduction_foundation.sh` | foundation 2D/3D dim-reduction | array (cohorts × raw/aligned spaces × representations) |
 | 14b | `14b_submit_archive_dim_reduction.sh` | finished dim-reduction (or, `RUNS=decoding`, decoding) run folders → one `.tar.zst` each on the project; their `artifacts/` deleted from scratch | single (after each 11-13 reports job; after 16) |
 | 14c | `14c_move_archives.sh` | archives 14b staged on scratch (trillium) → the project; their `artifacts/` deleted | login node, `bash`, not submitted |
 | 15 | `15_submit_classical_decode.sh` | descriptor + saved-foundation classical decoding | array (descriptor + models × representations) |

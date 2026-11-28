@@ -76,15 +76,10 @@ def test_decoding_scientific_paths_are_portable_across_mounts(tmp_path):
 def test_dim_reduction_descriptor_hash_payload_is_portable_and_representation_safe(tmp_path):
     first_root = tmp_path / "mount_a" / "BIDS"
     second_root = tmp_path / "mount_b" / "BIDS"
-    eval_specs = [{"name": "clinical", "target_col": "diagnosis"}]
 
-    first = build_run_config_payload(
-        _descriptor_dim_args(first_root, "recording"), ["PCA"], eval_specs
-    )
-    second = build_run_config_payload(
-        _descriptor_dim_args(second_root, "recording"), ["PCA"], eval_specs
-    )
-    epoch = build_run_config_payload(_descriptor_dim_args(first_root, "epoch"), ["PCA"], eval_specs)
+    first = build_run_config_payload(_descriptor_dim_args(first_root, "recording"), ["PCA"])
+    second = build_run_config_payload(_descriptor_dim_args(second_root, "recording"), ["PCA"])
+    epoch = build_run_config_payload(_descriptor_dim_args(first_root, "epoch"), ["PCA"])
 
     assert first == second
     assert first["representation"] == "recording"

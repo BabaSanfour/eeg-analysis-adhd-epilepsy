@@ -373,9 +373,15 @@ def test_foundation_plan_builds_transform_and_reduction_axes(tmp_path):
     assert leace.experiment_config.erasure.enabled
     assert leace.experiment_config.erasure.condition_column == "condition"
 
-    # a list of sizes: one mode each, sizes as wide as the unit skipped, all dimensions dropped
+    # a list of sizes: one mode each, sizes as wide as the unit skipped, all dimensions dropped;
+    # feature selection stays on all_dimensions only and reduced units use the binomial chance test.
     config["reducer"] = {"enabled": True, "n_components": [2, 8, 0.9], "keep_all_dimensions": False}
     config["transforms"] = ["none"]
+    config["chance_method"] = "permutation"
+    config["feature_selection"] = [
+        {"name": "baseline", "method": "none"},
+        {"name": "sfs", "method": "sfs", "n_features": 2, "direction": "forward"},
+    ]
     units = decoding._classical_scope_units(
         build_classical_plan(config),
         "EO_baseline",
@@ -390,6 +396,10 @@ def test_foundation_plan_builds_transform_and_reduction_axes(tmp_path):
         "pca_2": 2,
         "pca_0.9": 0.9,
     }
+    assert all(u.context["selection_mode"] == "baseline" for u in units)
+    assert all(
+        u.experiment_config.statistical_assessment.chance.method == "binomial" for u in units
+    )
 
 
 def test_grouped_descriptor_sweeps(tmp_path, monkeypatch):

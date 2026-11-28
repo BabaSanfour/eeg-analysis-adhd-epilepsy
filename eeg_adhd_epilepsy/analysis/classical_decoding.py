@@ -204,18 +204,21 @@ def _mode_models(
     return model_configs, model_grids
 
 
-def _chance_assessment(config: Mapping[str, Any], analysis_mode: str, feature_selection: bool):
+def _chance_assessment(
+    config: Mapping[str, Any],
+    analysis_mode: str,
+    feature_selection: bool,
+    reduced: bool = False,
+):
     """Chance test of one unit, counted on recordings.
 
-    ``chance_method`` applies to the units of ``permutation_modes`` (every mode when
-    unset) without feature selection; the others get the binomial test. The binomial
-    test compares accuracy with the majority class's share of recordings, which a
-    classifier always predicting that class reaches.
+    ``chance_method`` applies to unreduced units of ``permutation_modes`` (every mode
+    when unset) without feature selection; the others get the binomial test.
     """
     method = config["chance_method"]
     modes = config.get("permutation_modes")
     if method == "permutation" and (
-        feature_selection or (modes is not None and analysis_mode not in modes)
+        feature_selection or reduced or (modes is not None and analysis_mode not in modes)
     ):
         method = "binomial"
     return grouped_chance_assessment(
@@ -298,6 +301,8 @@ def _build_selection_units(
                 random_state=random_state,
             )
             for selection_spec in valid_selection_specs:
+                if size is not None and str(selection_spec.get("method", "none")) != "none":
+                    continue
                 # an entry may name the models it runs with (e.g. SFS around a fast model only)
                 spec_models = selection_spec.get("models")
                 unit_models = {
@@ -395,7 +400,7 @@ def _build_selection_units(
                     reducer=reducer,
                     feature_selection=fs_config,
                     statistical_assessment=_chance_assessment(
-                        config, analysis_mode, fs_config.enabled
+                        config, analysis_mode, fs_config.enabled, reduced=size is not None
                     ),
                     metrics=list(plan.metrics),
                     use_scaler=True,
