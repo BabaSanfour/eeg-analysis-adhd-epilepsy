@@ -94,6 +94,30 @@ def test_run_scores_each_method_on_every_child_with_its_inputs(child_run):
     pd.testing.assert_frame_equal(pd.read_csv(root / "scores.csv", index_col="child"), scores)
 
 
+def test_a_failed_model_is_left_out_and_the_run_finishes(child_run, monkeypatch):
+    labels, windows, sources = child_level.load_inputs(child_run, None)
+    # a source whose features hold NaN: its logistic regressions fail inside the fit
+    bad = {c: frame.assign(nan=np.nan) for c, frame in sources["m"].items()}
+    monkeypatch.setattr(
+        child_level, "load_inputs", lambda config, plan: (labels, windows, sources | {"bad": bad})
+    )
+    child_run["attention"] |= {"max_epochs": 5}
+    root = child_level.run(child_run)
+    summary = json.loads((root / "summary.json").read_text())
+    left_out = json.loads((root / "left_out.json").read_text())
+    assert "mean|EO|bad" in left_out and "mean|EO|bad" not in summary
+    assert "late|headline|every-input" in left_out  # the headline needs every input
+    assert "stack|EO+EC+diff|embeddings" in left_out  # so does stacking
+    assert "mean|EO|m" in summary and "attention|EO+EC|m" in summary
+    # a rerun that fails keeps the old result.joblib: its manifest says not to use it
+    unit = root / "artifacts" / "fits" / "fit_mean-EO-m"
+    manifest = json.loads((unit / "run_manifest.json").read_text())
+    (unit / "run_manifest.json").write_text(
+        json.dumps({**manifest, "status": "failed", "reason": "MemoryError"})
+    )
+    assert child_level.unit_scores(unit) == (None, "MemoryError")
+
+
 def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp_path):
     from coco_pipe.io import DataContainer
 

@@ -32,7 +32,7 @@ dra_pin_threads 1
 echo "Cohort: $COHORT_CONFIG  Analysis: $ANALYSIS_CONFIG"
 
 python -m eeg_adhd_epilepsy.analysis.child_level \
-    --cohort_config "$COHORT_CONFIG" "${MATCHED_ARGS[@]}" \
+    --cohort_config "$COHORT_CONFIG" "${MATCHED_ARGS[@]}" "${OVERWRITE_ARGS[@]}" \
     --analysis_config "$ANALYSIS_CONFIG" \
     --bids_root "$BIDS_ROOT" \
     --metadata "$METADATA_PATH" \

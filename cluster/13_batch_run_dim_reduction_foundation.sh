@@ -3,9 +3,9 @@
 #SBATCH --time=12:00:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-# array = scopes x cohorts x spaces x representations, 3 x 110 x 9 x 2
-# (REPORTS_ONLY=1: 1980)
-#SBATCH --array=1-5940
+# array = scopes x cohorts x spaces x representations, 3 x 110 x 13 x 2
+# (6 models x {none, leace} + reve_pool-attention; REPORTS_ONLY=1: 2860)
+#SBATCH --array=1-8580
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 

@@ -135,6 +135,13 @@ def test_run_skips_contrasts_whose_groups_are_too_small():
     assert "difference" in summary["lisdexamfetamine_vs_control"]
 
 
+def test_a_contrast_whose_fit_fails_is_skipped():
+    blocks, meta = _children()
+    blocks = {name: block.assign(nan=np.nan) for name, block in blocks.items()}
+    summary, _ = contrasts(blocks, meta, _plan(n_draws=1))
+    assert "skipped" in summary["unmedicated_vs_control"] and "skipped" in summary["axis"]
+
+
 def test_drug_transfer_tells_a_shared_signal_from_a_drug_specific_one():
     def indices(drug_shift):
         blocks, meta = _children(drug_shift=drug_shift)

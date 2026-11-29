@@ -352,7 +352,7 @@ def contrasts(
     def attempt(name, columns, fn, *fn_args):
         try:
             summary[name], values = fn(*fn_args)
-        except ValueError as error:
+        except (ValueError, RuntimeError) as error:  # too small a group, a failed fit
             logger.warning("%s skipped: %s", name, error)
             summary[name] = {"skipped": str(error)}
             return

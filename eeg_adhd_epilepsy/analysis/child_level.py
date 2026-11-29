@@ -42,6 +42,7 @@ from coco_pipe.decoding import (
     ExperimentResult,
     ReducerConfig,
     execute_decoding_sweep_streaming,
+    read_run_manifest,
     stack_oof_predictions,
 )
 from coco_pipe.io import DataContainer
@@ -55,7 +56,6 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     build_child_level_plan,
     linear_experiment_config,
     load_condition_scope,
-    oof_predictions,
     resolve_decoding_paths,
     scientific_config,
 )
@@ -347,7 +347,7 @@ def unit_batches(
                     linear_unit(name, blocks, widths, labels, fold, config, plan, derivative_root)
                 )
     for unit in batch:
-        saved[unit.context["unit_name"]] = (Path(unit.output_dir), unit.sample_metadata)
+        _register(saved, unit)
     yield batch
     bags = {_short(c): [c] for c in plan.conditions}
     bags["+".join(bags)] = list(plan.conditions)
@@ -371,27 +371,42 @@ def unit_batches(
                 )
             )
         for unit in batch:
-            saved[unit.context["unit_name"]] = (Path(unit.output_dir), unit.sample_metadata)
+            _register(saved, unit)
         yield batch
 
 
-def _saved_result(output_dir: Path) -> ExperimentResult | None:
+def _register(saved: Saved, unit: DecodingUnit) -> None:
+    """Record a unit before it runs, refusing two units with one output folder."""
+    output_dir = Path(unit.output_dir)
+    if any(output_dir == other for other, _ in saved.values()):
+        raise RuntimeError(f"Two child-level units share the output folder {output_dir.name}.")
+    saved[unit.context["unit_name"]] = (output_dir, unit.sample_metadata)
+
+
+def _saved_result(output_dir: Path) -> tuple[ExperimentResult | None, str]:
+    """A unit's fit from its last run, or ``None`` and why: the run failed (an old
+    ``result.joblib`` may remain), or a model raised inside the fit."""
+    manifest = read_run_manifest(output_dir)
     path = output_dir / "result.joblib"
-    return ExperimentResult.load(path) if path.exists() else None
+    if manifest is None or manifest.get("status") != "success" or not path.exists():
+        return None, (manifest or {}).get("reason", "no successful run")
+    result = ExperimentResult.load(path)
+    errors = [r["error"] for r in result.raw.values() if "error" in r]
+    return (None, str(errors[0])) if errors else (result, "")
 
 
-def unit_scores(output_dir: Path) -> pd.Series | None:
-    """A unit's out-of-fold score per child, from its saved fit (``None`` if it failed)."""
-    result = _saved_result(output_dir)
+def unit_scores(output_dir: Path) -> tuple[pd.Series | None, str]:
+    """A unit's out-of-fold score per child from its saved fit, or ``None`` and why."""
+    result, reason = _saved_result(output_dir)
     if result is None:
-        return None
-    scores = child_scores(oof_predictions(result))
-    return pd.Series(scores["score"].to_numpy(), index=scores["child"].astype(str))
+        return None, reason
+    scores = child_scores(result.get_predictions())
+    return pd.Series(scores["score"].to_numpy(), index=scores["child"].astype(str)), ""
 
 
 def attention_weights(output_dir: Path, meta: pd.DataFrame) -> pd.DataFrame:
     """The attention weight of every window of the test children (mean over restarts)."""
-    raw = _saved_result(output_dir).raw["abmil"]
+    raw = _saved_result(output_dir)[0].raw["abmil"]
     return pd.concat(
         [
             pd.DataFrame(
@@ -419,9 +434,11 @@ def combinations(
     fold: pd.Series,
     config: Mapping[str, Any],
     plan: ChildLevelPlan,
+    left_out: dict[str, str],
 ) -> dict[str, pd.Series]:
     """Late fusions (each child's mean rank over the sources' scores it has), the
-    pre-specified headline, and stacking (a combiner learnt on inner out-of-fold scores)."""
+    pre-specified headline, and stacking (a combiner learnt on inner out-of-fold scores).
+    A combination missing an input is recorded in ``left_out``."""
     first, second = (_short(c) for c in plan.conditions)
     kinds = [s.removeprefix("desc-") for s in sources if s.startswith("desc-")]
     groups = [[m] for m in models] + ([models] if len(models) > 1 else [])
@@ -435,7 +452,7 @@ def combinations(
                 label = (group[0] if len(group) == 1 else "all") + (f"+desc-{kind}" if kind else "")
                 parts_scores = {p: scores.get(f"mean|{cname}|{p}") for p in parts}
                 if any(s is None for s in parts_scores.values()):
-                    logger.warning("late|%s|%s left out: a part failed", cname, label)
+                    left_out[f"late|{cname}|{label}"] = "a part failed"
                     continue
                 out[f"late|{cname}|{label}"] = late_fusion(parts_scores)
 
@@ -447,7 +464,7 @@ def combinations(
     }
     headline |= {f"attention-{m}": scores.get(f"attention|{first}+{second}|{m}") for m in models}
     if any(s is None for s in headline.values()):
-        logger.warning("The headline is left out: an input failed.")
+        left_out["late|headline|every-input"] = "an input failed"
     else:
         out["late|headline|every-input"] = late_fusion(headline)
 
@@ -471,13 +488,22 @@ def combinations(
                 blocks_container(blocks, have),
                 linear_experiment_config(config, dict.fromkeys(blocks, width)),
             )
-        out[f"stack|{first}+{second}+diff|{label}"] = stack_oof_predictions(
-            specs,
-            labels,
-            fold,
-            n_jobs=resolve_n_jobs(int(config["n_jobs"])),
-            random_state=plan.random_state,
+        # only the children some input covers: the others would be scored from nothing
+        covered = labels.index.intersection(
+            pd.Index(np.concatenate([data.ids for data, _ in specs.values()])).unique()
         )
+        name = f"stack|{first}+{second}+diff|{label}"
+        try:
+            out[name] = stack_oof_predictions(
+                specs,
+                labels.loc[covered],
+                fold.loc[covered],
+                n_jobs=resolve_n_jobs(int(config["n_jobs"])),
+                random_state=plan.random_state,
+            )
+        except RuntimeError as error:  # an input failed to fit
+            left_out[name] = str(error).splitlines()[0]
+            continue
         logger.info("stacking %s done", label)
     return out
 
@@ -533,20 +559,22 @@ def run(config: dict[str, Any]) -> Path:
             "run_variant": derivative_root.name,
         },
     )
-    if len({output_dir for output_dir, _ in saved.values()}) != len(saved):
-        raise RuntimeError("Two child-level units share an output folder.")
-    scores = {}
+    scores, left_out = {}, {}
     for name, (output_dir, _) in saved.items():
-        score = unit_scores(output_dir)
+        score, reason = unit_scores(output_dir)
         if score is None:
-            logger.warning("%s failed and is left out (see sweep_results.csv).", name)
+            left_out[name] = reason
         else:
             scores[name] = score
-    scores |= combinations(scores, sources, list(windows), labels, fold, config, plan)
+    scores |= combinations(scores, sources, list(windows), labels, fold, config, plan, left_out)
     table, summary = score_table(scores, labels, plan.n_permutations)
 
     table.to_csv(derivative_root / "scores.csv", index_label="child")
     (derivative_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    # what is not in the summary, and why (also in sweep_results.csv for the units)
+    (derivative_root / "left_out.json").write_text(json.dumps(left_out, indent=2) + "\n")
+    for name, reason in left_out.items():
+        logger.warning("%s left out: %s", name, reason)
     first, second = (_short(c) for c in plan.conditions)
     for model in windows:
         name = f"attention|{first}+{second}|{model}"

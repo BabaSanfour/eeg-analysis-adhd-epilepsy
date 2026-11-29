@@ -3,8 +3,8 @@
 #SBATCH --time=24:00:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-# descriptor baseline + 4 foundation models x 2 representations.
-#SBATCH --array=1-9
+# descriptor baseline + 6 foundation models x 2 representations.
+#SBATCH --array=1-13
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 
