@@ -405,6 +405,7 @@ def _build_selection_units(
                     ),
                     metrics=list(plan.metrics),
                     use_scaler=True,
+                    sample_weight=config.get("sample_weight"),
                     n_jobs=inner_n_jobs,
                     verbose=bool(config["verbose"]),
                 )

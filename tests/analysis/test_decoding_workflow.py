@@ -296,6 +296,7 @@ def test_foundation_embedding_decoding_flat_mode(tmp_path, monkeypatch):
     embedding_config["embedding_model_key"] = "demo"
     embedding_config["transforms"] = ["none", "leace"]
     embedding_config["transform_params"] = {"leace": {"condition_column": "condition"}}
+    embedding_config["sample_weight"] = "group"  # each child counts once in a fold
     for defaulted_key in (
         "session_col",
         "verbose",
