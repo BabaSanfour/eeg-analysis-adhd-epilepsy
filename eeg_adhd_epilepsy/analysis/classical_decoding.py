@@ -907,9 +907,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--representation",
-        choices=["epoch", "recording", "subject"],
+        choices=["epoch", "recording"],
         default=None,
-        help="Representation granularity to reduce (e.g., epoch, subject, recording).",
+        help="Representation granularity to decode: epoch or recording.",
     )
     parser.add_argument(
         "--overwrite",

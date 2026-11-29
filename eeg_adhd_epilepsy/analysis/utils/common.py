@@ -277,6 +277,7 @@ def pool_containers_streaming(
 
 __all__ = [
     "apply_family_qc_mask",
+    "apply_unit_qc",
     "qc_keys",
     "container_pool_spec",
     "families_for_analysis_unit",

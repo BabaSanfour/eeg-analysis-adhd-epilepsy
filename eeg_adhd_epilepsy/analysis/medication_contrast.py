@@ -152,6 +152,8 @@ def axis_scores(
     for name, block in blocks.items():
         have = y.index.intersection(block.index)
         ys, extra = y.loc[have], others.intersection(block.index)
+        if ys.nunique() < 2 or ys.value_counts().min() < 5:
+            continue  # as in contrast_scores: the other blocks score these children
         cfg = linear_experiment_config(
             plan.config, _pca_size(block, plan), cv=cv, return_estimator=True
         )
@@ -161,11 +163,19 @@ def axis_scores(
             sample_ids=have.to_numpy(),
         )
         oof = oof_predictions(res).set_index("SampleID")["y_score"]
-        ext = pd.Series(
-            res.predict(block.loc[extra].to_numpy(dtype=float), method="decision_function"),
-            index=extra,
-        )
-        per_block[name] = pd.concat([oof, ext])
+        if len(extra):
+            oof = pd.concat(
+                [
+                    oof,
+                    pd.Series(
+                        res.predict(
+                            block.loc[extra].to_numpy(dtype=float), method="decision_function"
+                        ),
+                        index=extra,
+                    ),
+                ]
+            )
+        per_block[name] = oof
     return late_fusion(per_block)
 
 
@@ -274,7 +284,8 @@ def _axis(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
 
 def _transfer(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
     """ADHD index of the unmedicated children on the axis of medicated ADHD vs controls,
-    both drawn with the unmedicated children's make-up."""
+    both drawn with the unmedicated children's make-up and at ``control_ratio`` times their
+    size, so the classifier is trained on balanced groups."""
     _check_size(plan, unmedicated, medicated, control)
 
     def transfer(draw):

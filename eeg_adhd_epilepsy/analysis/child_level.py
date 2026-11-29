@@ -39,10 +39,8 @@ from coco_pipe.decoding import (
     CVConfig,
     DecodingUnit,
     ExperimentConfig,
-    ExperimentResult,
     ReducerConfig,
     execute_decoding_sweep_streaming,
-    read_run_manifest,
     stack_oof_predictions,
 )
 from coco_pipe.io import DataContainer
@@ -57,6 +55,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     linear_experiment_config,
     load_condition_scope,
     resolve_decoding_paths,
+    saved_result,
     scientific_config,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, evaluate, late_fusion
@@ -275,7 +274,9 @@ def attention_unit(
         n_jobs=1,
         verbose=False,
     )
-    sample_ids = np.array([f"{c}|{cond}|{i}" for i, (c, cond) in enumerate(zip(child, condition))])
+    sample_ids = np.array(
+        [f"{c}|{cond}|{i}" for i, (c, cond) in enumerate(zip(child, condition, strict=True))]
+    )
     metadata = pd.DataFrame(
         {
             "sample_id": sample_ids,
@@ -383,21 +384,9 @@ def _register(saved: Saved, unit: DecodingUnit) -> None:
     saved[unit.context["unit_name"]] = (output_dir, unit.sample_metadata)
 
 
-def _saved_result(output_dir: Path) -> tuple[ExperimentResult | None, str]:
-    """A unit's fit from its last run, or ``None`` and why: the run failed (an old
-    ``result.joblib`` may remain), or a model raised inside the fit."""
-    manifest = read_run_manifest(output_dir)
-    path = output_dir / "result.joblib"
-    if manifest is None or manifest.get("status") != "success" or not path.exists():
-        return None, (manifest or {}).get("reason", "no successful run")
-    result = ExperimentResult.load(path)
-    errors = [r["error"] for r in result.raw.values() if "error" in r]
-    return (None, str(errors[0])) if errors else (result, "")
-
-
 def unit_scores(output_dir: Path) -> tuple[pd.Series | None, str]:
     """A unit's out-of-fold score per child from its saved fit, or ``None`` and why."""
-    result, reason = _saved_result(output_dir)
+    result, reason = saved_result(output_dir)
     if result is None:
         return None, reason
     scores = child_scores(result.get_predictions())
@@ -406,7 +395,7 @@ def unit_scores(output_dir: Path) -> tuple[pd.Series | None, str]:
 
 def attention_weights(output_dir: Path, meta: pd.DataFrame) -> pd.DataFrame:
     """The attention weight of every window of the test children (mean over restarts)."""
-    raw = _saved_result(output_dir)[0].raw["abmil"]
+    raw = saved_result(output_dir)[0].raw["abmil"]
     return pd.concat(
         [
             pd.DataFrame(

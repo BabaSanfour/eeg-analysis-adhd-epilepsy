@@ -17,7 +17,6 @@ dra_epochs_variant
 CONFIGS_DIR=${CONFIGS_DIR:-$PROJECT_ROOT/configs/cohorts}
 ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/dim_reduction/foundation.yaml}
 # Merged per-model embeddings written by 10_submit_merge_foundation_embeddings.sh.
-OVERWRITE=${OVERWRITE:-0}
 
 # Each base model contributes its raw space plus every materialized alignment.
 # Pooling variants without their own aligned derivatives are raw-only spaces.
@@ -116,8 +115,5 @@ cmd=(
     --n_jobs "$THREADS"
 )
 
-if [ "$OVERWRITE" = "1" ]; then
-    cmd+=(--overwrite)
-fi
 
 "${cmd[@]}"

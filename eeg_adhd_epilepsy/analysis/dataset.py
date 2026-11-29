@@ -146,10 +146,13 @@ def foundation_embedding_file(
     vectors with subject identity erased. ``desc`` is the epoch variant (``base`` or
     ``baserejected``).
     """
-    model, *parts = space.split("_")
-    unknown = set(parts) - {"pool-attention", "align-leace"}
-    if unknown:
-        raise ValueError(f"Unknown embedding space suffix {sorted(unknown)} in {space!r}.")
+    # Model keys hold underscores (steegformer_large): peel the known suffixes off the end.
+    model, parts = space, set()
+    for suffix in ("align-leace", "pool-attention"):
+        if model.endswith(f"_{suffix}"):
+            model, parts = model.removesuffix(f"_{suffix}"), parts | {suffix}
+    if "_pool-" in model or "_align-" in model:
+        raise ValueError(f"Unknown embedding space suffix in {space!r}.")
     label = embedding_label(
         desc,
         pooling="attention" if "pool-attention" in parts else "mean",

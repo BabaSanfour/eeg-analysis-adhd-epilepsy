@@ -1,11 +1,13 @@
 import numpy as np
 import pandas as pd
+import pytest
 from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis.dataset import (
     attach_subject_metadata,
     cap_windows_per_child,
     filter_cohort_container,
+    foundation_embedding_file,
     match_groups,
 )
 
@@ -170,6 +172,22 @@ def test_match_groups_pooled_matches_children_with_both_conditions():
     kept = pd.DataFrame({"subject": pooled.coords["subject"], "adhd": pooled.coords["adhd"]})
     assert kept.groupby("subject").size().eq(2).all()  # both conditions of a kept child
     assert kept.drop_duplicates("subject")["adhd"].value_counts().to_dict() == {0: 2, 1: 2}
+
+
+def test_foundation_embedding_file_reads_model_keys_with_underscores(tmp_path):
+    def dataset_and_name(space):
+        path = foundation_embedding_file(tmp_path, space, "base")
+        return path.relative_to(tmp_path).parts[0], path.name
+
+    large, large_name = dataset_and_name("steegformer_large")
+    erased, erased_name = dataset_and_name("steegformer_large_align-leace")
+    assert large == erased == "coco-pipe-steegformer_large"
+    assert large_name != erased_name and "Leace" in erased_name
+    assert dataset_and_name("steegformer_largev2")[0] == "coco-pipe-steegformer_largev2"
+    attention = dataset_and_name("reve_pool-attention")
+    assert attention[0] == "coco-pipe-reve" and "Attention" in attention[1]
+    with pytest.raises(ValueError, match="Unknown embedding space suffix"):
+        foundation_embedding_file(tmp_path, "reve_pool-max", "base")
 
 
 def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():

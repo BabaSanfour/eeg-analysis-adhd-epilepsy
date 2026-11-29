@@ -60,12 +60,12 @@ run_descriptor_classical() {
 
     for rep in "${CLASSICAL_REPRESENTATIONS[@]}"; do
         case "$rep" in
-            epoch|recording|subject)
+            epoch|recording)
                 stem="sensor_${rep}_features"
                 ;;
             *)
                 echo "ERROR: Unsupported classical representation '$rep'." >&2
-                echo "Use one of: epoch recording subject" >&2
+                echo "Use one of: epoch recording" >&2
                 exit 1
                 ;;
         esac

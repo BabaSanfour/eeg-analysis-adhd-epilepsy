@@ -21,20 +21,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
 from pathlib import Path
 
 import pandas as pd
 
+from eeg_adhd_epilepsy.analysis.utils.decoding import saved_result
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
+
+logger = logging.getLogger(__name__)
 
 
 def load_fits(
     cohort_root: Path, target: str, include: str | None = None, exclude: str | None = None
 ) -> dict[str, pd.DataFrame]:
-    """:func:`child_scores` of every saved fit of ``target`` under ``cohort_root``."""
-    from coco_pipe.decoding import ExperimentResult
-
+    """:func:`child_scores` of every saved fit of ``target`` under ``cohort_root`` whose last
+    run succeeded (a failed unit is skipped with its reason)."""
     fits = {}
     for path in sorted(Path(cohort_root).glob("*/artifacts/fits/*/result.joblib")):
         name = str(path.parent.relative_to(cohort_root))
@@ -42,7 +45,11 @@ def load_fits(
             continue
         if (include and not re.search(include, name)) or (exclude and re.search(exclude, name)):
             continue
-        fits[name] = child_scores(ExperimentResult.load(path).get_predictions())
+        result, reason = saved_result(path.parent)
+        if result is None:
+            logger.warning("%s skipped: %s", name, reason)
+            continue
+        fits[name] = child_scores(result.get_predictions())
     return fits
 
 

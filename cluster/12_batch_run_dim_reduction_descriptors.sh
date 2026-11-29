@@ -18,7 +18,6 @@ dra_epochs_variant
 # cohort count (guarded below) instead of cohorts x modes.
 CONFIGS_DIR=${CONFIGS_DIR:-$PROJECT_ROOT/configs/cohorts}
 ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/dim_reduction/descriptors.yaml}
-OVERWRITE=${OVERWRITE:-0}
 
 # Descriptor runs use the two canonical granularities. Passing both the matching
 # table and an explicit representation keeps this launcher hash-identical to the
@@ -75,9 +74,6 @@ for rep in "${REPRESENTATIONS[@]}"; do
         --n_jobs "$THREADS"
     )
 
-    if [ "$OVERWRITE" = "1" ]; then
-        cmd+=(--overwrite)
-    fi
 
     "${cmd[@]}"
 done

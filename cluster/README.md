@@ -55,7 +55,7 @@ cd ~/eeg_analysis_adhd_epilepsy
 HF_HOME=$SCRATCH/eeg-epilepsy-adhd/hf_home .venv/bin/python -c "
 from coco_pipe.decoding import get_foundation_model_spec
 from huggingface_hub import snapshot_download
-for key in 'cbramod labram reve luna'.split():
+for key in 'cbramod labram reve luna steegformer_large steegformer_largev2'.split():
     spec = get_foundation_model_spec(key)
     snapshot_download(spec.hub_repo, revision=spec.checkpoint_revision)
 snapshot_download('brain-bzh/reve-positions')"
@@ -121,7 +121,7 @@ derivative tree has a `.bidsignore` for the files BIDS does not define.
 | `DECODING_ROOT` | decoding checkpoints/results | `$RESULTS_ROOT/decoding_$EPOCHS_DESC` |
 | `DIM_REDUCTION_ROOT` | dim-reduction checkpoints/results | `$RESULTS_ROOT/dim_reduction_$EPOCHS_DESC` |
 | `VARIANCE_DIAGNOSTICS_ROOT` | variance diagnostics, read by the comparison reports (16, 20) | `$RESULTS_ROOT/variance_diagnostics` |
-| `OVERWRITE` | `1` to force reprocessing (01, 09, 12, 13, 20) | `0` |
+| `OVERWRITE` | `1` to force reprocessing (01, 11, 12, 13, 19, 20) | `0` |
 | `MATCHED` | `1` to match each cohort's groups on sex, age (years) and the cohort's `match_covariates` (`--matched`, outputs `<dataset_name>_matched`; 11-20). Submit once without and once with it, with the same configs and `--array` bounds | `0` |
 
 Stage 04 writes two epoch variants: `desc-base` (every epoch) and
@@ -200,17 +200,13 @@ the method). See `../configs/README.md`.
   direct linear probes to the shared decoding comparison. It separately writes
   `foundation_decoding_comparison.html` and CSV outputs containing linear-probe,
   full-fine-tuning, LoRA, and capability results for every model.
-- **19 / 20 (main smoke runners)** run the hardcoded
+- **20 (main smoke runner)** runs the hardcoded
   `medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml` cohort
-  serially. Script 19 covers raw and descriptor reduction at epoch, recording,
-  and subject level; its foundation branch covers all alignment transforms and
-  the raw-only pooling path before running the stage-14 comparison. Script 20
-  covers descriptor decoding, saved-embedding transforms at all three
-  granularities, direct epoch-level linear/full/LoRA decoding, and both shared
-  comparison stages. Representative defaults (`cbramod`, plus
-  `reve_pool-attention` in stage 19) keep these integration runs bounded; expand
-  `BASE_MODELS`, `SAVED_MODELS`, or `DIRECT_MODELS` for backend-wide coverage.
-  Script 20
+  serially: descriptor decoding, saved-embedding transforms at both
+  representations (epoch, recording), direct epoch-level linear/full/LoRA
+  decoding, and both shared comparison stages. A representative default
+  (`cbramod`) keeps it bounded; expand `SAVED_MODELS` or `DIRECT_MODELS` for
+  backend-wide coverage. It
   intentionally leaves account/time/memory/CPU/GPU resources to the `sbatch`
   command; submit the CPU and GPU branches separately to avoid mixed-allocation
   waste. They are for end-to-end checks of the main cohort, not the full cohort
