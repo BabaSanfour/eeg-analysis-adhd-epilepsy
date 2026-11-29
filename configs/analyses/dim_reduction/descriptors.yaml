@@ -1,63 +1,37 @@
-# Analysis/method config — dimensionality reduction over extracted descriptors.
-# Pair with a cohort config via --cohort_config. The descriptor table path is
-# supplied on the CLI (--descriptor_table_path).
-#
-# The whole descriptor analysis plan runs in-process from this one config:
-# the analysis command sweeps `analysis_modes` and loads each condition once.
+# 2D/3D dimensionality reduction over EEG descriptors.
 input_mode: descriptors
 representation: recording
 
-selection_metric: separation_rf_balanced_accuracy
-selection_eval_name: med_adhd_vs_ctrl
+max_windows_per_child: {EO_baseline: 30, EC_baseline: 50}
+
 use_derivatives: true
 interactive: true
 location_statistic: mean
 overwrite: false
 
-# QC mirrors the decoding descriptor QC so dimensionality reduction sees the same
-# clean matrix. group_by drives family-scoped masking across analysis units.
 qc:
   column_prune:
     enabled: true
     max_missing_rate: 0.2
     drop_constant: true
-    # NaN columns are dropped (most NaN first) only until at most 1 % of rows have a NaN;
-    # those rows are then dropped, so a few failed fits cost their rows, not their family.
     max_row_drop_rate: 0.01
   outlier:
     z_threshold: 5.0
     group_by: subfamily
     epoch_outlier_fraction: 0.3
     subject_outlier_fraction: 0.2
-    # A unit drops an observation flagged in more than this fraction of the QC
-    # groups it spans (0.0 = flagged in any group, which empties wide units).
     unit_outlier_group_fraction: 0.2
   min_obs: 3
 
-# Descriptors mix scales (uV^2/Hz power next to 0-1 ratios and entropies), so
-# each feature is scaled before reduction: median and interquartile range, then
-# clipped so a few extreme values cannot set the axes.
 scaling:
   method: robust
   clip: 8.0
 
-# Tiered analysis plan, organized around the analysis mode (the unit of work:
-# each mode is loaded once, then swept over reducers × n_components). `feature`
-# (redundant with feature_within_family) and `descriptor_sensor` (too granular
-# once only mean/variance/IQR remain) are intentionally omitted. Each mode fully
-# declares its own run — the `reducers` to fit and the `n_components` to sweep
-# (there is no global default). PCA is the cheap linear baseline that yields
-# component loadings and is stable at every granularity; UMAP adds a non-linear
-# manifold and is feasible at epoch level because it uses approximate-NN graphs
-# (~O(n_samples·k), not dense) and the co-ranking fit metrics are now subsampled
-# (DEFAULT_MAX_CORANKING_SAMPLES). PHATE stays parked — its dense O(n_samples^2)
-# diffusion operator is the OOM driver — and can be re-added per mode later.
 analysis_modes:
-  flat:                  {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100]}
-  family:                {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100]}
-  subfamily:             {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100]}
-  sensor:                {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10, 15, 20, 25, 30, 40, 50]}
-  sensor_within_family:  {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10, 15, 20]}
-  sensor_within_subfamily: {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10]}
-  feature_within_family: {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10]}
-  descriptor:            {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10, 15, 20]}
+  flat:                    {PCA: [2, 3], UMAP: [2, 3]}
+  family:                  {PCA: [2, 3], UMAP: [2, 3]}
+  subfamily:               {PCA: [2, 3], UMAP: [2, 3]}
+  sensor:                  {PCA: [2, 3], UMAP: [2, 3]}
+  sensor_within_family:    {PCA: [2, 3], UMAP: [2, 3]}
+  feature_within_family:   {PCA: [2, 3], UMAP: [2, 3]}
+  descriptor:              {PCA: [2, 3], UMAP: [2, 3]}

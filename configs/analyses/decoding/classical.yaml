@@ -1,7 +1,4 @@
-# Classical decoding analysis config — method + hyperparameters only.
-# Pair with a cohort config via --cohort_config + --analysis_config.
-# Cohort configs supply: dataset_name, conditions, evals,
-# subject_col, group_filters, filter_col/filter_val, run_pooled.
+# Classical decoding over EEG descriptors.
 
 input_mode: descriptors
 
@@ -12,16 +9,12 @@ qc:
     enabled: true
     max_missing_rate: 0.2
     drop_constant: true
-    # NaN columns are dropped (most NaN first) only until at most 1 % of rows have a NaN;
-    # those rows are then dropped, so a few failed fits cost their rows, not their family.
     max_row_drop_rate: 0.01
   outlier:
     z_threshold: 5.0
     group_by: measure
     epoch_outlier_fraction: 0.3
     subject_outlier_fraction: 0.2
-    # A unit drops an observation flagged in more than this fraction of the QC
-    # groups it spans (0.0 = flagged in any group, which empties wide units).
     unit_outlier_group_fraction: 0.2
   min_obs: 3
 
@@ -29,9 +22,12 @@ analysis_modes:
   - flat
   - sensor
   - subfamily
-  - sensor_within_subfamily
   - descriptor
-  - descriptor_sensor
+
+reducer:
+  enabled: true
+  n_components: [2, 3, 5, 10, 20, 50, 0.95]
+  whiten: false
 
 feature_selection:
   - name: baseline
@@ -40,24 +36,23 @@ feature_selection:
     method: sfs
     direction: forward
     scoring: balanced_accuracy
-    tol: 0.001
+    n_features: 10
+    models:
+      - logreg
     analysis_modes:
       - flat
       - sensor
       - subfamily
-      - sensor_within_subfamily
-    # SFS refits every candidate feature on every fold; at epoch level one unit
-    # took 5.7 days (fix 6), so it runs on recording-level data only.
     representations:
       - recording
 
 tuning:
-  enabled: true
+  enabled: false
   scoring: balanced_accuracy
   n_splits: 3
 
 models:
-  logreg_enet:
+  logreg:
     estimator: LogisticRegression
     analysis_modes:
       - flat
@@ -65,26 +60,11 @@ models:
       - subfamily
       - descriptor
     params:
-      penalty: elasticnet
-      solver: saga
-      l1_ratio: 0.5
+      solver: lbfgs
       class_weight: balanced
-      max_iter: 5000
+      max_iter: 2000
     grid:
-      C: [0.01, 0.1, 1.0, 10.0]
-      l1_ratio: [0.2, 0.5, 0.8]
-  logreg_enet_fixed:
-    estimator: LogisticRegression
-    analysis_modes:
-      - sensor_within_subfamily
-      - descriptor_sensor
-    params:
-      penalty: elasticnet
-      solver: saga
-      C: 1.0
-      l1_ratio: 0.5
-      class_weight: balanced
-      max_iter: 5000
+      alpha: [100.0, 10.0, 1.0, 0.1]
   random_forest:
     estimator: RandomForestClassifier
     analysis_modes:
@@ -96,40 +76,19 @@ models:
       n_estimators: 300
       class_weight: balanced
       n_jobs: 1
-  random_forest_medium:
-    estimator: RandomForestClassifier
-    analysis_modes:
-      - sensor_within_subfamily
-    params:
-      n_estimators: 150
-      max_depth: 5
-      class_weight: balanced
-      n_jobs: 1
-  random_forest_light:
-    estimator: RandomForestClassifier
-    analysis_modes:
-      - descriptor_sensor
-    params:
-      n_estimators: 100
-      max_depth: 3
-      class_weight: balanced
-      n_jobs: 1
 
 cv:
   n_splits: 5
 
-# Labels are shuffled within groups and the whole pipeline is refit
-# `n_permutations` times, so the smallest p-value is 1 / (n_permutations + 1).
 chance_method: permutation
 n_permutations: 100
+permutation_modes:
+  - flat
 store_null_distribution: false
 
 metrics:
   - accuracy
   - balanced_accuracy
-  - f1
-  - precision
-  - recall
   - roc_auc
 
 session_col: session

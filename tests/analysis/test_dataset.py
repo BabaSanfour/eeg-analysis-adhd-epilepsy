@@ -4,7 +4,9 @@ from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis.dataset import (
     attach_subject_metadata,
+    cap_windows_per_child,
     filter_cohort_container,
+    match_groups,
 )
 
 
@@ -39,6 +41,18 @@ def test_attach_subject_metadata_joins_eval_columns():
     assert list(out.coords["patient_group_id"]) == ["g1", "g1", "g2"]
     # existing identity coords are not clobbered
     assert list(out.coords["subject"]) == ["0001", "0001", "0002"]
+
+
+def test_attach_subject_metadata_replaces_a_stale_copy():
+    # A descriptor table or epochs file keeps the metadata of when it was written;
+    # the current metadata's (renumbered) group ids must win.
+    container = _embedding_container(["0001", "0002"])
+    container = container.replace(
+        coords={**container.coords, "patient_group_id": np.asarray(["old1", "old2"])}
+    )
+    meta = pd.DataFrame({"study_id": [1, 2], "patient_group_id": ["g1", "g2"]})
+    out = attach_subject_metadata(container, meta, "study_id")
+    assert list(out.coords["patient_group_id"]) == ["g1", "g2"]
 
 
 def test_attach_subject_metadata_missing_subject_is_nan():
@@ -132,3 +146,40 @@ def test_filter_cohort_container_matched_keeps_equal_groups_per_cell():
     children = kept.drop_duplicates("subject")
     cells = children.groupby(["sex", "age", "adhd"]).size().unstack("adhd")
     assert cells.to_dict("index") == {("F", 9.0): {0: 1, 1: 1}, ("M", 8.0): {0: 1, 1: 1}}
+
+
+def test_match_groups_pooled_matches_children_with_both_conditions():
+    # 4 control boys and 2 ADHD boys aged 8, each with an EO and an EC row: the pooled set
+    # keeps 2 children per group, each with both rows
+    subjects = [f"{i:04d}" for i in range(6)]
+    container = _embedding_container([s for s in subjects for _ in range(2)])
+    container = container.replace(
+        coords={
+            **container.coords,
+            "condition": np.asarray(["EO_baseline", "EC_baseline"] * 6, dtype=object),
+            "adhd": np.repeat([0, 0, 0, 0, 1, 1], 2),
+            "sex": np.repeat(["M"] * 6, 2),
+            "age": np.repeat([8.1, 8.3, 8.5, 8.7, 8.2, 8.6], 2),
+            "epilepsy": np.zeros(12, dtype=int),
+            "autism": np.zeros(12, dtype=int),
+        }
+    )
+
+    pooled = match_groups(container, [{"adhd": [0]}, {"adhd": [1]}], pooled=True)
+
+    kept = pd.DataFrame({"subject": pooled.coords["subject"], "adhd": pooled.coords["adhd"]})
+    assert kept.groupby("subject").size().eq(2).all()  # both conditions of a kept child
+    assert kept.drop_duplicates("subject")["adhd"].value_counts().to_dict() == {0: 2, 1: 2}
+
+
+def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():
+    container = _embedding_container(["0001"] * 12 + ["0002"] * 3)
+    cap = {"EO_baseline": 5}
+
+    capped = cap_windows_per_child(container, cap)
+
+    subjects = list(np.asarray(capped.coords["subject"]))
+    assert subjects.count("0001") == 5 and subjects.count("0002") == 3
+    alone = cap_windows_per_child(container.isel(obs=np.arange(12)), cap)
+    assert list(np.asarray(alone.ids)) == list(np.asarray(capped.ids))[:5]
+    assert cap_windows_per_child(container, {"EC_baseline": 5}).X.shape[0] == 15

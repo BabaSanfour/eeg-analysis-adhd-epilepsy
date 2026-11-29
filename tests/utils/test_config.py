@@ -106,28 +106,6 @@ def test_analysis_must_not_define_evals(tmp_path):
         load_cohort_analysis_config(cohort, analysis)
 
 
-def test_selection_eval_name_must_exist_in_cohort_evals(tmp_path):
-    cohort = _write(tmp_path / "cohort.yaml", _cohort_yaml())
-    analysis = _write(
-        tmp_path / "analysis.yaml",
-        _analysis_yaml("selection_eval_name: not_a_real_eval"),
-    )
-
-    with pytest.raises(ConfigError, match="selection_eval_name"):
-        load_cohort_analysis_config(cohort, analysis)
-
-
-def test_selection_eval_name_matching_cohort_eval_passes(tmp_path):
-    cohort = _write(tmp_path / "cohort.yaml", _cohort_yaml())
-    analysis = _write(
-        tmp_path / "analysis.yaml",
-        _analysis_yaml("selection_eval_name: med_adhd_vs_ctrl"),
-    )
-
-    merged = load_cohort_analysis_config(cohort, analysis)
-    assert merged["selection_eval_name"] == "med_adhd_vs_ctrl"
-
-
 def test_decoding_analysis_configs_use_exported_session_column():
     for path in (
         Path("configs/analyses/decoding/classical.yaml"),

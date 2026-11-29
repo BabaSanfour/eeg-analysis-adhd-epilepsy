@@ -72,16 +72,14 @@ spec **fully declares that mode's run**: the `reducers` to fit and the
 `n_components` to sweep. There is no global default — each mode is the single
 source of truth for its own sweep, so granular modes simply list a smaller range.
 Every input uses the same `analysis_modes` mapping. The granularity is a single
-top-level `representation: epoch | recording | subject` (orthogonal to the mode's
+top-level `representation: epoch | recording` (orthogonal to the mode's
 flat/sensor axis), so it lives outside `analysis_modes`, not per spec, and
 `--representation` overrides it. For raw inputs it is the averaging granularity;
 for descriptor/foundation inputs it selects which pre-computed table is loaded.
 (This deliberately diverges from decoding, which stays organized around `models`
 because a model carries rich per-estimator config; a reducer is just a name, so
 the mode owns it.)
-The descriptor config also carries the shared `qc` block. Every config's
-`selection_eval_name` must match the name of an entry in the cohort's `evals`;
-validation fails early when they do not match.
+The descriptor config also carries the shared `qc` block.
 
 Cluster jobs use the same pairing through `COHORT_CONFIG`, `ANALYSIS_CONFIG`,
 `BIDS_ROOT`, and `METADATA_PATH`. See [`../cluster/README.md`](../cluster/README.md) for submission order and array-job details.

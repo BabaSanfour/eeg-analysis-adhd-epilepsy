@@ -241,7 +241,6 @@ eeg-dim-reduce \
   --bids_root /path/to/BIDS --metadata /path/to/BIDS/participants.tsv \
   --cohort_config   configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml \
   --analysis_config configs/analyses/dim_reduction/raw.yaml \
-  --representation subject \
   --n_jobs 4
 ```
 
@@ -253,20 +252,16 @@ two live in the analysis config; the third can also be given on the command line
 - `input_mode`: `raw` (BIDS/derivatives), `descriptors` (merged tables), or
   `foundation_embeddings` (a model-specific embedding derivative, chosen with
   `--embedding_derivative_root` and `--embedding_model_key`).
-- `analysis_modes`: a mapping of mode → spec (reducers and n_components sweep).
+- `analysis_modes`: a mapping of mode → spec (reducers and their 2D/3D n_components).
   Modes are `flat`, `sensor`, `family`, `subfamily`, `sensor_within_family`,
   `sensor_within_subfamily`, `feature`, `feature_within_family`, `descriptor`,
   `descriptor_sensor` — progressively finer units (most are descriptor-only).
-- `representation` / `--representation`: `epoch`, `recording` or `subject`. For
-  `raw` inputs this is the averaging granularity. For `descriptors` and
-  `foundation_embeddings`, it selects which pre-computed table to load. It is
-  orthogonal to the analysis mode.
+- `representation` / `--representation`: `epoch` or `recording` (raw: `epoch`). For
+  `descriptors` and `foundation_embeddings`, it selects which pre-computed table to
+  load. It is orthogonal to the analysis mode.
 
-The most common subject-level raw setup is `raw.yaml` with the `flat` mode and
-`--representation subject`: one row per subject over the joint sensor×time
-space. Best-fit selection is driven by `selection_metric` /`selection_eval_name`
-(in the analysis config); the default separation ranking uses RF balanced
-accuracy first and LR balanced accuracy second. Outputs are separated by a
+Dimensionality reduction fits 2D and 3D embeddings for the plots only; how well the
+groups separate is measured in decoding. Outputs are separated by a
 configuration hash under `results/dim_reduction/<dataset_name>/...`, next to the BIDS
 dataset: group-level results are not BIDS derivatives.
 Re-runs rebuild inventories from reusable checkpoints. `--n_jobs` controls

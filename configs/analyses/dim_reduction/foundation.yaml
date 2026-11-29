@@ -1,32 +1,14 @@
-# Analysis/method config — dimensionality reduction over foundation-model
-# embeddings. Pair with a cohort config via --cohort_config. The embedding
-# derivative root, the per-model key, and the representation are supplied on the
-# CLI (--embedding_derivative_root / --embedding_model_key /
-# --representation), so one config serves all foundation models; the
-# cluster array fans model keys × representations out as separate runs.
+# 2D/3D dimensionality reduction over foundation-model embeddings.
 input_mode: foundation_embeddings
-alignment_diagnostics_population: clinical_task_subset
+representation: recording
 
-selection_metric: separation_rf_balanced_accuracy
-selection_eval_name: med_adhd_vs_ctrl
 interactive: true
 overwrite: false
 
-# each embedding dimension is scaled before reduction (mean and standard
-# deviation), as classical decoding does on the same embeddings.
 scaling:
   method: standard
 
-# Foundation embeddings are a single dense space per model, its window vectors (the
-# all-recordings window file of each space) -> flat mode only, so
-# the whole plan is one mode running every reducer over its n_components sweep.
-# `representation` is one of the canonical levels epoch/recording/subject;
-# it defaults to 'recording' here for local runs, and the cluster overrides it per
-# array task (epoch, recording, subject) via the CLI.
-representation: recording
+max_windows_per_child: {EO_baseline: 30, EC_baseline: 50}
+
 analysis_modes:
-  # PCA (linear baseline) + UMAP (non-linear manifold; approximate-NN graph, so
-  # feasible at epoch level now that the co-ranking fit metrics are subsampled via
-  # DEFAULT_MAX_CORANKING_SAMPLES). PHATE stays parked — its dense O(n_samples^2)
-  # diffusion operator is the OOM driver; re-add it only at recording/subject.
-  flat: {reducers: [PCA, UMAP], n_components: [2, 3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100]}
+  flat: {PCA: [2, 3], UMAP: [2, 3]}

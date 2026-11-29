@@ -22,14 +22,11 @@ def _descriptor_dim_args(bids_root: Path, representation: str) -> SimpleNamespac
         analysis_mode="flat",
         conditions=["EO_baseline"],
         run_pooled=True,
-        n_components_sweep=[2, 5],
         subject_col="study_id",
         subjects=None,
         filter_col=[],
         filter_val=[],
         group_filters=None,
-        balance_target=None,
-        balance_strategy="undersample",
         qc={},
         bids_root=str(bids_root),
         use_derivatives=True,
@@ -79,15 +76,10 @@ def test_decoding_scientific_paths_are_portable_across_mounts(tmp_path):
 def test_dim_reduction_descriptor_hash_payload_is_portable_and_representation_safe(tmp_path):
     first_root = tmp_path / "mount_a" / "BIDS"
     second_root = tmp_path / "mount_b" / "BIDS"
-    eval_specs = [{"name": "clinical", "target_col": "diagnosis"}]
 
-    first = build_run_config_payload(
-        _descriptor_dim_args(first_root, "recording"), ["PCA"], eval_specs
-    )
-    second = build_run_config_payload(
-        _descriptor_dim_args(second_root, "recording"), ["PCA"], eval_specs
-    )
-    epoch = build_run_config_payload(_descriptor_dim_args(first_root, "epoch"), ["PCA"], eval_specs)
+    first = build_run_config_payload(_descriptor_dim_args(first_root, "recording"), ["PCA"])
+    second = build_run_config_payload(_descriptor_dim_args(second_root, "recording"), ["PCA"])
+    epoch = build_run_config_payload(_descriptor_dim_args(first_root, "epoch"), ["PCA"])
 
     assert first == second
     assert first["representation"] == "recording"
@@ -126,10 +118,6 @@ def test_descriptor_launchers_share_epoch_recording_defaults():
         contents = (project_root / relative_path).read_text(encoding="utf-8")
         assert declaration in contents
 
-    dimred_main = (project_root / "cluster/19_submit_main_dim_reduction.sh").read_text(
-        encoding="utf-8"
-    )
-    assert "for rep in epoch recording; do" in dimred_main
     decoding_main = (project_root / "cluster/20_submit_main_decoding.sh").read_text(
         encoding="utf-8"
     )

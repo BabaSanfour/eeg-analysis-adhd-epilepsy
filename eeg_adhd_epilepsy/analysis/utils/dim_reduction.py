@@ -2,41 +2,23 @@
 
 from __future__ import annotations
 
-import logging
+from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
-from coco_pipe.dim_reduction import SEPARATION_METRIC_KEY
+from coco_pipe.dim_reduction import supports_nested_components
 from coco_pipe.io import (
-    AGGREGATION_LEVELS,
     DESCRIPTOR_ONLY_ANALYSIS_MODES,
     DataContainer,
     SklearnWrapper,
-    read_json,
 )
 from coco_pipe.utils import slug
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer, RobustScaler, StandardScaler
 
 from eeg_adhd_epilepsy.analysis.utils.hashing import normalize_scientific_paths
-from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
-
-LOGGER = logging.getLogger(__name__)
-
-SEPARATION_RF_METRIC_KEY = "separation_rf_balanced_accuracy"
-"""Balanced-accuracy separation metric from a random-forest probe."""
-
-DIM_REDUCTION_EVAL_METRIC_COLUMNS = (
-    SEPARATION_RF_METRIC_KEY,
-    SEPARATION_METRIC_KEY,
-)
-"""Eval metrics shown/ranked for dimensionality-reduction separation."""
-
-DEFAULT_DIM_REDUCTION_SELECTION_METRIC = SEPARATION_RF_METRIC_KEY
-"""Default dim-reduction run-selection metric: RF first, LR retained second."""
 
 
 def validate_inputs(args: Any) -> None:
@@ -54,7 +36,6 @@ def validate_inputs(args: Any) -> None:
         if not args.embedding_model_key:
             raise ValueError("--embedding_model_key is required to keep model spaces separate.")
 
-    # Resolve the cohort run label
     if args.run_label is None:
         args.run_label = args.dataset_name
     if args.run_label is None:
@@ -86,18 +67,16 @@ def build_and_validate_mode_specs(
         raise ValueError(
             "The analysis config must declare `analysis_modes` (a mode -> spec mapping)."
         )
-    specs = {str(mode): dict(spec or {}) for mode, spec in analysis_modes.items()}
-    for key in ("reducers", "n_components"):
-        missing = [mode for mode, spec in specs.items() if not spec.get(key)]
-        if missing:
-            raise ValueError(
-                f"Every analysis mode must list `{key}`; none configured for: {sorted(missing)}."
-            )
-
-    tasks = [
-        (mode, str(spec.get("representation") or args.representation or ""))
-        for mode, spec in specs.items()
-    ]
+    specs = {
+        str(mode): {str(reducer): [int(n) for n in dims] for reducer, dims in (spec or {}).items()}
+        for mode, spec in analysis_modes.items()
+    }
+    empty = [mode for mode, spec in specs.items() if not spec or not all(spec.values())]
+    if empty:
+        raise ValueError(
+            f"Every analysis mode must map reducers to n_components; empty for: {sorted(empty)}."
+        )
+    tasks = [(mode, str(args.representation or "")) for mode in specs]
 
     input_mode = getattr(args, "input_mode", None)
     for mode, representation in tasks:
@@ -109,50 +88,12 @@ def build_and_validate_mode_specs(
             if mode not in {"flat", "sensor"}:
                 raise ValueError("Raw inputs support only analysis_mode 'flat' or 'sensor'.")
         if input_mode in ("raw", "foundation_embeddings"):
-            if representation not in AGGREGATION_LEVELS:
+            if representation not in ("epoch", "recording"):
                 raise ValueError(
-                    f"representation must be one of {list(AGGREGATION_LEVELS)}, "
-                    f"got '{representation}'."
+                    f"representation must be 'epoch' or 'recording', got '{representation}'."
                 )
 
     return specs, tasks
-
-
-def _load_run(run_dir: Path) -> dict[str, Any] | None:
-    """Load one run's persisted leaderboard + provenance into a roll-up summary."""
-    leaderboard_path = run_dir / "runs" / "leaderboard.json"
-    if not leaderboard_path.exists():
-        return None
-    try:
-        leaderboard = pd.read_json(leaderboard_path, orient="records")
-    except ValueError:
-        return None
-    if leaderboard.empty:
-        return None
-    summary_path = run_dir / "runs" / "run_summary.json"
-    meta = read_json(summary_path) if summary_path.exists() else {}
-    representation = meta.get("representation", "")
-    if "representation" in leaderboard.columns and not leaderboard["representation"].empty:
-        representation = str(leaderboard["representation"].iloc[0])
-    return {
-        "analysis_mode": meta.get("analysis_mode", ""),
-        "representation": representation,
-        "run_variant": meta.get("run_variant", run_dir.name),
-        "report_path": meta.get("report_path"),
-        "leaderboard": leaderboard,
-    }
-
-
-def _selection_config(run_dir: Path) -> tuple[str, str | None]:
-    """Recover the run's selection metric/eval from its persisted config snapshot."""
-    config_path = run_dir / "config_used.yaml"
-    if config_path.exists():
-        cfg = load_yaml_config(config_path)
-        return (
-            str(cfg.get("selection_metric", DEFAULT_DIM_REDUCTION_SELECTION_METRIC)),
-            cfg.get("selection_eval_name"),
-        )
-    return DEFAULT_DIM_REDUCTION_SELECTION_METRIC, None
 
 
 def build_output_root(bids_root: Path, args: Any, mode: str, representation: str) -> Path:
@@ -171,9 +112,7 @@ def build_output_root(bids_root: Path, args: Any, mode: str, representation: str
         else args.input_mode
     )
 
-    modifier = representation
-
-    parts = [input_token, mode, modifier, f"cfg-{args.run_config_hash}"]
+    parts = [input_token, mode, representation, f"cfg-{args.run_config_hash}"]
     run_variant = "_".join(slug(str(part)) for part in parts if part)
     args.run_variant = run_variant
 
@@ -186,8 +125,6 @@ def build_input_signature(
     unit_spec: dict[str, Any],
 ) -> dict[str, Any]:
     """Build the provenance signature for a specific analysis unit."""
-    from pathlib import Path
-
     bids_root = getattr(args, "bids_root", None)
     portable_bids_root = str(Path(bids_root).expanduser()) if bids_root else None
     filter_specs = [
@@ -202,8 +139,6 @@ def build_input_signature(
         "run_config_hash": args.run_config_hash,
         "filters": filter_specs,
         "group_filters": args.group_filters,
-        "balance_target": args.balance_target,
-        "balance_strategy": args.balance_strategy if args.balance_target else None,
         "unit_type": unit_spec["unit_type"],
         "unit_name": unit_spec["unit_name"],
         "run_label": args.run_label,
@@ -241,7 +176,7 @@ def build_input_signature(
                 "bids_root": portable_bids_root,
                 "embedding_derivative_root": str(Path(args.embedding_derivative_root).expanduser()),
                 "representation": args.representation or "",
-                "embedding_aggregate_by": args.embedding_aggregate_by,
+                "embedding_aggregate_by": getattr(args, "embedding_aggregate_by", None),
                 "embedding_model_key": args.embedding_model_key,
             }
         )
@@ -254,7 +189,6 @@ def build_input_signature(
 def build_run_config_payload(
     args: Any,
     reducers: list[str],
-    eval_specs: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Return the scientific configuration that isolates one run namespace."""
     payload = {
@@ -265,20 +199,19 @@ def build_run_config_payload(
         "conditions": list(args.conditions),
         "run_pooled": bool(args.run_pooled),
         "reducers": list(reducers),
-        "n_components_sweep": list(args.n_components_sweep),
         "subject_col": args.subject_col,
         "subjects": list(args.subjects or []),
         "filter_col": list(args.filter_col),
         "filter_val": list(args.filter_val),
         "group_filters": args.group_filters,
-        "balance_target": args.balance_target,
-        "balance_strategy": args.balance_strategy if args.balance_target else None,
+        "match_covariates": getattr(args, "match_covariates", None),
+        "max_windows_per_child": getattr(args, "max_windows_per_child", None),
+        "reducer_params": getattr(args, "reducer_params", None),
         "qc": args.qc,
         "scaling": getattr(args, "scaling", None),
         "bids_root": args.bids_root,
         "use_derivatives": bool(args.use_derivatives),
         "task": args.task,
-        "evals": eval_specs,
     }
 
     if args.input_mode == "raw":
@@ -296,7 +229,7 @@ def build_run_config_payload(
             {
                 "embedding_derivative_root": args.embedding_derivative_root,
                 "representation": args.representation or "",
-                "embedding_aggregate_by": args.embedding_aggregate_by,
+                "embedding_aggregate_by": getattr(args, "embedding_aggregate_by", None),
                 "embedding_model_key": args.embedding_model_key,
             }
         )
@@ -321,20 +254,9 @@ def group_fit_requests(
     """Group fit requests into the units of parallel work.
 
     A *nested* reducer (PCA/SVD) is fitted once at the largest ``n_components``
-    and the smaller sweep values are sliced from it, so its whole sweep for one
-    analysis unit stays in a single group — see
-    :func:`coco_pipe.dim_reduction.run_fit_group`. A *non-nested* reducer
-    (UMAP/PHATE/Isomap/…) must refit per dimension, and grouping its sweep would
-    run those refits serially inside one worker; instead each ``n_components``
-    becomes its own singleton group so the outer pool runs them in parallel.
-    This is the dominant win for flat-only foundation runs, which otherwise have
-    too few groups to saturate the node. First-seen order is preserved so the
-    queued-fit ordering stays stable.
+    and sliced, so its sweep stays in one group. A *non-nested* reducer (UMAP)
+    splits into one singleton group per ``n_components`` so workers run in parallel.
     """
-    from collections import OrderedDict
-
-    from coco_pipe.dim_reduction import supports_nested_components
-
     groups: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
     for request in requests:
         fit_payload = request["fit_payload"]
@@ -352,13 +274,7 @@ def group_fit_requests(
 
 
 def scale_features(container: DataContainer, scaling: Mapping[str, Any] | None):
-    """Scale each feature of an (obs, feature) container as ``scaling`` asks.
-
-    ``scaling`` has a ``method`` (``robust``: median and interquartile range, or
-    ``standard``: mean and standard deviation) and an optional ``clip``, the
-    largest absolute value kept after scaling. Without it the container is
-    returned unchanged.
-    """
+    """Scale each feature of an (obs, feature) container as ``scaling`` asks."""
     if not scaling:
         return container
     scalers = {"robust": RobustScaler, "standard": StandardScaler}
@@ -372,11 +288,11 @@ def scale_features(container: DataContainer, scaling: Mapping[str, Any] | None):
 
 
 __all__ = [
-    "DEFAULT_DIM_REDUCTION_SELECTION_METRIC",
-    "DIM_REDUCTION_EVAL_METRIC_COLUMNS",
-    "SEPARATION_RF_METRIC_KEY",
     "build_and_validate_mode_specs",
+    "build_input_signature",
+    "build_output_root",
     "build_run_config_payload",
     "group_fit_requests",
     "scale_features",
+    "validate_inputs",
 ]
