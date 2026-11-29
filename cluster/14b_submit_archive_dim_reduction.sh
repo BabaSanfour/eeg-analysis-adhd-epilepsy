@@ -77,7 +77,14 @@ for run in ${runs[@]+"${runs[@]}"}; do
         continue
     fi
     archived=$(zstd -q -dc "$tmp" | tar -tvf - | grep -c '^-' || true)
-    if (( files == archived )); then
+    # The run list is taken at the start: a run reopened since (a scope job clears its
+    # marker) is being fitted again, so its archive is dropped and its artifacts kept.
+    reopened=1
+    for name in "${markers[@]}"; do [[ -e $run/$name ]] && reopened=0; done
+    if (( reopened )); then
+        rm -f "$tmp"
+        echo "$run: reopened while archiving; kept" >&2
+    elif (( files == archived )); then
         mv -f "$tmp" "$archive"
         if [[ $archive_root == "$DATA_ROOT" ]]; then rm -rf "$run/artifacts"; fi
         echo "$archive: $files files"
