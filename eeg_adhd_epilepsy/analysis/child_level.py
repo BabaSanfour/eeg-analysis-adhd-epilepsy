@@ -501,7 +501,7 @@ def combinations(
                 n_jobs=resolve_n_jobs(int(config["n_jobs"])),
                 random_state=plan.random_state,
             )
-        except RuntimeError as error:  # an input failed to fit
+        except (RuntimeError, ValueError) as error:  # a failed input, a degenerate stratum
             left_out[name] = str(error).splitlines()[0]
             continue
         logger.info("stacking %s done", label)
@@ -509,9 +509,13 @@ def combinations(
 
 
 def score_table(
-    scores: dict[str, pd.Series], labels: pd.Series, n_permutations: int
+    scores: dict[str, pd.Series],
+    labels: pd.Series,
+    n_permutations: int,
+    left_out: dict[str, str],
 ) -> tuple[pd.DataFrame, dict[str, dict[str, float]]]:
-    """Every score per child, and each score evaluated on the children it scores."""
+    """Every score per child, and each score evaluated on the children it scores (a score
+    whose children hold one class only is recorded in ``left_out``)."""
     table = pd.DataFrame(scores).assign(y=labels).dropna(how="all", subset=list(scores))
     summary = {}
     for name in scores:
@@ -519,7 +523,10 @@ def score_table(
         frame = pd.DataFrame(
             {"child": table.index[rows], "y": table["y"][rows], "score": table[name][rows]}
         )
-        summary[name] = evaluate(frame, n_permutations=n_permutations)
+        try:
+            summary[name] = evaluate(frame, n_permutations=n_permutations)
+        except ValueError as error:
+            left_out[name] = str(error)
     return table, summary
 
 
@@ -567,7 +574,7 @@ def run(config: dict[str, Any]) -> Path:
         else:
             scores[name] = score
     scores |= combinations(scores, sources, list(windows), labels, fold, config, plan, left_out)
-    table, summary = score_table(scores, labels, plan.n_permutations)
+    table, summary = score_table(scores, labels, plan.n_permutations, left_out)
 
     table.to_csv(derivative_root / "scores.csv", index_label="child")
     (derivative_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

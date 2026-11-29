@@ -118,6 +118,17 @@ def test_a_failed_model_is_left_out_and_the_run_finishes(child_run, monkeypatch)
     assert child_level.unit_scores(unit) == (None, "MemoryError")
 
 
+def test_a_score_of_one_class_is_left_out_of_the_summary():
+    labels = pd.Series([0, 1, 0, 1], index=["a", "b", "c", "d"])
+    scores = {
+        "both": pd.Series([0.1, 0.9, 0.2, 0.8], index=labels.index),
+        "controls": pd.Series([0.3, 0.4], index=["a", "c"]),  # one class only
+    }
+    left_out = {}
+    _, summary = child_level.score_table(scores, labels, 9, left_out)
+    assert list(summary) == ["both"] and list(left_out) == ["controls"]
+
+
 def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp_path):
     from coco_pipe.io import DataContainer
 
