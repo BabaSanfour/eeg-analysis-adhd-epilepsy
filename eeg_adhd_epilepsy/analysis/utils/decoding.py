@@ -589,6 +589,7 @@ def build_loader_args(
         matched=bool(config.get("matched", False)),
         n_jobs=config.get("n_jobs", 1),
         match_covariates=config.get("match_covariates"),
+        min_windows_per_child=config.get("min_windows_per_child"),
         representation=config.get("representation", "recording"),
     )
 

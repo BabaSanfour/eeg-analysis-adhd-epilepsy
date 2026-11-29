@@ -50,28 +50,35 @@ models:
       full: {}
       lora: {}
 
+# Fine-tuning decodes each cohort's clinical question; the positive controls are left out (one
+# cohort decodes them all as a check: cluster/17 with TARGETS=<its evals>).
+exclude_targets: [sex_separation, age_separation, condition_separation]
+
+# Window-level fits keep the children with at least this many windows in a condition.
+min_windows_per_child: 3
+
 # --- Training regime --------------------------------------------------------
 train_modes: [linear_probe, full, lora]
 training_defaults:
   linear_probe:
     max_epochs: 20
-    lr: 0.001
+    lr: 0.002
     weight_decay: 0.01
-    batch_size: 16
+    batch_size: 32
     early_stopping_patience: 5
     validation_fraction: 0.1
   full:
     max_epochs: 10
-    lr: 0.00001
+    lr: 0.00002
     weight_decay: 0.01
-    batch_size: 8
+    batch_size: 32
     early_stopping_patience: 3
     validation_fraction: 0.1
   lora:
     max_epochs: 15
-    lr: 0.0001
+    lr: 0.0002
     weight_decay: 0.01
-    batch_size: 8
+    batch_size: 32
     early_stopping_patience: 4
     validation_fraction: 0.1
 

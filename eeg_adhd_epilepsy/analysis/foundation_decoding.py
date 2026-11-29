@@ -369,15 +369,21 @@ def _load_capability_matrix(derivative_root: Path) -> list[dict[str, Any]]:
 
 
 def _selected_evals(config: dict[str, Any]) -> list[dict[str, Any]]:
-    """The cohort's evals, or only those named in the analysis config's ``targets``."""
+    """The cohort's evals named in ``targets`` (e.g. ``--targets``), else every eval but
+    those in ``exclude_targets`` (the positive controls: fine-tuning decodes the clinical
+    question)."""
     evals = require_config(config, "evals", expected_type=list)
     targets = config.get("targets")
-    if not targets:
-        return evals
-    missing = set(targets) - {spec.get("name") for spec in evals}
-    if missing:
-        raise ValueError(f"targets {sorted(missing)} are not evals of the cohort.")
-    return [spec for spec in evals if spec.get("name") in targets]
+    if targets:
+        missing = set(targets) - {spec.get("name") for spec in evals}
+        if missing:
+            raise ValueError(f"targets {sorted(missing)} are not evals of the cohort.")
+        return [spec for spec in evals if spec.get("name") in targets]
+    excluded = set(config.get("exclude_targets") or [])
+    kept = [spec for spec in evals if spec.get("name") not in excluded]
+    if not kept:
+        raise ValueError("exclude_targets leaves no eval of the cohort: pass --targets.")
+    return kept
 
 
 def _iter_foundation_unit_batches(

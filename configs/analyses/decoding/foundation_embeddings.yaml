@@ -49,6 +49,9 @@ models:
 # has (coco-pipe's sample_weight="group"); the weights balance the classes, so no class_weight.
 sample_weight: group
 
+# At the epoch representation, keep the children with at least this many windows in a condition.
+min_windows_per_child: 3
+
 cv:
   n_splits: 5
 

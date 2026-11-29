@@ -237,10 +237,12 @@ def filter_cohort_container(
     filter_val: list[list[Any]],
     matched: bool = False,
     covariates: list[str] | None = None,
+    min_windows_per_child: int | None = None,
 ) -> DataContainer:
     """Select the configured cohort from a metadata-enriched container: the group and
-    stratum filters, then each child's first recording, then (``matched``) the groups
-    matched on ``covariates`` (see :func:`match_covariates`)."""
+    stratum filters, then each child's first recording, then (``min_windows_per_child``)
+    the children with at least that many windows in each condition, then (``matched``)
+    the groups matched on ``covariates`` (see :func:`match_covariates`)."""
     keep = group_index(container, group_filters) >= 0
     for column, values in zip(filter_col, filter_val):
         if values:
@@ -249,7 +251,19 @@ def filter_cohort_container(
                 [str(value) for value in values],
             )
     container = keep_first_recording(container.isel(obs=np.flatnonzero(keep)))
+    if min_windows_per_child:
+        container = drop_children_with_few_windows(container, int(min_windows_per_child))
     return match_groups(container, group_filters, covariates) if matched else container
+
+
+def drop_children_with_few_windows(container: DataContainer, min_windows: int) -> DataContainer:
+    """The rows of the recordings with at least ``min_windows`` rows in their condition
+    (after :func:`keep_first_recording`, a recording is a child's in that condition)."""
+    keys = pd.Series(np.asarray(container.coords["subject"]).astype(str))
+    if "condition" in container.coords:
+        keys = keys + "|" + pd.Series(np.asarray(container.coords["condition"]).astype(str))
+    counts = keys.map(keys.value_counts()).to_numpy()
+    return container.isel(obs=np.flatnonzero(counts >= min_windows))
 
 
 def metadata_container(container: DataContainer, covariates: list[str]) -> DataContainer:
@@ -600,6 +614,10 @@ def build_dataset(
         filter_val=args.filter_val,
         matched=bool(getattr(args, "matched", False)),
         covariates=getattr(args, "match_covariates", None),
+        # window-level fits only: one row per recording needs no minimum
+        min_windows_per_child=(
+            getattr(args, "min_windows_per_child", None) if representation == "epoch" else None
+        ),
     )
 
     represented = container

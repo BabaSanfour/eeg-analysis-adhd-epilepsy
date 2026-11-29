@@ -190,6 +190,24 @@ def test_foundation_embedding_file_reads_model_keys_with_underscores(tmp_path):
         foundation_embedding_file(tmp_path, "reve_pool-max", "base")
 
 
+def test_filter_cohort_container_drops_children_with_few_windows():
+    # 0001: 3 EO windows; 0002: 2 EO windows and 4 EC windows
+    subjects = ["0001"] * 3 + ["0002"] * 6
+    container = _embedding_container(subjects)
+    condition = ["EO_baseline"] * 5 + ["EC_baseline"] * 4
+    container = container.replace(
+        coords={**container.coords, "condition": np.asarray(condition, dtype=object)}
+    )
+    kept = filter_cohort_container(
+        container, group_filters=None, filter_col=[], filter_val=[], min_windows_per_child=3
+    )
+    rows = pd.DataFrame({"subject": kept.coords["subject"], "condition": kept.coords["condition"]})
+    assert rows.value_counts().to_dict() == {
+        ("0002", "EC_baseline"): 4,
+        ("0001", "EO_baseline"): 3,
+    }  # 0002's 2 EO windows go, its EC ones stay
+
+
 def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():
     container = _embedding_container(["0001"] * 12 + ["0002"] * 3)
     cap = {"EO_baseline": 5}

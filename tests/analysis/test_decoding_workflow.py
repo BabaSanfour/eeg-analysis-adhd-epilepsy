@@ -530,6 +530,12 @@ def test_foundation_targets_keep_only_the_named_evals():
     assert fdn._selected_evals({"evals": evals, "targets": ["sex"]}) == [evals[1]]
     with pytest.raises(ValueError, match="age"):
         fdn._selected_evals({"evals": evals, "targets": ["age"]})
+    # the positive controls left out; targets (--targets) still decide when given
+    assert fdn._selected_evals({"evals": evals, "exclude_targets": ["sex"]}) == [evals[0]]
+    both = {"evals": evals, "exclude_targets": ["sex"], "targets": ["adhd", "sex"]}
+    assert fdn._selected_evals(both) == evals
+    with pytest.raises(ValueError, match="pass --targets"):
+        fdn._selected_evals({"evals": evals[1:], "exclude_targets": ["sex"]})
 
 
 def test_foundation_model_entry_runs_under_its_name_and_modes(tmp_path, monkeypatch):
