@@ -10,7 +10,8 @@
 # archive per label on the project, desc-<label>_shards.tar.zst next to the label's
 # all-recordings files (10), as 07b does for the descriptor shards. A label is archived
 # only once 10 has written its window file to the project; its scratch files are
-# deleted once the archive lists every one of them.
+# deleted once the archive lists every one of them. VIEWS (as given to 10) archives only
+# these views' files; the others stay on scratch until it is purged.
 #   cluv submit fir cluster/10b_submit_archive_embeddings.sh -- MODEL=reve
 
 set -euo pipefail
@@ -24,6 +25,7 @@ TARGET=$EMBEDDING_PROJECT_ROOT/coco-pipe-$MODEL
 require_dir "$SOURCE"
 require_dir "$TARGET"
 
+read -r -a views <<< "${VIEWS:-}"
 list=$(mktemp)
 trap 'rm -f "$list" "$TARGET"/.*.partial.tar.zst' EXIT
 for manifest in "$SOURCE"/desc-*_manifest.json; do
@@ -34,7 +36,14 @@ for manifest in "$SOURCE"/desc-*_manifest.json; do
         echo "REFUSE $label: no all-recordings window file on the project; run 10 first." >&2
         exit 1
     fi
-    (cd "$SOURCE" && find sub-* -type f -name "*_desc-${label}_*" | sort) > "$list"
+    patterns=("*_desc-${label}_*")
+    if (( ${#views[@]} )); then
+        patterns=()
+        for view in "${views[@]}"; do patterns+=("*_desc-${label}_${view}embeddings.*"); done
+    fi
+    (cd "$SOURCE" && for pattern in "${patterns[@]}"; do
+        find sub-* -type f -name "$pattern"
+    done | sort) > "$list"
     n_files=$(wc -l < "$list")
     if [ "$n_files" -eq 0 ]; then
         echo "$label: no per-recording file left on scratch"

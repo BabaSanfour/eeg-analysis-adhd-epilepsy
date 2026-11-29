@@ -41,3 +41,7 @@ def test_merge_writes_one_file_per_label_and_view_and_refuses_a_missing_recordin
     find_embeddings(source, "baseRandom0", "patch")[0].fpath.unlink()
     with pytest.raises(RuntimeError, match="baseRandom0 patch: 1 recording"):
         mfe.run(config, scratch, project, **options)
+
+    # A view left out is neither checked nor merged.
+    written = mfe.run(config, scratch, tmp_path / "windows", **options, views=["window"])
+    assert written["baseRandom0"] == ["task-clinical_desc-baseRandom0_windowembeddings.nc"]
