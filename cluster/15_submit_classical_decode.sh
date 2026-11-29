@@ -22,7 +22,7 @@ CLASSICAL_ANALYSIS_CONFIG=${CLASSICAL_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/ana
 FOUNDATION_ANALYSIS_CONFIG=${FOUNDATION_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/foundation_embeddings.yaml}
 METADATA_ANALYSIS_CONFIG=${METADATA_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/metadata.yaml}
 
-read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna}"
+read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2}"
 REPRESENTATIONS=(${REPRESENTATIONS:-epoch recording})
 
 # Descriptor tables (dataset paths -> supplied here, not in the analysis config).

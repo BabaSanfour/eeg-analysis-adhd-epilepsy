@@ -24,6 +24,17 @@ models:
   luna:
     segment_duration: 10.0
     random_seeds: *seeds
+  # ST-EEGFormer-large and -largeV2 (large further pretrained on HBN children) share the
+  # architecture, so large's random weights are the baseline of both. Mini-batched: a
+  # 10 s window is about 1,500 tokens through 24 layers of width 1024.
+  steegformer_large:
+    segment_duration: 10.0
+    batch_size: 16
+    random_seeds: *seeds
+  steegformer_largev2:
+    segment_duration: 10.0
+    batch_size: 16
+    random_seeds: []
 
 # align_subject_embeddings: each weight set's window vectors with subject identity erased
 # by LEACE, fitted on every window of the label, one file holding every recording, on the

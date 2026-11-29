@@ -1,4 +1,6 @@
-# Neural decoding baselines: ST-EEGFormer-largeV2 and supervised EEG networks from random weights.
+# Neural decoding of the large models: ST-EEGFormer-large and -largeV2 (pretrained, with their
+# own learning-rate grids and the binomial test, since a permutation test would refit them
+# 100 times) and supervised EEG networks from random weights.
 
 x-scratch: &scratch
   train_modes: [full]
@@ -21,7 +23,8 @@ x-scratch: &scratch
       trainer__lr: [0.0003, 0.001, 0.003]
 
 models:
-  - model_key: steegformer_largev2
+  - &steegformer
+    model_key: steegformer_largev2
     segment_duration: 10.0
     overlap: 0.0
     use_derivatives: true
@@ -37,6 +40,8 @@ models:
       linear_probe: {trainer__lr: [0.0003, 0.001, 0.003]}
       full: {trainer__lr: [0.000003, 0.00001, 0.00003]}
       lora: {trainer__lr: [0.00003, 0.0001, 0.0003]}
+  - <<: *steegformer
+    model_key: steegformer_large
   - <<: *scratch
     model_key: ctnet
     name: ctnet_seed0

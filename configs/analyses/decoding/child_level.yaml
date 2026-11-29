@@ -4,7 +4,7 @@
 
 target: med_adhd_vs_ctrl
 
-embedding_models: [cbramod, labram, reve, luna]
+embedding_models: [cbramod, labram, reve, luna, steegformer_large, steegformer_largev2]
 
 # How each input is loaded (merged over this config for its scopes).
 embeddings:
