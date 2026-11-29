@@ -14,6 +14,7 @@
 # the Leace file next to it. Memory and time not measured since the input became one
 # file: a label's window vectors are at most ~0.4 GB (REVE, 87k x 512 in float64).
 #   cluv submit fir cluster/09_submit_align_subject_embeddings.sh -- EPOCHS_DESC=base MODEL=cbramod
+# ST-EEGFormer-largeV2 has no random seeds (large's are its baseline): --array=0 only.
 
 set -euo pipefail
 

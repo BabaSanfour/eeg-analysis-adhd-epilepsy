@@ -189,6 +189,7 @@ def _build_foundation_unit(
         ),
         metrics=config["metrics"],
         use_scaler=False,
+        sample_weight=config.get("sample_weight"),
         n_jobs=1,
         verbose=bool(config["verbose"]),
     )

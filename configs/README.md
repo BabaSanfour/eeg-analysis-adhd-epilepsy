@@ -37,6 +37,8 @@ the cohort.
 | `eeg-classical-decode` | `--cohort_config` + `--analysis_config` |
 | `eeg-foundation-decode` | `--cohort_config` + `--analysis_config` |
 | `eeg-align-subject-embeddings` | `--cohort_config` + `--analysis_config` |
+| `python -m eeg_adhd_epilepsy.analysis.child_level` | `--cohort_config` + `--analysis_config configs/analyses/decoding/child_level.yaml` |
+| `python -m eeg_adhd_epilepsy.analysis.medication_contrast` | `--cohort_config` + `--analysis_config configs/analyses/decoding/medication_contrast.yaml` |
 | `eeg-descriptors` | `--config configs/descriptors.yaml` |
 | `eeg-foundation-embeddings` | `--config configs/foundation_extraction.yaml` |
 | BIDS conversion, preprocessing, and epoching | CLI arguments; no cohort split |

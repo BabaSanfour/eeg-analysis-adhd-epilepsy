@@ -99,6 +99,21 @@ def apply_family_qc_mask(
     return container.isel(obs=keep_indices), keep_indices
 
 
+def apply_unit_qc(
+    source: DataContainer,
+    container: DataContainer,
+    config: Mapping[str, Any],
+    family: str | None = None,
+) -> tuple[DataContainer, np.ndarray]:
+    """The descriptor QC of one analysis unit (``container``, cut from ``source``): drop
+    the observations flagged in more than ``qc.outlier.unit_outlier_group_fraction`` of the
+    QC groups the unit spans (``family`` when it spans none). Also returns the kept rows."""
+    families = families_for_analysis_unit(
+        source, {"container": container, "family": family}, config.get("descriptor_families")
+    )
+    return apply_family_qc_mask(container, families, config.get("qc"))
+
+
 # ---------------------------------------------------------------------------
 # Container pooling
 # ---------------------------------------------------------------------------
@@ -262,6 +277,7 @@ def pool_containers_streaming(
 
 __all__ = [
     "apply_family_qc_mask",
+    "apply_unit_qc",
     "qc_keys",
     "container_pool_spec",
     "families_for_analysis_unit",

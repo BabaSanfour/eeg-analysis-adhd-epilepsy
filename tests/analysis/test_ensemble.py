@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from eeg_adhd_epilepsy.analysis.ensemble import child_scores, ensemble, evaluate
+from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
 
 
 def _predictions(scores, labels, rows_per_child=3):

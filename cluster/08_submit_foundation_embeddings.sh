@@ -14,6 +14,9 @@
 # about the same work: half the time of one process per model with REVE split in five.
 #   cluv submit trillium-gpu cluster/08_submit_foundation_embeddings.sh -- EPOCHS_DESC=base
 #   ... -- EPOCHS_DESC=base SUBJECTS="0001 0002"     (a check on some subjects)
+# ST-EEGFormer-large (pretrained and 10 random seeds) and -largeV2 (pretrained), time the
+# check first and split the seeds by it:
+#   ... -- EPOCHS_DESC=base PROCESSES="steegformer_large:pretrained,0,1 steegformer_large:2,3,4 steegformer_large:5,6,7 steegformer_large:8,9 steegformer_largev2:pretrained"
 
 set -euo pipefail
 

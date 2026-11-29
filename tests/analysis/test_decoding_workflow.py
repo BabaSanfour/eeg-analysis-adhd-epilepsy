@@ -296,6 +296,7 @@ def test_foundation_embedding_decoding_flat_mode(tmp_path, monkeypatch):
     embedding_config["embedding_model_key"] = "demo"
     embedding_config["transforms"] = ["none", "leace"]
     embedding_config["transform_params"] = {"leace": {"condition_column": "condition"}}
+    embedding_config["sample_weight"] = "group"  # each child counts once in a fold
     for defaulted_key in (
         "session_col",
         "verbose",
@@ -373,33 +374,41 @@ def test_foundation_plan_builds_transform_and_reduction_axes(tmp_path):
     assert leace.experiment_config.erasure.enabled
     assert leace.experiment_config.erasure.condition_column == "condition"
 
-    # a list of sizes: one mode each, sizes as wide as the unit skipped, all dimensions dropped;
+    # a list of sizes: one mode each next to all dimensions, sizes as wide as the unit skipped;
     # feature selection stays on all_dimensions only and reduced units use the binomial chance test.
-    config["reducer"] = {"enabled": True, "n_components": [2, 8, 0.9], "keep_all_dimensions": False}
+    config["reducer"] = {"enabled": True, "n_components": [2, 8, 0.9]}
     config["transforms"] = ["none"]
     config["chance_method"] = "permutation"
     config["feature_selection"] = [
         {"name": "baseline", "method": "none"},
         {"name": "sfs", "method": "sfs", "n_features": 2, "direction": "forward"},
     ]
-    units = decoding._classical_scope_units(
-        build_classical_plan(config),
-        "EO_baseline",
-        container,
-        config=config,
-        derivative_root=tmp_path,
-        failures=failures,
-    )
+
+    def scope_units(config):
+        return decoding._classical_scope_units(
+            build_classical_plan(config),
+            "EO_baseline",
+            container,
+            config=config,
+            derivative_root=tmp_path,
+            failures=failures,
+        )
+
+    units = scope_units(config)
+    reduced = [u for u in units if u.context["reduction_mode"] != "all_dimensions"]
     assert {
-        u.context["reduction_mode"]: u.experiment_config.reducer.n_components for u in units
+        u.context["reduction_mode"]: u.experiment_config.reducer.n_components for u in reduced
     } == {
         "pca_2": 2,
         "pca_0.9": 0.9,
     }
-    assert all(u.context["selection_mode"] == "baseline" for u in units)
+    assert all(u.context["selection_mode"] == "baseline" for u in reduced)
     assert all(
-        u.experiment_config.statistical_assessment.chance.method == "binomial" for u in units
+        u.experiment_config.statistical_assessment.chance.method == "binomial" for u in reduced
     )
+    # reducer.analysis_modes limits the sizes to those modes
+    config["reducer"]["analysis_modes"] = ["sensor"]
+    assert {u.context["reduction_mode"] for u in scope_units(config)} == {"all_dimensions"}
 
 
 def test_grouped_descriptor_sweeps(tmp_path, monkeypatch):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -147,10 +146,13 @@ def foundation_embedding_file(
     vectors with subject identity erased. ``desc`` is the epoch variant (``base`` or
     ``baserejected``).
     """
-    model, *parts = space.split("_")
-    unknown = set(parts) - {"pool-attention", "align-leace"}
-    if unknown:
-        raise ValueError(f"Unknown embedding space suffix {sorted(unknown)} in {space!r}.")
+    # Model keys hold underscores (steegformer_large): peel the known suffixes off the end.
+    model, parts = space, set()
+    for suffix in ("align-leace", "pool-attention"):
+        if model.endswith(f"_{suffix}"):
+            model, parts = model.removesuffix(f"_{suffix}"), parts | {suffix}
+    if "_pool-" in model or "_align-" in model:
+        raise ValueError(f"Unknown embedding space suffix in {space!r}.")
     label = embedding_label(
         desc,
         pooling="attention" if "pool-attention" in parts else "mean",
@@ -206,6 +208,15 @@ def attach_subject_metadata(
     )
 
 
+def rows_matching(columns: Any, filters: dict[str, list[Any]], n_rows: int) -> np.ndarray:
+    """Which of ``n_rows`` rows have a listed value in every column of ``filters`` (compared
+    as text); ``columns`` maps a column name to its values (container coords, a DataFrame)."""
+    member = np.ones(n_rows, dtype=bool)
+    for column, values in filters.items():
+        member &= np.isin(np.asarray(columns[column]).astype(str), [str(v) for v in values])
+    return member
+
+
 def group_index(
     container: DataContainer, group_filters: list[dict[str, list[Any]]] | None
 ) -> np.ndarray:
@@ -213,11 +224,7 @@ def group_index(
     without group filters)."""
     group = np.full(container.X.shape[0], -1 if group_filters else 0)
     for index, filters in enumerate(group_filters or []):
-        member = np.ones(container.X.shape[0], dtype=bool)
-        for column, values in filters.items():
-            member &= np.isin(
-                np.asarray(container.coords[column]).astype(str), [str(v) for v in values]
-            )
+        member = rows_matching(container.coords, filters, container.X.shape[0])
         group[(group == -1) & member] = index
     return group
 
@@ -325,6 +332,61 @@ def match_groups(
     )
 
 
+def matched_draw(
+    pool: pd.DataFrame,
+    reference: pd.DataFrame,
+    rng: np.random.Generator,
+    covariates: Sequence[str],
+    ratio: int = 1,
+) -> pd.Index:
+    """Children of ``pool``, ``ratio`` times as many as ``reference`` has in every cell of
+    ``covariates`` (columns of both frames).
+
+    Drops the last covariate (and so on) while a cell of the reference has more children
+    than the pool has in it. Without covariates it is a random draw of that size. Unlike
+    :func:`match_groups`, which matches a cohort's groups once, this draws anew each call.
+    """
+    if not covariates:
+        if len(pool) < len(reference) * ratio:
+            raise ValueError("The pool is smaller than the reference.")
+        return pd.Index(rng.choice(pool.index, size=len(reference) * ratio, replace=False))
+    for k in range(len(covariates), 0, -1):
+        cols = list(covariates[:k])
+        need = reference.groupby(cols).size() * ratio
+        have = pool.groupby(cols).size().reindex(need.index, fill_value=0)
+        if (have >= need).all():
+            break
+    else:
+        raise ValueError("The pool is smaller than the reference.")
+    chosen = []
+    for cell, n in need.items():
+        cell = cell if isinstance(cell, tuple) else (cell,)
+        members = pool.index[(pool[cols] == pd.Series(cell, index=cols)).all(axis=1)]
+        chosen.extend(rng.choice(members, size=n, replace=False))
+    return pd.Index(chosen)
+
+
+def condition_blocks(
+    X: np.ndarray, child: np.ndarray, condition: np.ndarray, conditions: Sequence[str]
+) -> dict[str, pd.DataFrame]:
+    """Per-child mean of ``X`` in each of the two ``conditions`` (each child that has it)
+    and the second minus the first, keyed by short name (``EO``, ``EC``, ``EC-EO``)."""
+    first, second = (str(c).split("_")[0] for c in conditions)
+    frame = pd.DataFrame(np.asarray(X, dtype=float))
+    frame["child"], frame["condition"] = np.asarray(child).astype(str), np.asarray(condition)
+    means = {
+        str(c).split("_")[0]: g.drop(columns="condition").groupby("child").mean()
+        for c, g in frame.groupby("condition")
+        if c in conditions
+    }
+    both = means[first].index.intersection(means[second].index)
+    return {
+        first: means[first],
+        second: means[second],
+        f"{second}-{first}": means[second].loc[both] - means[first].loc[both],
+    }
+
+
 def cap_windows_per_child(
     container: DataContainer,
     max_windows: dict[str, int] | None,
@@ -339,26 +401,11 @@ def cap_windows_per_child(
     A few children have far more windows than the median one; uncapped, they would
     shape a fit on windows almost alone.
     """
-    if not max_windows or container.X.shape[0] == 0:
-        return container
-    rows_by_cell = (
-        pd.DataFrame(
-            {
-                "child": np.asarray(container.coords[subject_col]).astype(str),
-                "condition": np.asarray(container.coords["condition"]).astype(str),
-            }
-        )
-        .groupby(["child", "condition"], sort=False)
-        .indices
+    return container.subsample(
+        max_windows,
+        by=(subject_col, "condition"),
+        random_state=random_state,
     )
-    keep = []
-    for (child, condition), rows in rows_by_cell.items():
-        cap = max_windows.get(condition)
-        if cap is not None and len(rows) > cap:
-            seed = [random_state, zlib.crc32(f"{child}|{condition}".encode())]
-            rows = np.random.default_rng(seed).choice(rows, size=cap, replace=False)
-        keep.append(rows)
-    return container.isel(obs=np.sort(np.concatenate(keep)))
 
 
 def keep_first_recording(container: DataContainer) -> DataContainer:

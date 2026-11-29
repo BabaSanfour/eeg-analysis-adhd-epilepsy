@@ -21,72 +21,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
-from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
+from eeg_adhd_epilepsy.analysis.utils.decoding import saved_result
+from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
 
-def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
-    """One row per child of a fit's predictions: its label and mean positive-class probability."""
-    proba = sorted(column for column in predictions if column.startswith("y_proba_"))
-    if not proba:
-        raise ValueError("The predictions hold no class probabilities (y_proba_*).")
-    group = "group_id" if "group_id" in predictions else "Group"
-    children = predictions.groupby(group).agg(y=("y_true", "first"), score=(proba[-1], "mean"))
-    return children.rename_axis("child").reset_index()
-
-
-def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Mean rank per child over ``fits`` (name -> :func:`child_scores` frame)."""
-    ranked = []
-    for name, children in fits.items():
-        ranked.append(children.assign(rank=children["score"].rank(pct=True), fit=name))
-    stacked = pd.concat(ranked, ignore_index=True)
-    labels = stacked.groupby("child")["y"].nunique()
-    if (labels > 1).any():
-        raise ValueError(f"Children with two labels across fits: {list(labels[labels > 1].index)}")
-    return (
-        stacked.groupby("child")
-        .agg(y=("y", "first"), score=("rank", "mean"), n_fits=("fit", "nunique"))
-        .reset_index()
-    )
-
-
-def evaluate(
-    children: pd.DataFrame, n_permutations: int = 2000, n_bootstrap: int = 1000, seed: int = 0
-) -> dict[str, float]:
-    """AUC (permutation p, bootstrap 95 % interval) and median-split balanced accuracy."""
-    rng = np.random.default_rng(seed)
-    y, score = children["y"].to_numpy(), children["score"].to_numpy()
-    auc = roc_auc_score(y, score)
-    null = np.array([roc_auc_score(rng.permutation(y), score) for _ in range(n_permutations)])
-    boots = []
-    for _ in range(n_bootstrap):
-        idx = rng.integers(0, len(y), len(y))
-        if len(np.unique(y[idx])) == 2:
-            boots.append(roc_auc_score(y[idx], score[idx]))
-    return {
-        "n_children": int(len(y)),
-        "positive_share": float(y.mean()),
-        "auc": float(auc),
-        "auc_ci_low": float(np.percentile(boots, 2.5)),
-        "auc_ci_high": float(np.percentile(boots, 97.5)),
-        "auc_p": float((1 + (null >= auc).sum()) / (n_permutations + 1)),
-        "balanced_accuracy_median_split": float(
-            balanced_accuracy_score(y, (score > np.median(score)).astype(int))
-        ),
-    }
+logger = logging.getLogger(__name__)
 
 
 def load_fits(
     cohort_root: Path, target: str, include: str | None = None, exclude: str | None = None
 ) -> dict[str, pd.DataFrame]:
-    """:func:`child_scores` of every saved fit of ``target`` under ``cohort_root``."""
-    from coco_pipe.decoding import ExperimentResult
-
+    """:func:`child_scores` of every saved fit of ``target`` under ``cohort_root`` whose last
+    run succeeded (a failed unit is skipped with its reason)."""
     fits = {}
     for path in sorted(Path(cohort_root).glob("*/artifacts/fits/*/result.joblib")):
         name = str(path.parent.relative_to(cohort_root))
@@ -94,7 +45,11 @@ def load_fits(
             continue
         if (include and not re.search(include, name)) or (exclude and re.search(exclude, name)):
             continue
-        fits[name] = child_scores(ExperimentResult.load(path).get_predictions())
+        result, reason = saved_result(path.parent)
+        if result is None:
+            logger.warning("%s skipped: %s", name, reason)
+            continue
+        fits[name] = child_scores(result.get_predictions())
     return fits
 
 

@@ -43,9 +43,8 @@ from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.analysis.dataset import build_dataset
 from eeg_adhd_epilepsy.analysis.utils.common import (
-    apply_family_qc_mask,
+    apply_unit_qc,
     container_pool_spec,
-    families_for_analysis_unit,
     pool_containers_streaming,
     require_config,
 )
@@ -266,14 +265,16 @@ def _build_selection_units(
     ]
 
     # Fold-local PCA: `reducer.n_components` is one size (mode "pca") or a list of sizes
-    # (modes "pca_<n>"), each decoded next to all dimensions unless
-    # `reducer.keep_all_dimensions` is false; a size of at least the unit's width is skipped.
+    # (modes "pca_<n>"), each decoded next to all dimensions, in the analysis modes of
+    # `reducer.analysis_modes` (every mode when unset); a size of at least the unit's
+    # width is skipped.
     reductions = [("all_dimensions", None)]
-    if plan.reducer_enabled:
+    reducer_modes = plan.reducer_cfg.get("analysis_modes")
+    if plan.reducer_enabled and (
+        not reducer_modes or analysis_mode in {str(mode) for mode in reducer_modes}
+    ):
         sizes = plan.reducer_cfg.get("n_components")
         sizes = sizes if isinstance(sizes, list) else [sizes]
-        if not plan.reducer_cfg.get("keep_all_dimensions", True):
-            reductions = []
         reductions += [
             ("pca" if len(sizes) == 1 else f"pca_{size}", size)
             for size in sizes
@@ -404,6 +405,7 @@ def _build_selection_units(
                     ),
                     metrics=list(plan.metrics),
                     use_scaler=True,
+                    sample_weight=config.get("sample_weight"),
                     n_jobs=inner_n_jobs,
                     verbose=bool(config["verbose"]),
                 )
@@ -492,13 +494,8 @@ def _enumerate_scope(
                 continue
 
             for unit in analysis_units:
-                families = families_for_analysis_unit(
-                    target_container,
-                    unit,
-                    config.get("descriptor_families"),
-                )
-                unit_container, keep_indices = apply_family_qc_mask(
-                    unit["container"], families, config.get("qc")
+                unit_container, keep_indices = apply_unit_qc(
+                    target_container, unit["container"], config, unit.get("family")
                 )
                 unit["container"] = unit_container
                 unit_y = pd.Series(y).iloc[keep_indices].reset_index(drop=True)
@@ -911,9 +908,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--representation",
-        choices=["epoch", "recording", "subject"],
+        choices=["epoch", "recording"],
         default=None,
-        help="Representation granularity to reduce (e.g., epoch, subject, recording).",
+        help="Representation granularity to decode: epoch or recording.",
     )
     parser.add_argument(
         "--overwrite",

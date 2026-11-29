@@ -11,34 +11,33 @@ source "$PROJECT_ROOT/cluster/env.sh"
 dra_epochs_variant
 
 # Child-level decoding: one example per child from all of its windows (mean pooling,
-# attention pooling, descriptors, early and late fusion), from the saved frozen embeddings
-# and the recording descriptor table. Writes scores.csv, summary.json and the attention
-# weights under $DECODING_ROOT/<cohort>[_matched]/child_level/.
+# attention pooling, descriptors, early and late fusion, stacking), from the saved frozen
+# embeddings and the recording descriptor table. Each model is a resumable decoding unit;
+# writes sweep_results.csv, scores.csv, summary.json and the attention weights under
+# $DECODING_ROOT/<cohort>[_matched]/child_level_cfg-<hash>/.
 COHORT_CONFIG=${COHORT_CONFIG:-$PROJECT_ROOT/configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml}
-read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna}"
+ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/child_level.yaml}
 TABLE="$DESCRIPTORS_ROOT/combined/sensor_recording_features.parquet"
 
 require_dir "$EMBEDDING_PROJECT_ROOT"
 require_file "$METADATA_PATH"
 require_file "$COHORT_CONFIG"
+require_file "$ANALYSIS_CONFIG"
 require_file "$TABLE"
 
 dra_activate
 THREADS=${SLURM_CPUS_PER_TASK:-16}
-dra_pin_threads "$THREADS"
-
-name=$(python -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["dataset_name"])' "$COHORT_CONFIG")
-suffix=""; [[ ${#MATCHED_ARGS[@]} -gt 0 ]] && suffix=_matched
-out="$DECODING_ROOT/${name}${suffix}/child_level"
-echo "Cohort: $COHORT_CONFIG  Output: $out"
+# the units run in parallel, one thread each
+dra_pin_threads 1
+echo "Cohort: $COHORT_CONFIG  Analysis: $ANALYSIS_CONFIG"
 
 python -m eeg_adhd_epilepsy.analysis.child_level \
-    --cohort_config "$COHORT_CONFIG" "${MATCHED_ARGS[@]}" \
+    --cohort_config "$COHORT_CONFIG" "${MATCHED_ARGS[@]}" "${OVERWRITE_ARGS[@]}" \
+    --analysis_config "$ANALYSIS_CONFIG" \
     --bids_root "$BIDS_ROOT" \
     --metadata "$METADATA_PATH" \
     --desc "$EPOCHS_DESC" \
-    --models "${BASE_MODELS[@]}" \
     --embedding_derivative_root "$EMBEDDING_PROJECT_ROOT" \
     --descriptor_table_path "$TABLE" \
-    --n_threads "$THREADS" \
-    --output_dir "$out"
+    --derivative_root "$DECODING_ROOT" \
+    --n_jobs "$THREADS"

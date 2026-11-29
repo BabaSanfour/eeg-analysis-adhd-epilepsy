@@ -1,0 +1,73 @@
+# Medication contrasts: does stimulant medication bring ADHD children's EEG towards that of
+# controls? (medication_contrast.py; the contrasts and indices are in docs/methods.md)
+
+target: med_adhd_vs_ctrl
+
+embedding_models: [cbramod, labram, reve, luna, steegformer_large, steegformer_largev2]
+
+# How the embeddings are loaded: one recording per child and condition.
+embeddings:
+  input_mode: foundation_embeddings
+  representation: recording
+
+# The cohort's ADHD group widened to every ADHD child, medicated or not: these columns are
+# dropped from each group filter that matches `where`.
+widen_group_filters:
+  where:
+    adhd: [1]
+  drop: [psychostimulant, psychostimulant_category]
+
+# The groups and drugs, written like a cohort's group filters. The first drug is the
+# reference (the smaller group): the other drug is drawn with its make-up.
+groups:
+  control:
+    adhd: [0]
+  unmedicated:
+    adhd: [1]
+    psychostimulant: [0]
+  medicated:
+    adhd: [1]
+    psychostimulant: [1]
+drugs:
+  lisdexamfetamine:
+    psychostimulant_category: [Lisdexamfetamine]
+  methylphenidate:
+    psychostimulant_category: [Methylphenidate]
+
+# The covariates (all of them: the floor model's features) and those the draws are matched
+# on (--match overrides; [] for random draws).
+covariates: [epilepsy, autism, age_group, sex]
+match: [epilepsy, autism, age_group, sex]
+
+control_ratio: 2 # controls drawn per reference child
+min_group: 20 # a contrast with a smaller group is skipped
+n_draws: 100
+n_repeats: 3 # repeated 5-fold splits per draw
+
+# Fold-local PCA size of each embedding block (a narrower block enters whole).
+reducer:
+  n_components: 10
+
+models:
+  logreg:
+    estimator: LogisticRegression
+    params:
+      solver: lbfgs
+      class_weight: balanced
+      max_iter: 5000
+    grid:
+      alpha: [1000.0, 100.0, 10.0, 1.0, 0.1]
+
+tuning:
+  enabled: true
+  scoring: roc_auc
+  n_splits: 3
+
+metrics:
+  - accuracy
+
+session_col: session
+subject_col: subject
+task: clinical
+random_state: 0
+n_jobs: 1
