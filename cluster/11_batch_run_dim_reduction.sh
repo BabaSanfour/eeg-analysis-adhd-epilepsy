@@ -3,7 +3,8 @@
 #SBATCH --time=03:00:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=256G
-#SBATCH --array=1-210
+# array = cohorts x scopes, 110 x 3 (REPORTS_ONLY=1: 110)
+#SBATCH --array=1-330
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 

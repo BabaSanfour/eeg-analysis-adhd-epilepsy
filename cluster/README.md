@@ -122,7 +122,7 @@ derivative tree has a `.bidsignore` for the files BIDS does not define.
 | `DIM_REDUCTION_ROOT` | dim-reduction checkpoints/results | `$RESULTS_ROOT/dim_reduction_$EPOCHS_DESC` |
 | `VARIANCE_DIAGNOSTICS_ROOT` | variance diagnostics, read by the comparison reports (16, 20) | `$RESULTS_ROOT/variance_diagnostics` |
 | `OVERWRITE` | `1` to force reprocessing (01, 09, 12, 13, 20) | `0` |
-| `MATCHED` | `1` to match each cohort's groups on sex, age (years) and the cohort's `match_covariates` (`--matched`, outputs `<dataset_name>_matched`; 11-20). Submit once without and once with it; with 11-13, set `CONFIGS_DIR=$PROJECT_ROOT/configs/cohorts/medicated_adhd_vs_controls` (the EO/EC check cohort has one group) and `--array=1-69` (13: `1-1863`) | `0` |
+| `MATCHED` | `1` to match each cohort's groups on sex, age (years) and the cohort's `match_covariates` (`--matched`, outputs `<dataset_name>_matched`; 11-20). Submit once without and once with it, with the same configs and `--array` bounds | `0` |
 
 Stage 04 writes two epoch variants: `desc-base` (every epoch) and
 `desc-baserejected` (the epochs overlapping a `BAD_` annotation dropped). Every
@@ -163,20 +163,13 @@ the method). See `../configs/README.md`.
   (`configs/analyses/dim_reduction/{raw,descriptors,foundation}.yaml`). The
   analysis config now drives the full mode sweep **in-process** (one process
   loads each condition once and reduces every analysis mode), so the `--array`
-  bound is just the cohort count for 11/12, and `cohorts × representation spaces
-  × representations` for 13 (epoch/recording/subject, run separately). Each base
+  bound is `cohorts × scopes` for 11/12, and `scopes × cohorts × representation
+  spaces × representations` for 13 (epoch/recording, run separately). Each base
   model contributes `none` and `leace`; explicit
   pooling variants such as `reve_pool-attention` are raw-only. A
   guard fails the job loudly if `#SBATCH --array=1-N` is stale; set `CONFIGS_DIR`
   to a subtree (or `BASE_MODELS` / `ALIGNMENT_TRANSFORMS` /
-  `RAW_ONLY_MODELS` / `REPRESENTATIONS` for 13) to narrow the sweep. Each
-  run also emits a cross-mode `rollup_leaderboard.html` for comparing
-  representations.
-- **14 (foundation comparison)** runs once after 13 (`--dependency=afterok`) and
-  automatically gathers every raw/aligned model × representation leaderboard.
-  It writes `foundation_model_comparison.html` and
-  `foundation_model_comparison.csv` for every discovered cohort, or only
-  `DATASET_NAME` when that environment variable is set.
+  `RAW_ONLY_MODELS` / `REPRESENTATIONS` for 13) to narrow the sweep.
 - **14b (dim-reduction archive)** runs after each `REPORTS_ONLY=1` job of 11-13
   (`--dependency=afterany`). Every run folder of the variant with a `_RUN_SUCCESS` goes to
   the project as one `.tar.zst` at its path under the scratch root; once the archive lists

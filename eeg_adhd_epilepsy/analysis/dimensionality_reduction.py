@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import gc
 import logging
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -33,7 +34,7 @@ from coco_pipe.utils import resolve_n_jobs, slug, stable_hash
 from joblib import Parallel, delayed, parallel_backend
 from threadpoolctl import threadpool_info
 
-from eeg_adhd_epilepsy.analysis.dataset import build_dataset, cap_windows_per_child
+from eeg_adhd_epilepsy.analysis.dataset import build_dataset, cap_windows_per_child, match_groups
 from eeg_adhd_epilepsy.analysis.utils.common import (
     apply_family_qc_mask,
     families_for_analysis_unit,
@@ -177,7 +178,7 @@ def _get_base_container(
     representation: str,
 ) -> DataContainer:
     """Load (and cache) one condition's base container in a shared layout."""
-    key = (condition, representation, load_mode)
+    key = (condition, representation, load_mode, bool(getattr(args, "matched", False)))
     if key in base_cache:
         cached = base_cache[key]
         if isinstance(cached, Exception):
@@ -292,6 +293,10 @@ def execute_analysis_mode(
     run_variant = args.run_variant
     output_dataset_name = slug(args.run_label)
     output_root.mkdir(parents=True, exist_ok=True)
+    if args.scope and not args.reports_only:
+        # A scope job reopens the run: the reports job writes the run's status again.
+        for marker in ("_RUN_SUCCESS", "_RUN_PARTIAL", "_RUN_FAILED"):
+            (output_root / marker).unlink(missing_ok=True)
     runs_dir = output_root / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     config_snapshot = {
@@ -332,6 +337,8 @@ def execute_analysis_mode(
         pooled_needed = args.run_pooled and args.scope in (None, POOLED_CONDITION)
         loaded = args.conditions if args.scope is None or pooled_needed else [args.scope]
         for condition in loaded:
+            if args.matched and args.scope == POOLED_CONDITION:
+                break  # the matched pooled set is drawn from the unmatched conditions
             logger.info(
                 "Loading input for condition '%s' (%s / %s).",
                 condition,
@@ -363,12 +370,32 @@ def execute_analysis_mode(
             )
 
         if pooled_needed:
-            source_containers = [
-                base_containers_by_scope[("condition", cond)] for cond in args.conditions
-            ]
             if args.matched:
-                source_containers = _children_in_all(source_containers, args.subject_col)
-            pooled_container = pool_containers(source_containers)
+                # Each condition is matched on its own draw, so the children in both draws
+                # are not matched: match the pooled set itself, a child's EO and EC together.
+                unmatched = copy(args)
+                unmatched.matched = False
+                sources = [
+                    _get_base_container(
+                        base_cache,
+                        unmatched,
+                        condition=cond,
+                        meta_df=meta_df,
+                        load_mode=base_load_mode,
+                        representation=representation,
+                    )
+                    for cond in args.conditions
+                ]
+                pooled_container = match_groups(
+                    pool_containers(_children_in_all(sources, args.subject_col)),
+                    args.group_filters,
+                    getattr(args, "match_covariates", None),
+                    pooled=True,
+                )
+            else:
+                pooled_container = pool_containers(
+                    [base_containers_by_scope[("condition", cond)] for cond in args.conditions]
+                )
             base_containers_by_scope[("pooled", POOLED_CONDITION)] = pooled_container
             if not args.reports_only:
                 fit_requests.extend(
@@ -466,6 +493,18 @@ def execute_analysis_mode(
         logger.info("Report saved to: %s", report_path)
     except Exception as exc:
         fatal_error = str(exc)
+        if args.scope and not args.reports_only:
+            # The reports job merges this inventory: a failed scope keeps the run partial
+            # (not archived) until the scope reruns, which drops this record.
+            records = read_json(fit_runs_path) if fit_runs_path.exists() else []
+            failure = {
+                "status": "failed",
+                "scope": args.scope,
+                "analysis_mode": mode,
+                "representation": representation,
+                "reason": fatal_error,
+            }
+            write_json(fit_runs_path, [*records, failure], indent=2)
         raise
     finally:
         if not args.scope:
@@ -609,8 +648,11 @@ def run(config: dict[str, Any]) -> None:
         finally:
             gc.collect()
 
-    if not summaries:
-        raise RuntimeError("All dimensionality-reduction tasks failed; see the errors above.")
+    if len(summaries) < len(mode_tasks):
+        failed = len(mode_tasks) - len(summaries)
+        raise RuntimeError(
+            f"{failed} of {len(mode_tasks)} dimensionality-reduction tasks failed; see above."
+        )
 
 
 def main() -> None:
@@ -652,7 +694,7 @@ def main() -> None:
     parser.add_argument("--n_jobs", type=int, default=None, help="Override worker count.")
     parser.add_argument(
         "--representation",
-        choices=["epoch", "recording", "subject"],
+        choices=["epoch", "recording"],
         default=None,
         help="Representation granularity to reduce (epoch or recording).",
     )

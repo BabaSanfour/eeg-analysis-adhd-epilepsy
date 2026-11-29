@@ -350,6 +350,39 @@ def test_scope_jobs_share_a_run_and_the_reports_run_merges_them(tmp_path, monkey
     assert {stat["condition"] for stat in stats} == {"EO_baseline", "EC_baseline", "pooled_all"}
 
 
+def test_a_failed_scope_keeps_the_run_partial_until_it_reruns(tmp_path, monkeypatch):
+    argv, bids_root, _, _ = _smoke_run(
+        tmp_path, monkeypatch, conditions="[EO_baseline, EC_baseline]", run_pooled="true"
+    )
+    pool = dim_reduction.pool_containers
+
+    def broken_pool(containers):
+        raise MemoryError("pooled scope died")
+
+    for scope in ("EO_baseline", "EC_baseline", "pooled_all"):
+        monkeypatch.setattr("sys.argv", [*argv, "--scope", scope])
+        if scope == "pooled_all":
+            monkeypatch.setattr(dim_reduction, "pool_containers", broken_pool)
+            with pytest.raises(RuntimeError, match="tasks failed"):
+                dim_reduction.main()  # the job exits non-zero
+            monkeypatch.setattr(dim_reduction, "pool_containers", pool)
+        else:
+            dim_reduction.main()
+    runs = get_results_root(bids_root, ResultStage.DIM_REDUCTION)
+    flat = next(path for path in runs.rglob("runs") if "_flat_" in str(path)).parent
+    monkeypatch.setattr("sys.argv", [*argv, "--reports-only"])
+    dim_reduction.main()
+    assert (flat / "_RUN_PARTIAL").exists() and not (flat / "_RUN_SUCCESS").exists()
+
+    # the scope reruns: its failure record goes, the run is complete again
+    monkeypatch.setattr("sys.argv", [*argv, "--scope", "pooled_all"])
+    dim_reduction.main()
+    assert not (flat / "_RUN_PARTIAL").exists()  # a scope job reopens the run
+    monkeypatch.setattr("sys.argv", [*argv, "--reports-only"])
+    dim_reduction.main()
+    assert (flat / "_RUN_SUCCESS").exists()
+
+
 def _fit_request(reducer, n_components):
     return {
         "fit_payload": {

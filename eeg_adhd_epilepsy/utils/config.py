@@ -112,23 +112,6 @@ def validate_analysis_config(config: Mapping[str, Any], path: str | Path) -> Non
         )
 
 
-def _validate_merged(merged: Mapping[str, Any], cohort_path: str | Path) -> None:
-    """Cross-config checks that only make sense after merging."""
-    selection_eval = merged.get("selection_eval_name")
-    if selection_eval is not None:
-        eval_names = {
-            spec.get("name") for spec in (merged.get("evals") or []) if isinstance(spec, Mapping)
-        }
-        if selection_eval not in eval_names:
-            raise ConfigError(
-                f"selection_eval_name={selection_eval!r} (from the analysis "
-                f"config) is not defined in the cohort's evals "
-                f"({sorted(n for n in eval_names if n)}). Add an evals entry "
-                f"named {selection_eval!r} to the cohort config "
-                f"({Path(cohort_path)}), or fix selection_eval_name."
-            )
-
-
 def _deep_merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
     """Recursively merge ``override`` onto ``base``.
 
@@ -201,6 +184,4 @@ def load_cohort_analysis_config(
     analysis = load_yaml_config(analysis_path)
     validate_cohort_config(cohort, cohort_path)
     validate_analysis_config(analysis, analysis_path)
-    merged = _deep_merge(cohort, analysis)
-    _validate_merged(merged, cohort_path)
-    return merged
+    return _deep_merge(cohort, analysis)

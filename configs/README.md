@@ -79,9 +79,7 @@ for descriptor/foundation inputs it selects which pre-computed table is loaded.
 (This deliberately diverges from decoding, which stays organized around `models`
 because a model carries rich per-estimator config; a reducer is just a name, so
 the mode owns it.)
-The descriptor config also carries the shared `qc` block. Every config's
-`selection_eval_name` must match the name of an entry in the cohort's `evals`;
-validation fails early when they do not match.
+The descriptor config also carries the shared `qc` block.
 
 Cluster jobs use the same pairing through `COHORT_CONFIG`, `ANALYSIS_CONFIG`,
 `BIDS_ROOT`, and `METADATA_PATH`. See [`../cluster/README.md`](../cluster/README.md) for submission order and array-job details.

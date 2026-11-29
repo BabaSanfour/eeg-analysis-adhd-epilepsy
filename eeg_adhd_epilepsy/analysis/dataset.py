@@ -293,11 +293,14 @@ def match_groups(
     group_filters: list[dict[str, list[Any]]],
     covariates: list[str] | None = None,
     random_state: int = 0,
+    pooled: bool = False,
 ) -> DataContainer:
     """The cohort's groups matched on ``match_covariates`` (age in whole years), per condition.
 
     coco-pipe's ``balance`` keeps, in every cell of condition x covariates, a random draw of
     the larger group the size of the smaller one; a child's rows of a condition go together.
+    ``pooled``: the container holds both conditions of each child, matched once with the
+    child's EO and EC rows as one unit (cells of the covariates only).
     """
     if not group_filters or len(group_filters) < 2:
         raise ValueError("Matching needs a cohort with two groups (group_filters).")
@@ -310,11 +313,12 @@ def match_groups(
             values = pd.Series(values).map(lambda years: f"{years:.0f}").to_numpy()
         # As text: balance bins numeric covariates into quantiles.
         coords[f"_{name}"] = values.astype(str)
+    by_condition = [] if pooled else ["condition"]
     matched = container.replace(coords=coords).balance(
         target="_group",
         strategy="undersample",
-        covariates=["condition", *(f"_{name}" for name in names)],
-        groups=["subject", "condition"],
+        covariates=[*by_condition, *(f"_{name}" for name in names)],
+        groups=["subject", *by_condition],
         random_state=random_state,
     )
     return matched.replace(

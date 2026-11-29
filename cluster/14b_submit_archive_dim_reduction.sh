@@ -17,6 +17,9 @@
 # Once the archive lists as many files as the folder, the folder's artifacts/ (one entry
 # per fit) are deleted; its tables, config and status stay on scratch. A rerun into a
 # pruned folder fits again. Jobs running at once skip each other's folders.
+# An archive already on the project is never replaced, so a partial rerun cannot
+# overwrite a complete archive: REPLACE=1 replaces it, for a folder restored from its
+# archive and refitted (e.g. one scope rerun after a fix).
 # Where compute nodes see the project read-only (trillium), the archives are staged
 # under $SCRATCH_ROOT/archive and the artifacts kept; cluster/14c_move_archives.sh, on a
 # login node, then moves them to the project and deletes the artifacts.
@@ -44,18 +47,36 @@ for name in "${markers[@]}"; do
 done
 
 status=0
+# A job killed mid-archive (time limit) frees the folder and leaves nothing partial.
+current=""
+trap '[[ -z $current ]] || { rm -f "$tmp"; rmdir "$current/.archiving"; }' EXIT
+trap 'exit 1' TERM INT
 for run in ${runs[@]+"${runs[@]}"}; do
     archive=$archive_root/${run#"$SCRATCH_ROOT"/}.tar.zst
     [[ -d $run/artifacts ]] || continue
     # A staged archive waits for 14c.
     if [[ $archive_root != "$DATA_ROOT" && -e $archive ]]; then continue; fi
+    if [[ -e $archive && ${REPLACE:-0} != 1 ]]; then
+        echo "$archive exists; kept (REPLACE=1 replaces it)" >&2
+        status=1
+        continue
+    fi
     mkdir "$run/.archiving" 2>/dev/null || continue
+    current=$run
     tmp=$(dirname "$archive")/.$(basename "$archive").partial
     mkdir -p "$(dirname "$archive")"
     files=$(find "$run" -type f | wc -l)
-    tar -C "$(dirname "$run")" --exclude=.archiving -cf - "$(basename "$run")" |
-        zstd -T"${SLURM_CPUS_PER_TASK:-1}" -3 -q -o "$tmp"
-    archived=$(zstd -q -dc "$tmp" | tar -tvf - | grep -c '^-')
+    # A failed archive (quota) frees the folder and leaves nothing partial.
+    if ! tar -C "$(dirname "$run")" --exclude=.archiving -cf - "$(basename "$run")" |
+        zstd -T"${SLURM_CPUS_PER_TASK:-1}" -3 -q -o "$tmp"; then
+        rm -f "$tmp"
+        rmdir "$run/.archiving"
+        current=""
+        echo "$run: archive failed; kept" >&2
+        status=1
+        continue
+    fi
+    archived=$(zstd -q -dc "$tmp" | tar -tvf - | grep -c '^-' || true)
     if (( files == archived )); then
         mv -f "$tmp" "$archive"
         if [[ $archive_root == "$DATA_ROOT" ]]; then rm -rf "$run/artifacts"; fi
@@ -66,5 +87,6 @@ for run in ${runs[@]+"${runs[@]}"}; do
         status=1
     fi
     rmdir "$run/.archiving"
+    current=""
 done
 exit $status
