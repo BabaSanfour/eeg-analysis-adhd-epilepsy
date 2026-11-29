@@ -82,7 +82,8 @@ models:
 cv:
   n_splits: 5
 
-chance_method: permutation
+# The binomial test for now (decided 2026-11-29); the permutation test comes later.
+chance_method: binomial
 n_permutations: 100
 permutation_modes:
   - flat

@@ -86,9 +86,9 @@ training_defaults:
 cv:
   n_splits: 5
 
-# Labels are shuffled within groups and the whole pipeline is refit
-# `n_permutations` times, so the smallest p-value is 1 / (n_permutations + 1).
-chance_method: permutation
+# The binomial test for now (decided 2026-11-29); the permutation test (labels shuffled
+# within groups, the whole pipeline refit `n_permutations` times) comes later.
+chance_method: binomial
 n_permutations: 100
 store_null_distribution: false
 
