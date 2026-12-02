@@ -40,7 +40,9 @@ from coco_pipe.decoding import (
     DecodingUnit,
     ExperimentConfig,
     ReducerConfig,
+    Sweep,
     execute_decoding_sweep_streaming,
+    read_sweep,
     stack_oof_predictions,
 )
 from coco_pipe.io import DataContainer
@@ -64,7 +66,7 @@ from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 logger = logging.getLogger(__name__)
 
 Sources = dict[str, dict[str, pd.DataFrame]]  # source -> condition block -> children x features
-Saved = dict[str, tuple[Path, pd.DataFrame]]  # unit name -> output folder, row metadata
+Saved = dict[str, tuple[str, pd.DataFrame]]  # unit name -> fit id, row metadata
 
 
 # ---------------------------------------------------------------- data
@@ -315,7 +317,7 @@ def unit_batches(
     saved: Saved,
 ) -> Iterator[list[DecodingUnit]]:
     """The linear units (each source per condition set, and their early fusions), then
-    each model's attention units, recording each unit's output folder and rows in
+    each model's attention units, recording each unit's fit id and rows in
     ``saved`` (not its data, which is freed once its batch has run)."""
     models = list(windows)
     kinds = [s.removeprefix("desc-") for s in sources if s.startswith("desc-")]
@@ -348,7 +350,7 @@ def unit_batches(
                     linear_unit(name, blocks, widths, labels, fold, config, plan, derivative_root)
                 )
     for unit in batch:
-        _register(saved, unit)
+        _register(saved, unit, derivative_root)
     yield batch
     bags = {_short(c): [c] for c in plan.conditions}
     bags["+".join(bags)] = list(plan.conditions)
@@ -372,30 +374,30 @@ def unit_batches(
                 )
             )
         for unit in batch:
-            _register(saved, unit)
+            _register(saved, unit, derivative_root)
         yield batch
 
 
-def _register(saved: Saved, unit: DecodingUnit) -> None:
-    """Record a unit before it runs, refusing two units with one output folder."""
-    output_dir = Path(unit.output_dir)
-    if any(output_dir == other for other, _ in saved.values()):
-        raise RuntimeError(f"Two child-level units share the output folder {output_dir.name}.")
-    saved[unit.context["unit_name"]] = (output_dir, unit.sample_metadata)
+def _register(saved: Saved, unit: DecodingUnit, derivative_root: Path) -> None:
+    """Record a unit before it runs, refusing two units with one fit id."""
+    fit_id = Path(unit.output_dir).resolve().relative_to(derivative_root.resolve()).as_posix()
+    if any(fit_id == other for other, _ in saved.values()):
+        raise RuntimeError(f"Two child-level units share the fit id {fit_id}.")
+    saved[unit.context["unit_name"]] = (fit_id, unit.sample_metadata)
 
 
-def unit_scores(output_dir: Path) -> tuple[pd.Series | None, str]:
+def unit_scores(sweep: Sweep, fit: str) -> tuple[pd.Series | None, str]:
     """A unit's out-of-fold score per child from its saved fit, or ``None`` and why."""
-    result, reason = saved_result(output_dir)
+    result, reason = saved_result(sweep, fit)
     if result is None:
         return None, reason
     scores = child_scores(result.get_predictions())
     return pd.Series(scores["score"].to_numpy(), index=scores["child"].astype(str)), ""
 
 
-def attention_weights(output_dir: Path, meta: pd.DataFrame) -> pd.DataFrame:
+def attention_weights(sweep: Sweep, fit: str, meta: pd.DataFrame) -> pd.DataFrame:
     """The attention weight of every window of the test children (mean over restarts)."""
-    raw = saved_result(output_dir)[0].raw["abmil"]
+    raw = saved_result(sweep, fit)[0].raw["abmil"]
     return pd.concat(
         [
             pd.DataFrame(
@@ -555,9 +557,10 @@ def run(config: dict[str, Any]) -> Path:
             "run_variant": derivative_root.name,
         },
     )
+    sweep = read_sweep(derivative_root)
     scores, left_out = {}, {}
-    for name, (output_dir, _) in saved.items():
-        score, reason = unit_scores(output_dir)
+    for name, (fit_id, _) in saved.items():
+        score, reason = unit_scores(sweep, fit_id)
         if score is None:
             left_out[name] = reason
         else:
@@ -575,7 +578,8 @@ def run(config: dict[str, Any]) -> Path:
     for model in windows:
         name = f"attention|{first}+{second}|{model}"
         if name in scores:
-            attention_weights(*saved[name]).to_csv(
+            fit_id, meta = saved[name]
+            attention_weights(sweep, fit_id, meta).to_csv(
                 derivative_root / f"attention_{model}.csv", index=False
             )
     for name, r in sorted(summary.items(), key=lambda item: -item[1]["auc"]):

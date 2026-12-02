@@ -34,7 +34,7 @@ from coco_pipe.decoding import (
     execute_decoding_sweep_streaming,
     grouped_chance_assessment,
     load_sweep_records,
-    read_run_manifest,
+    read_sweep,
     redact_sensitive,
     safe_group_n_splits,
 )
@@ -604,24 +604,6 @@ def _classical_scope_units(
     return units
 
 
-def _log_scope_resume_summary(units: list[DecodingUnit], *, scope: str) -> None:
-    """Log completed versus pending decoding units before worker dispatch."""
-    completed = sum(
-        1
-        for unit in units
-        if not unit.overwrite
-        and (read_run_manifest(unit.output_dir) or {}).get("status") == "success"
-    )
-    if completed == 0:
-        return
-    LOGGER.info(
-        "Skipped %d existing decoding unit(s) for scope '%s'; %d pending.",
-        completed,
-        scope,
-        len(units) - completed,
-    )
-
-
 def _iter_classical_unit_batches(
     plan: ClassicalPlan,
     conditions: list[str],
@@ -664,7 +646,6 @@ def _iter_classical_unit_batches(
         )
         enum_failures.extend(failures[n_before:])
         stats["units"] += len(units)
-        _log_scope_resume_summary(units, scope=condition)
         if run_pooled:
             pool_specs.append(container_pool_spec(container))
             pool_loaders.append(
@@ -689,7 +670,6 @@ def _iter_classical_unit_batches(
         )
         enum_failures.extend(failures[n_before:])
         stats["units"] += len(units)
-        _log_scope_resume_summary(units, scope="pooled")
         yield units
         del pooled, units
 
@@ -796,12 +776,14 @@ def run(config: dict[str, Any]) -> Path:
                 derivative_root=derivative_root,
             )
 
+        sweep = read_sweep(derivative_root)
         if config.get("detailed_unit_reports", False):
             feature_metadata = (
                 descriptor_feature_metadata(config) if plan.input_mode == "descriptors" else None
             )
             coco_pipe.report.render_unit_reports(
-                records,
+                sweep,
+                report_root / "units",
                 modes=config.get("detailed_unit_report_modes", ["flat"]),
                 feature_metadata=feature_metadata,
                 asset_urls=config["report_asset_urls"],
@@ -813,6 +795,7 @@ def run(config: dict[str, Any]) -> Path:
         generate_decoding_summary_report(
             report_root / "dataset_summary.html",
             records,
+            sweep=sweep,
             title=f"Classical Decoding: {config['dataset_name']}",
             config=redact_sensitive(config),
             qc_results=qc_report_results,

@@ -3,6 +3,7 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+from coco_pipe.decoding import read_sweep
 
 from eeg_adhd_epilepsy.analysis import child_level
 from eeg_adhd_epilepsy.analysis.dataset import condition_blocks
@@ -109,13 +110,15 @@ def test_a_failed_model_is_left_out_and_the_run_finishes(child_run, monkeypatch)
     assert "late|headline|every-input" in left_out  # the headline needs every input
     assert "stack|EO+EC+diff|embeddings" in left_out  # so does stacking
     assert "mean|EO|m" in summary and "attention|EO+EC|m" in summary
-    # a rerun that fails keeps the old result.joblib: its manifest says not to use it
-    unit = root / "artifacts" / "fits" / "fit_mean-EO-m"
-    manifest = json.loads((unit / "run_manifest.json").read_text())
-    (unit / "run_manifest.json").write_text(
-        json.dumps({**manifest, "status": "failed", "reason": "MemoryError"})
-    )
-    assert child_level.unit_scores(unit) == (None, "MemoryError")
+    # a rerun that fails leaves old rows in the tables: the sweep record says not to use them
+    fit = "artifacts/fits/fit_mean-EO-m"
+    runs_path = root / "runs" / "sweep_runs.json"
+    records = json.loads(runs_path.read_text())
+    for record in records:
+        if record.get("fit") == fit:
+            record |= {"status": "failed", "reason": "MemoryError"}
+    runs_path.write_text(json.dumps(records))
+    assert child_level.unit_scores(read_sweep(root), fit) == (None, "MemoryError")
 
 
 def test_a_score_of_one_class_is_left_out_of_the_summary():

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
-from coco_pipe.decoding import ExperimentResult
+from coco_pipe.decoding import read_sweep
 from coco_pipe.io import (
     DataContainer,
 )
@@ -31,22 +31,6 @@ def test_classical_empty_sweep_logging_summarizes_failures(tmp_path, caplog):
     assert "No classical decoding units were enumerated" in caplog.text
     assert "Enumeration skip x2: ValueError: not enough classes" in caplog.text
     assert str(tmp_path / "failures.csv") in caplog.text
-
-
-def test_classical_resume_logging_summarizes_completed_units(tmp_path, caplog):
-    completed = tmp_path / "completed"
-    completed.mkdir()
-    (completed / "run_manifest.json").write_text('{"status": "success"}')
-    units = [
-        SimpleNamespace(output_dir=completed, overwrite=False),
-        SimpleNamespace(output_dir=tmp_path / "pending", overwrite=False),
-        SimpleNamespace(output_dir=completed, overwrite=True),
-    ]
-
-    caplog.set_level(logging.INFO, logger=decoding.LOGGER.name)
-    decoding._log_scope_resume_summary(units, scope="EO_baseline")
-
-    assert "Skipped 1 existing decoding unit(s) for scope 'EO_baseline'; 2 pending." in caplog.text
 
 
 def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkeypatch):
@@ -122,13 +106,9 @@ def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkey
     output = decoding.run(config)
     assert (output / "_SUCCESS").exists()
     assert (output / "sweep_results.csv").exists()
-    unit_root = (
-        output / "artifacts" / "fits" / "fit_eo_baseline_adhd_flat_all_none_all_dimensions_baseline"
-    )
-    assert sorted(path.name for path in unit_root.iterdir()) == [
-        "result.joblib",
-        "run_manifest.json",
-    ]
+    for table in ("predictions.parquet", "folds.parquet", "importances.parquet", "stats.parquet"):
+        assert (output / table).is_file()
+    assert not (output / "artifacts").exists()
     assert list(
         (tmp_path / "reports" / "summary" / "decoding" / "synthetic").glob(
             "descriptors_cfg-*/dataset_summary.html"
@@ -151,7 +131,7 @@ def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkey
     assert leaderboard[0]["primary_metric_name"] in {"balanced_accuracy", "accuracy"}
 
     # --reports-only reproduces reports from disk without refitting.
-    result_mtime = (unit_root / "result.joblib").stat().st_mtime_ns
+    result_mtime = (output / "predictions.parquet").stat().st_mtime_ns
     summary_html = next(
         (tmp_path / "reports" / "summary" / "decoding" / "synthetic").glob(
             "descriptors_cfg-*/dataset_summary.html"
@@ -160,7 +140,7 @@ def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkey
     summary_html.unlink()
     decoding.run({**config, "reports_only": True})
     assert summary_html.exists()
-    assert (unit_root / "result.joblib").stat().st_mtime_ns == result_mtime
+    assert (output / "predictions.parquet").stat().st_mtime_ns == result_mtime
 
     resumed = decoding.run(config)
     resumed_results = np.genfromtxt(resumed / "sweep_results.csv", delimiter=",", dtype=str)
@@ -470,35 +450,30 @@ def test_grouped_descriptor_sweeps(tmp_path, monkeypatch):
     output = decoding.run(config)
     sweep = pd.read_csv(output / "sweep_results.csv")
     assert {"flat", "sensor", "descriptor_sensor"}.issubset(set(sweep["analysis_mode"]))
-    fits_root = output / "artifacts" / "fits"
+    saved_sweep = read_sweep(output)
+    fits = set(saved_sweep.results["fit"].dropna().astype(str))
+
+    def fit_id(unit):
+        return f"artifacts/fits/fit_EO_baseline_adhd_{unit}"
 
     def null_method(unit):
-        path = fits_root / f"fit_eo_baseline_adhd_{unit}" / "result.joblib"
-        assessment = ExperimentResult.load(path).get_statistical_assessment()
+        assessment = saved_sweep.result(fit_id(unit)).get_statistical_assessment()
         return set(pd.DataFrame(assessment)["NullMethod"])
 
     # only flat units without feature selection are permuted
     assert "binomial" not in null_method("flat_all_none_all_dimensions_baseline")
-    assert null_method("sensor_fz_none_all_dimensions_baseline") == {"binomial"}
-    assert null_method("sensor_fz_none_all_dimensions_sfs") == {"binomial"}
-    sfs_result = ExperimentResult.load(
-        output
-        / "artifacts"
-        / "fits"
-        / "fit_eo_baseline_adhd_sensor_fz_none_all_dimensions_sfs"
-        / "result.joblib"
-    )
+    assert null_method("sensor_Fz_none_all_dimensions_baseline") == {"binomial"}
+    assert null_method("sensor_Fz_none_all_dimensions_sfs") == {"binomial"}
+    sfs_result = saved_sweep.result(fit_id("sensor_Fz_none_all_dimensions_sfs"))
     assert not sfs_result.get_selected_features().empty
     # the SFS entry runs with the model it names only
     assert set(sfs_result.raw) == {"logreg"}
-    baseline_result = ExperimentResult.load(
-        fits_root / "fit_eo_baseline_adhd_sensor_fz_none_all_dimensions_baseline" / "result.joblib"
-    )
+    baseline_result = saved_sweep.result(fit_id("sensor_Fz_none_all_dimensions_baseline"))
     assert set(baseline_result.raw) == {"logreg", "logreg_l2"}
-    assert list(fits_root.glob("*descriptor_sensor*baseline*"))
-    assert not list(fits_root.glob("*descriptor_sensor*sfs*"))
+    assert any("descriptor_sensor" in fit and "baseline" in fit for fit in fits)
+    assert not any("descriptor_sensor" in fit and "sfs" in fit for fit in fits)
     # a variant limited to another representation is not run
-    assert not list(fits_root.glob("*sfsepoch*"))
+    assert not any("sfsepoch" in fit for fit in fits)
 
 
 def test_classical_plan_rejects_reduced_dimensions(tmp_path):

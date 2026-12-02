@@ -1,7 +1,10 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from eeg_adhd_epilepsy.analysis.ensemble import load_fits
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
 
 
@@ -36,3 +39,39 @@ def test_ensemble_scores_children_on_mean_ranks():
     assert result["auc_p"] < 0.1 and result["n_children"] == 6
     with pytest.raises(ValueError, match="two labels"):
         ensemble({"a": a, "c": a.assign(y=1 - a["y"])})
+
+
+def test_load_fits_reads_sweeps_and_filters_by_fit_and_status(tmp_path):
+    run_root = tmp_path / "run_a"
+    (run_root / "runs").mkdir(parents=True)
+    records = [
+        {"fit": "artifacts/fits/fit_EO_adhd_ok", "model": "logreg", "status": "success"},
+        {
+            "fit": "artifacts/fits/fit_EO_adhd_bad",
+            "model": "logreg",
+            "status": "failed",
+            "reason": "boom",
+        },
+        {"fit": "artifacts/fits/fit_EO_sex_ok", "model": "logreg", "status": "success"},
+    ]
+    (run_root / "runs" / "sweep_runs.json").write_text(json.dumps(records))
+    labels = np.array([0, 0, 1, 1])
+    ok = _predictions(np.array([0.1, 0.2, 0.8, 0.9]), labels, rows_per_child=2).assign(
+        fit="artifacts/fits/fit_EO_adhd_ok", y_proba_2=np.nan
+    )
+    bad = _predictions(np.array([0.5, 0.5, 0.5, 0.5]), labels, rows_per_child=2).assign(
+        fit="artifacts/fits/fit_EO_adhd_bad", y_proba_2=np.nan
+    )
+    other = _predictions(np.array([0.2, 0.3, 0.7, 0.8]), labels, rows_per_child=2).assign(
+        fit="artifacts/fits/fit_EO_sex_ok", y_proba_2=0.0
+    )
+    pd.concat([ok, bad, other], ignore_index=True).to_parquet(
+        run_root / "predictions.parquet", index=False
+    )
+
+    fits = load_fits(tmp_path, "adhd")
+    key = "run_a/artifacts/fits/fit_EO_adhd_ok"
+    assert list(fits) == [key]
+    assert fits[key]["score"].tolist() == pytest.approx([0.1, 0.2, 0.8, 0.9])
+    assert load_fits(tmp_path, "adhd", exclude="adhd_ok") == {}
+    assert list(load_fits(tmp_path, "adhd", include="run_a/.*adhd_ok")) == [key]

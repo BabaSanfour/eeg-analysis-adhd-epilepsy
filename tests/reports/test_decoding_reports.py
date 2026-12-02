@@ -1,6 +1,8 @@
+import json
+
 import pandas as pd
 import pytest
-from coco_pipe.decoding import ExperimentResult
+from coco_pipe.decoding import ExperimentResult, Sweep
 from coco_pipe.io.quality import QCResult, SubjectDropRecord
 from coco_pipe.report import (
     best_rows,
@@ -113,9 +115,8 @@ def test_alignment_diagnostics_requires_explicit_schema(tmp_path):
         )
 
 
-def _write_result(tmp_path, name, *, accuracy=0.62, model="logreg"):
-    output_dir = tmp_path / name
-    result = ExperimentResult(
+def _synthetic_result(*, accuracy=0.62, model="logreg"):
+    return ExperimentResult(
         {
             model: {
                 "metrics": {
@@ -131,7 +132,6 @@ def _write_result(tmp_path, name, *, accuracy=0.62, model="logreg"):
                     },
                 },
                 "predictions": [],
-                "splits": [],
                 "diagnostics": [],
                 "metadata": [],
                 "statistical_assessment": [],
@@ -148,18 +148,30 @@ def _write_result(tmp_path, name, *, accuracy=0.62, model="logreg"):
         },
         meta={"task": "classification", "n_samples": 30, "n_features": 2},
     )
-    result.save(output_dir / "result.joblib")
-    return output_dir
 
 
-def _foundation_records(tmp_path):
+def _write_sweep(root, fit_results, records):
+    root.mkdir(parents=True, exist_ok=True)
+    by_table = {}
+    for fit_id, result in fit_results.items():
+        for name, frame in result.to_tables().items():
+            if not frame.empty:
+                by_table.setdefault(name, []).append(frame.assign(fit=fit_id))
+    for name, frames in by_table.items():
+        pd.concat(frames, ignore_index=True, sort=False).to_parquet(
+            root / f"{name}.parquet", index=False
+        )
+    return Sweep(root, pd.DataFrame(records), "SUCCESS")
+
+
+def _foundation_records():
     records = []
+    fit_results = {}
     for target in ("adhd", "medication"):
         for model_key in ("labram", "cbramod"):
             for train_mode in ("linear_probe", "full", "lora"):
-                output_dir = _write_result(
-                    tmp_path,
-                    f"{target}_{model_key}_{train_mode}",
+                fit_id = f"artifacts/fits/{target}_{model_key}_{train_mode}"
+                fit_results[fit_id] = _synthetic_result(
                     accuracy=0.62,
                     model=f"{model_key}_{train_mode}",
                 )
@@ -176,7 +188,7 @@ def _foundation_records(tmp_path):
                         "balanced_accuracy_mean": 0.6,
                         "f1_mean": 0.61,
                         "roc_auc_mean": 0.7,
-                        "output_dir": str(output_dir),
+                        "fit": fit_id,
                     }
                 )
     records.append(
@@ -189,7 +201,7 @@ def _foundation_records(tmp_path):
             "reason": "unsupported",
         }
     )
-    return records
+    return records, fit_results
 
 
 def test_decoding_report_metric_priority_prefers_balanced_accuracy():
@@ -261,9 +273,12 @@ def test_decoding_report_cv_compatibility_detects_mismatches():
 
 def test_foundation_visual_report_uses_coco_pipe_comparisons(tmp_path):
     figures_dir = tmp_path / "figures"
+    records, fit_results = _foundation_records()
+    sweep = _write_sweep(tmp_path / "sweep", fit_results, records)
     output = generate_foundation_decoding_report(
         tmp_path / "visual.html",
-        _foundation_records(tmp_path),
+        records,
+        sweep=sweep,
         title="Foundation Figures",
         config={"report_asset_urls": _asset_urls()},
         capability_records=[
@@ -303,13 +318,14 @@ def test_foundation_comparison_aggregates_models_modes_and_capabilities(tmp_path
     bids_root = tmp_path / "BIDS"
     decoding_base = tmp_path / "scratch" / "derivatives" / "decoding"
     decoding_root = decoding_base / "dataset"
-    records = _foundation_records(tmp_path)
+    records, fit_results = _foundation_records()
     for model_key in ("labram", "cbramod"):
         run_root = decoding_root / f"foundation_{model_key}"
-        run_root.mkdir(parents=True)
-        pd.DataFrame([record for record in records if record["model_key"] == model_key]).to_csv(
-            run_root / "foundation_results.csv", index=False
-        )
+        model_records = [record for record in records if record["model_key"] == model_key]
+        _write_sweep(run_root, fit_results, model_records)
+        (run_root / "runs").mkdir()
+        (run_root / "runs" / "sweep_runs.json").write_text(json.dumps(model_records))
+        pd.DataFrame(model_records).to_csv(run_root / "foundation_results.csv", index=False)
         pd.DataFrame(
             [
                 {
@@ -401,6 +417,7 @@ def test_decoding_summary_is_grouped_by_scope_and_analysis_plan(tmp_path):
 
 def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
     figures_dir = tmp_path / "figures"
+    fit_results = {"flat": _synthetic_result(accuracy=0.65)}
     records = [
         {
             "scope": "EO_baseline",
@@ -412,18 +429,15 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
             "selection_mode": "baseline",
             "accuracy_mean": 0.65,
             "accuracy_std": 0.03,
-            "output_dir": str(_write_result(tmp_path, "flat", accuracy=0.65)),
+            "fit": "flat",
         },
     ]
     for sensor, accuracy in zip(
         ("Fp1", "Fp2", "F3", "F4", "Cz"),
         (0.56, 0.57, 0.58, 0.59, 0.60),
     ):
-        output_dir = _write_result(
-            tmp_path,
-            f"sensor_{sensor}",
-            accuracy=accuracy,
-        )
+        fit_id = f"sensor_{sensor}"
+        fit_results[fit_id] = _synthetic_result(accuracy=accuracy)
         records.append(
             {
                 "scope": "EO_baseline",
@@ -434,9 +448,10 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
                 "model": "logreg_l1",
                 "selection_mode": "baseline",
                 "accuracy_mean": accuracy,
-                "output_dir": str(output_dir),
+                "fit": fit_id,
             }
         )
+    fit_results["sensor_fp1_sfs"] = _synthetic_result(accuracy=0.61)
     records.append(
         {
             "scope": "EO_baseline",
@@ -447,7 +462,7 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
             "model": "logreg_l1",
             "selection_mode": "sfs",
             "accuracy_mean": 0.61,
-            "output_dir": str(_write_result(tmp_path, "sensor_fp1_sfs", accuracy=0.61)),
+            "fit": "sensor_fp1_sfs",
         }
     )
     for subfamily, sensor, accuracy in (
@@ -456,11 +471,8 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
         ("entropy", "Fp1", 0.61),
         ("entropy", "Fp2", 0.63),
     ):
-        output_dir = _write_result(
-            tmp_path,
-            f"{subfamily}_{sensor}",
-            accuracy=accuracy,
-        )
+        fit_id = f"{subfamily}_{sensor}"
+        fit_results[fit_id] = _synthetic_result(accuracy=accuracy)
         records.extend(
             [
                 {
@@ -474,7 +486,7 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
                     "model": "logreg_l1",
                     "selection_mode": "baseline",
                     "accuracy_mean": accuracy,
-                    "output_dir": str(output_dir),
+                    "fit": fit_id,
                 },
                 {
                     "scope": "EO_baseline",
@@ -487,7 +499,7 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
                     "model": "logreg_l1",
                     "selection_mode": "baseline",
                     "accuracy_mean": accuracy,
-                    "output_dir": str(output_dir),
+                    "fit": fit_id,
                 },
             ]
         )
@@ -528,9 +540,11 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
             },
         ]
     )
+    sweep = _write_sweep(tmp_path / "sweep", fit_results, records)
     output = generate_decoding_summary_report(
         tmp_path / "summary.html",
         records,
+        sweep=sweep,
         title="Summary",
         config={
             "conditions": ["EO_baseline"],
@@ -555,23 +569,29 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
 
 
 def test_classical_decoding_summary_uses_full_result_artifacts(tmp_path):
-    output_dir = _write_result(tmp_path, "full_result", accuracy=0.65)
+    records = [
+        {
+            "scope": "EO_baseline",
+            "target": "adhd",
+            "status": "success",
+            "analysis_mode": "flat",
+            "unit_name": "all",
+            "model": "logreg",
+            "selection_mode": "baseline",
+            "accuracy_mean": 0.65,
+            "fit": "full_result",
+        }
+    ]
+    sweep = _write_sweep(
+        tmp_path / "sweep",
+        {"full_result": _synthetic_result(accuracy=0.65)},
+        records,
+    )
 
     report_path = generate_decoding_summary_report(
         tmp_path / "summary.html",
-        [
-            {
-                "scope": "EO_baseline",
-                "target": "adhd",
-                "status": "success",
-                "analysis_mode": "flat",
-                "unit_name": "all",
-                "model": "logreg",
-                "selection_mode": "baseline",
-                "accuracy_mean": 0.65,
-                "output_dir": str(output_dir),
-            }
-        ],
+        records,
+        sweep=sweep,
         title="Summary",
         config={
             "conditions": ["EO_baseline"],

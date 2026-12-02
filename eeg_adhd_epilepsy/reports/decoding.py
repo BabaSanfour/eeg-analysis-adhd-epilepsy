@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from coco_pipe.decoding import Sweep, read_sweep
 from coco_pipe.descriptors import build_descriptor_feature_metadata, feature_columns_of
 from coco_pipe.io.quality import QCResult
 from coco_pipe.report import (
@@ -54,6 +56,7 @@ def generate_decoding_summary_report(
     output_path: str | Path,
     records: Sequence[Mapping[str, Any]],
     *,
+    sweep: Sweep | None = None,
     title: str,
     config: Mapping[str, Any],
     qc_results: Sequence[tuple[str, QCResult]] = (),
@@ -97,6 +100,7 @@ def generate_decoding_summary_report(
 
     make_decoding_report(
         records,
+        sweep=sweep,
         frame=frame,
         title=title,
         dataset_name=str(config.get("dataset_name", "dataset")),
@@ -146,10 +150,13 @@ def generate_decoding_summary_report(
                     analysis_modes,
                     scope_label,
                     feature_metadata,
+                    sweep=sweep,
                 ):
                     mode_section.add_element(el)
                 fs_section = feature_selection_section(
-                    scope_frame, feature_metadata=feature_metadata
+                    scope_frame,
+                    feature_metadata=feature_metadata,
+                    sweep=sweep,
                 )
                 if fs_section is not None:
                     mode_section.add_element(fs_section)
@@ -165,6 +172,7 @@ def generate_foundation_decoding_report(
     output_path: str | Path,
     records: Sequence[Mapping[str, Any]],
     *,
+    sweep: Sweep | None = None,
     title: str,
     config: Mapping[str, Any],
     capability_records: Sequence[Mapping[str, Any]] = (),
@@ -181,6 +189,7 @@ def generate_foundation_decoding_report(
     )
     make_foundation_decoding_report(
         records,
+        sweep=sweep,
         frame=frame,
         capability_records=capability_records,
         title=title,
@@ -195,6 +204,17 @@ def generate_foundation_decoding_report(
         output_path=output,
     )
     return output
+
+
+@dataclass(frozen=True)
+class _RunsSweep(Sweep):
+    """Several runs' sweeps read as one, with fit ids ``<run folder>/<fit>``."""
+
+    runs: dict[str, Sweep] = field(default_factory=dict)
+
+    def result(self, fit: str) -> Any:
+        run, _, fit = fit.partition("/")
+        return self.runs[run].result(fit)
 
 
 def generate_foundation_decoding_comparison(
@@ -214,6 +234,7 @@ def generate_foundation_decoding_comparison(
     decoding_root = decoding_base / dataset_name
     result_frames: list[pd.DataFrame] = []
     capability_frames: list[pd.DataFrame] = []
+    runs: dict[str, Sweep] = {}
     for path in sorted(decoding_root.glob("foundation*/foundation_results.csv")):
         try:
             frame = pd.read_csv(path)
@@ -222,6 +243,8 @@ def generate_foundation_decoding_comparison(
         if not frame.empty:
             frame["run_variant"] = path.parent.name
             result_frames.append(frame)
+            if (path.parent / "runs" / "sweep_runs.json").is_file():
+                runs[path.parent.name] = read_sweep(path.parent)
     for path in sorted(decoding_root.glob("foundation*/capability_matrix.csv")):
         try:
             frame = pd.read_csv(path)
@@ -252,9 +275,12 @@ def generate_foundation_decoding_comparison(
         / dataset_name
         / "foundation_decoding_comparison.html"
     )
+    if "fit" in results:
+        results["fit"] = results["run_variant"] + "/" + results["fit"]
     generate_foundation_decoding_report(
         report_path,
         results.to_dict("records"),
+        sweep=_RunsSweep(decoding_root, results, "SUCCESS", runs),
         title=f"Foundation Decoding Comparison: {dataset_name}",
         config={**dict(config), "dataset_name": dataset_name},
         capability_records=capabilities.to_dict("records"),
@@ -327,6 +353,7 @@ def _generate_foundation_transform_comparison(
     alignment_sections: Sequence[Section],
     alignment_diagnostics: pd.DataFrame,
     asset_urls: dict[str, str] | str | None,
+    sweeps: Mapping[str, Sweep] | None = None,
 ) -> tuple[Path, Path] | None:
     """Write the same-decoder transform/PCA comparison against raw embeddings."""
     foundation = comparison[
@@ -389,6 +416,7 @@ def _generate_foundation_transform_comparison(
     make_head_to_head_report(
         foundation,
         baseline_family="foundation_none_all_dimensions",
+        sweeps=sweeps,
         group_columns=(
             "scope",
             "target",
@@ -532,9 +560,16 @@ def generate_head_to_head_report(
     derivative_output.parent.mkdir(parents=True, exist_ok=True)
     normalize_head_to_head_frame(comparison).to_csv(derivative_output, index=False)
 
+    sweeps = {
+        str(run_dir): read_sweep(run_dir)
+        for run_dir in sorted({Path(p) for p in comparison["source_run"].dropna().astype(str)})
+        if (run_dir / "runs" / "sweep_runs.json").is_file()
+    }
+
     make_head_to_head_report(
         comparison,
         baseline_family="descriptor_flat_baseline",
+        sweeps=sweeps or None,
         group_columns=("scope", "target", "transform", "reduction_mode"),
         title=f"Head-to-Head Decoding: {dataset_name}",
         intro=(
@@ -558,5 +593,6 @@ def generate_head_to_head_report(
             alignment_sections=alignment_sections,
             alignment_diagnostics=alignment_diagnostics_frame,
             asset_urls=asset_urls,
+            sweeps=sweeps or None,
         )
     return derivative_output, report_output

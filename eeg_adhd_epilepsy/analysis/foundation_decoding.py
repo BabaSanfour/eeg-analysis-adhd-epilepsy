@@ -21,6 +21,7 @@ from coco_pipe.decoding import (
     get_foundation_model_spec,
     grouped_chance_assessment,
     load_sweep_records,
+    read_sweep,
     redact_sensitive,
 )
 from coco_pipe.utils import slug
@@ -522,9 +523,11 @@ def run(config: dict[str, Any]) -> Path:
             )
 
         capability_records = _load_capability_matrix(derivative_root)
+        sweep = read_sweep(derivative_root)
         if config.get("detailed_unit_reports", False):
             coco_pipe.report.render_unit_reports(
-                records,
+                sweep,
+                report_root / "units",
                 modes=config.get("detailed_unit_report_modes", ["flat"]),
                 feature_metadata=None,
                 asset_urls=config.get("report_asset_urls", "inline"),
@@ -536,6 +539,7 @@ def run(config: dict[str, Any]) -> Path:
         generate_foundation_decoding_report(
             report_root / "dataset_summary.html",
             records,
+            sweep=sweep,
             title=f"Foundation Decoding: {config['dataset_name']}",
             config=redact_sensitive(config),
             capability_records=capability_records,

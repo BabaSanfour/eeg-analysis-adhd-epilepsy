@@ -83,7 +83,7 @@ COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets 
 | 11 | `11_batch_run_dim_reduction.sh` | raw 2D/3D dim-reduction | array (per cohort) |
 | 12 | `12_batch_run_dim_reduction_descriptors.sh` | descriptor 2D/3D dim-reduction | array (per cohort) |
 | 13 | `13_batch_run_dim_reduction_foundation.sh` | foundation 2D/3D dim-reduction | array (cohorts × raw/aligned spaces × representations) |
-| 14b | `14b_submit_archive_dim_reduction.sh` | finished dim-reduction (or, `RUNS=decoding`, decoding) run folders → one `.tar.zst` each on the project; their `artifacts/` deleted from scratch | single (after each 11-13 reports job; after 16) |
+| 14b | `14b_submit_archive_dim_reduction.sh` | finished dim-reduction run folders → one `.tar.zst` each on the project; their `artifacts/` deleted from scratch | single (after each 11-13 reports job) |
 | 14c | `14c_move_archives.sh` | archives 14b staged on scratch (trillium) → the project; their `artifacts/` deleted | login node, `bash`, not submitted |
 | 15 | `15_submit_classical_decode.sh` | descriptor + saved-foundation classical decoding | array (descriptor + models × representations) |
 | 16 | `16_submit_compare_classical_decode.sh` | aggregate stage-15 decoding results | single (run after stage 15) |
@@ -175,10 +175,6 @@ the method). See `../configs/README.md`.
   the project as one `.tar.zst` at its path under the scratch root; once the archive lists
   as many files as the folder, the folder's `artifacts/` are deleted and its `runs/`
   inventories stay on scratch. Unfinished or partial folders are left alone.
-  With `RUNS=decoding RUN_DIRS='<dataset_name>/*'` it archives one cohort's decoding runs
-  the same way; submit it after 16, which reads the saved predictions. A decoding run with
-  a skipped unit ends partial, so `_PARTIAL` counts as finished there, and 15 writes
-  `_PARTIAL` while it runs, so `RUN_DIRS` is required.
   On trillium, compute nodes see the project read-only: 14b stages the archives under
   `$SCRATCH_ROOT/archive` and keeps the artifacts. Then run `bash cluster/14c_move_archives.sh`
   on a login node: it rsyncs them to the project and, for each archive whose project copy
