@@ -25,11 +25,14 @@ PROJECT_ROOT=${PROJECT_ROOT:-$PWD}
 : "${TASKS:?Set TASKS=<number of tasks of SCRIPT>}"
 cpus=${SLURM_CPUS_ON_NODE:-$(nproc)}
 task_cpus=${TASK_CPUS:-$((cpus / PACK))}
+# Record this array's node count and id before SLURM_ARRAY_TASK_COUNT is overwritten for $SCRIPT.
+pack_nodes=${SLURM_ARRAY_TASK_COUNT:-1}
+pack_node=${SLURM_ARRAY_TASK_ID:-1}
 # The stage scripts check the array size against their task count.
 export SLURM_ARRAY_TASK_COUNT=$TASKS
 # A task is taken by creating its directory: mkdir is atomic, also on a shared file system.
 queue=${SCRATCH:-$HOME}/pack_queue/${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:-$$}}
-mkdir -p "$queue"
+mkdir -p "$queue/done"
 
 slot() {
     local task status=0
@@ -49,4 +52,12 @@ status=0
 pids=()
 for _ in $(seq 1 "$PACK"); do slot & pids+=($!); done
 for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+# Each node records its finish under $queue/done; only once all $pack_nodes nodes of the
+# array have finished does one node claim $queue atomically with mv and remove it, so early
+# finishers never clear the queue while other nodes are still running or pending.
+touch "$queue/done/$pack_node"
+done_nodes=("$queue/done"/*)
+if (( ${#done_nodes[@]} >= pack_nodes )) && mv "$queue" "$queue.rm" 2>/dev/null; then
+    rm -rf "$queue.rm"
+fi
 exit $status

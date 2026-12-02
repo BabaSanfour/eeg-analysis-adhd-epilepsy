@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=eeg_classical_decode
-#SBATCH --time=24:00:00
+#SBATCH --time=08:00:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-# descriptor baseline + 6 foundation models x 2 representations.
-#SBATCH --array=1-13
+# 1-2: descriptors (epoch, recording); 3: metadata; 4-15: 6 models x 2 representations
+# (4-9 epoch, 10-15 recording). Intended --time per task type when submitting subsets:
+# descriptor tasks 08:00:00, epoch-level embedding tasks 06:00:00,
+# recording-level embedding and metadata tasks 01:00:00.
+#SBATCH --array=1-15
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 
@@ -13,10 +16,11 @@ PROJECT_ROOT=${PROJECT_ROOT:-$PWD}
 source "$PROJECT_ROOT/cluster/env.sh"
 dra_epochs_variant
 
-# Task 1 decodes the descriptor baseline, then the metadata-only model (the matching
-# covariates on the recording table's rows). Remaining tasks decode one saved
-# foundation model and representation, including every transform declared by
-# foundation_embeddings.yaml. A separate dependency job writes shared reports.
+# Tasks 1-2 decode the descriptor baseline (epoch, then recording); task 3 decodes the
+# metadata-only model (the matching covariates on the recording table's rows). Remaining
+# tasks decode one saved foundation model and representation (4-9 epoch, 10-15 recording),
+# including every transform declared by foundation_embeddings.yaml. A separate dependency
+# job writes shared reports.
 COHORT_CONFIG=${COHORT_CONFIG:-$PROJECT_ROOT/configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml}
 CLASSICAL_ANALYSIS_CONFIG=${CLASSICAL_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/classical.yaml}
 FOUNDATION_ANALYSIS_CONFIG=${FOUNDATION_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/foundation_embeddings.yaml}
@@ -34,7 +38,7 @@ require_file "$COHORT_CONFIG"
 
 MODEL_COUNT=${#BASE_MODELS[@]}
 REPRESENTATION_COUNT=${#REPRESENTATIONS[@]}
-TOTAL_TASKS=$((1 + MODEL_COUNT * REPRESENTATION_COUNT))
+TOTAL_TASKS=$((REPRESENTATION_COUNT + 1 + MODEL_COUNT * REPRESENTATION_COUNT))
 TASK_ID=${SLURM_ARRAY_TASK_ID:-1}
 guard_array_size "$TOTAL_TASKS"
 
@@ -62,28 +66,37 @@ echo "==========================================================================
 echo "CLASSICAL DECODING ARRAY TASK $TASK_ID / $TOTAL_TASKS"
 echo "Cohort: $COHORT_CONFIG"
 
-if (( TASK_ID == 1 )); then
+if (( TASK_ID <= REPRESENTATION_COUNT )); then
     require_file "$CLASSICAL_ANALYSIS_CONFIG"
-    echo "Input:    descriptors"
-    echo "Analysis: $CLASSICAL_ANALYSIS_CONFIG"
-    for representation in "${REPRESENTATIONS[@]}"; do
-        table_path="$DESC_ROOT/sensor_${representation}_features.parquet"
-        require_file "$table_path"
-        echo "Representation: $representation"
-        echo "Table:          $table_path"
+    representation=${REPRESENTATIONS[$((TASK_ID - 1))]}
+    table_path="$DESC_ROOT/sensor_${representation}_features.parquet"
+    require_file "$table_path"
+    echo "Input:          descriptors"
+    echo "Analysis:       $CLASSICAL_ANALYSIS_CONFIG"
+    echo "Representation: $representation"
+    echo "Table:          $table_path"
 
-        python -m eeg_adhd_epilepsy.analysis.classical_decoding \
-            "${common_args[@]}" \
-            --analysis_config "$CLASSICAL_ANALYSIS_CONFIG" \
-            --descriptor_table_path "$table_path" \
-            --representation "$representation"
-    done
+    python -m eeg_adhd_epilepsy.analysis.classical_decoding \
+        "${common_args[@]}" \
+        --analysis_config "$CLASSICAL_ANALYSIS_CONFIG" \
+        --descriptor_table_path "$table_path" \
+        --representation "$representation"
+    exit 0
+fi
+
+if (( TASK_ID == REPRESENTATION_COUNT + 1 )); then
     require_file "$METADATA_ANALYSIS_CONFIG"
-    echo "Input:    metadata (the matching covariates)"
+    table_path="$DESC_ROOT/sensor_recording_features.parquet"
+    require_file "$table_path"
+    echo "Input:          metadata (the matching covariates)"
+    echo "Analysis:       $METADATA_ANALYSIS_CONFIG"
+    echo "Representation: recording"
+    echo "Table:          $table_path"
+
     python -m eeg_adhd_epilepsy.analysis.classical_decoding \
         "${common_args[@]}" \
         --analysis_config "$METADATA_ANALYSIS_CONFIG" \
-        --descriptor_table_path "$DESC_ROOT/sensor_recording_features.parquet" \
+        --descriptor_table_path "$table_path" \
         --representation recording
     exit 0
 fi
@@ -91,7 +104,7 @@ fi
 require_file "$FOUNDATION_ANALYSIS_CONFIG"
 require_dir "$EMBEDDING_PROJECT_ROOT"
 
-foundation_index=$((TASK_ID - 2))
+foundation_index=$((TASK_ID - REPRESENTATION_COUNT - 2))
 model_index=$((foundation_index % MODEL_COUNT))
 representation_index=$((foundation_index / MODEL_COUNT))
 model=${BASE_MODELS[$model_index]}

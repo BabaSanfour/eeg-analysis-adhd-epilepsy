@@ -159,5 +159,5 @@ sample_weight: group
 class_weight: null
 run_pooled: true
 
-detailed_unit_reports: true
+detailed_unit_reports: false
 report_asset_urls: inline
