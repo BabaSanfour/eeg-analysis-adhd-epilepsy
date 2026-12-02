@@ -15,6 +15,7 @@ from coco_pipe.io import (
     SklearnWrapper,
 )
 from coco_pipe.utils import slug
+from sklearn.decomposition import PCA
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer, RobustScaler, StandardScaler
 
@@ -287,12 +288,19 @@ def scale_features(container: DataContainer, scaling: Mapping[str, Any] | None):
     return SklearnWrapper(make_pipeline(*steps)).fit_transform(container)
 
 
+def leading_components(container: DataContainer, n_components: int) -> DataContainer:
+    """The container's ``n_components`` leading principal components (seeded PCA)."""
+    n_components = min(int(n_components), *np.asarray(container.X).shape)
+    return SklearnWrapper(PCA(n_components=n_components, random_state=42)).fit_transform(container)
+
+
 __all__ = [
     "build_and_validate_mode_specs",
     "build_input_signature",
     "build_output_root",
     "build_run_config_payload",
     "group_fit_requests",
+    "leading_components",
     "scale_features",
     "validate_inputs",
 ]
