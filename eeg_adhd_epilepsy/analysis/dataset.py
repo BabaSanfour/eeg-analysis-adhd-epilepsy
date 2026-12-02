@@ -113,19 +113,29 @@ def write_consolidated_epochs(container: DataContainer, path: Path) -> None:
     DataContainer(array.drop_vars(columns & set(array.coords))).save(path)
 
 
+# Consolidated epochs files store volts.
+_VOLT_SCALES = {"V": 1.0, "mV": 1e3, "uV": 1e6, "µV": 1e6}
+
+
 def read_consolidated_epochs(
     path: Path,
     subjects: Sequence[str] | None = None,
     target_col: str | None = None,
+    units: str | None = None,
 ) -> DataContainer:
     """Load a :func:`write_consolidated_epochs` file, only the rows of ``subjects`` if given.
 
+    The file stores volts; ``units`` scales the data (e.g. ``"uV"`` multiplies by ``1e6``).
     The ``participants.tsv`` columns of the epochs' dataset are attached as they are now.
     """
+    scale = _VOLT_SCALES[units or "V"]
     container = DataContainer.load(path)
     if subjects:
         container = container.select(subject=list(subjects))
     array = container.to_xarray()
+    if scale != 1.0:
+        array = array.copy(data=array.values * scale)
+        array.attrs["units"] = {"eeg": units}
     participants = load_participants_tsv(path.parent)
     table = pd.DataFrame(
         [participants.get(normalize_subject_value(s), {}) for s in array["subject"].values]
@@ -484,10 +494,12 @@ def build_dataset(
         epochs_file = consolidated_epochs_path(
             Path(args.bids_root), args.desc, condition, args.task
         )
-        # The file holds SI units (V), what the loader gives when no other unit is asked.
-        if args.use_derivatives and args.units in (None, "V") and epochs_file.exists():
+        # The consolidated file holds volts; read_consolidated_epochs scales it to args.units.
+        if args.use_derivatives and epochs_file.exists():
             logger.info(f"Loading saved epochs from {epochs_file}")
-            container = read_consolidated_epochs(epochs_file, subjects, target_col=target_col)
+            container = read_consolidated_epochs(
+                epochs_file, subjects, target_col=target_col, units=args.units
+            )
         else:
             container = build_container(
                 bids_root=Path(args.bids_root),

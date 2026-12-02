@@ -3,13 +3,18 @@ import pandas as pd
 import pytest
 from coco_pipe.io import DataContainer
 
+from eeg_adhd_epilepsy.analysis import consolidate_epochs
 from eeg_adhd_epilepsy.analysis.dataset import (
     attach_subject_metadata,
+    build_container,
+    build_dataset,
     cap_windows_per_child,
     filter_cohort_container,
     foundation_embedding_file,
     match_groups,
 )
+from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
+from eeg_adhd_epilepsy.io.bids import write_preproc_dataset_description
 
 
 def _embedding_container(subjects):
@@ -219,3 +224,25 @@ def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():
     alone = cap_windows_per_child(container.isel(obs=np.arange(12)), cap)
     assert list(np.asarray(alone.ids)) == list(np.asarray(capped.ids))[:5]
     assert cap_windows_per_child(container, {"EC_baseline": 5}).X.shape[0] == 15
+
+
+def test_build_dataset_scales_consolidated_epochs_without_reading_fifs(bids_root):
+    preproc_root = bids_root / "derivatives" / "preproc"
+    write_preproc_dataset_description(preproc_root)
+    expected = build_container(bids_root, use_derivatives=True, condition="EO_baseline", units="uV")
+    consolidate_epochs.run(bids_root, "base", ["EO_baseline"])
+    for fif in preproc_root.rglob("*_epo.fif"):
+        fif.unlink()
+
+    args = build_loader_args(
+        {"bids_root": str(bids_root), "units": "uV", "representation": "epoch"},
+        input_mode="raw",
+        layout_mode="sensor",
+        use_derivatives=True,
+    )
+    loaded = build_dataset(args, None, "EO_baseline")
+
+    np.testing.assert_allclose(loaded.X, expected.X, rtol=1e-6)
+    assert loaded.X.dtype == expected.X.dtype
+    assert loaded.meta["units"] == {"eeg": "uV"}
+    assert loaded.meta["sfreq"] == expected.meta["sfreq"]
