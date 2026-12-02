@@ -1,4 +1,5 @@
-# Foundation-model decoding (linear probe, full fine-tuning, LoRA).
+# Foundation-model fine-tuning (full and LoRA). No linear probe here: the frozen embeddings are
+# decoded with foundation_embeddings.yaml.
 
 models:
   - model_key: cbramod
@@ -10,7 +11,6 @@ models:
     backend_kwargs: {}
     lora: {}
     trainer:
-      linear_probe: {}
       full: {}
       lora: {}
   - model_key: labram
@@ -22,7 +22,6 @@ models:
     backend_kwargs: {}
     lora: {}
     trainer:
-      linear_probe: {}
       full: {}
       lora: {}
   - model_key: reve
@@ -34,7 +33,6 @@ models:
     backend_kwargs: {}
     lora: {}
     trainer:
-      linear_probe: {}
       full: {}
       lora: {}
   - model_key: luna
@@ -46,7 +44,6 @@ models:
     backend_kwargs: {}
     lora: {}
     trainer:
-      linear_probe: {}
       full: {}
       lora: {}
 
@@ -58,15 +55,8 @@ exclude_targets: [sex_separation, age_separation, condition_separation]
 min_windows_per_child: 3
 
 # --- Training regime --------------------------------------------------------
-train_modes: [linear_probe, full, lora]
+train_modes: [full, lora]
 training_defaults:
-  linear_probe:
-    max_epochs: 20
-    lr: 0.002
-    weight_decay: 0.01
-    batch_size: 32
-    early_stopping_patience: 5
-    validation_fraction: 0.1
   full:
     max_epochs: 10
     lr: 0.00002

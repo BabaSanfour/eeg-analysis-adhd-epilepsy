@@ -11,8 +11,8 @@ source "$PROJECT_ROOT/cluster/env.sh"
 dra_epochs_variant
 
 # Each task trains one model of the analysis config (MODELS, default all of them, so
-# --array=1-<number of models>: 4 in foundation.yaml, 14 in random_weights.yaml) in all its modes. Keeping model
-# jobs separate bounds runtime and GPU memory; stage 18 writes shared reports.
+# --array=1-<number of models>: 4 in foundation.yaml, 2 in steegformer.yaml, 4 in
+# random_weights.yaml) in all its modes. Keeping model jobs separate bounds runtime and GPU memory; stage 18 writes shared reports.
 COHORT_CONFIG=${COHORT_CONFIG:-$PROJECT_ROOT/configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml}
 ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/foundation.yaml}
 

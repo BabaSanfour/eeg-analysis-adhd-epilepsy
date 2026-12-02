@@ -1,0 +1,79 @@
+# ST-EEGFormer-large and -largeV2, fine-tuned from their pretrained weights (full and LoRA) on
+# each cohort's clinical question, at fixed learning rates (the middle of the former grids).
+# No linear probe here: the frozen embeddings are decoded with foundation_embeddings.yaml.
+
+x-steegformer: &steegformer
+  segment_duration: 10.0
+  overlap: 0.0
+  use_derivatives: true
+  window_mismatch_policy: raise
+  backend: auto
+  backend_kwargs: {}
+  lora: {}
+  trainer:
+    full: {}
+    lora: {}
+
+models:
+  - {<<: *steegformer, model_key: steegformer_large}
+  - {<<: *steegformer, model_key: steegformer_largev2}
+
+train_modes: [full, lora]
+training_defaults:
+  full:
+    max_epochs: 15
+    lr: 0.00002
+    weight_decay: 0.01
+    batch_size: 32
+    early_stopping_patience: 5
+    validation_fraction: 0.2
+    lr_warmup_epochs: 1
+    probe_epochs: 2
+  lora:
+    max_epochs: 20
+    lr: 0.0002
+    weight_decay: 0.01
+    batch_size: 32
+    early_stopping_patience: 6
+    validation_fraction: 0.2
+    lr_warmup_epochs: 1
+    probe_epochs: 2
+
+# Fine-tuning decodes each cohort's clinical question; the positive controls are left out (one
+# cohort decodes them all as a check: cluster/17 with TARGETS=<its evals>).
+exclude_targets: [sex_separation, age_separation, condition_separation]
+
+# Window-level fits keep the children with at least this many windows in a condition.
+min_windows_per_child: 3
+
+cv:
+  n_splits: 5
+
+chance_method: binomial
+n_permutations: 1
+store_null_distribution: false
+
+metrics:
+  - accuracy
+  - balanced_accuracy
+  - roc_auc
+
+device: auto
+on_unsupported: skip
+units: uV
+
+session_col: session
+subject_col: subject
+
+random_state: 42
+verbose: true
+overwrite: false
+n_jobs: 1
+# Each child counts once within its class in every training fold, however many windows it
+# has (coco-pipe's sample_weight="group"); the weights balance the classes, so no class_weight.
+sample_weight: group
+class_weight: null
+run_pooled: true
+
+detailed_unit_reports: false
+report_asset_urls: inline

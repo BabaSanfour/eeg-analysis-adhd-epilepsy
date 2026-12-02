@@ -1,14 +1,16 @@
-# Neural decoding of the large models: ST-EEGFormer-large and -largeV2 (pretrained, with their
-# own learning-rate grids and the binomial test, since a permutation test would refit them
-# 100 times) and supervised EEG networks from random weights.
+# Supervised EEG networks from random weights, fine-tuned on each cohort's clinical question.
+# Learning rate fixed at 0.001: in the 2026-11-29 pilot (main cohort) the inner grid
+# 0.0003/0.001/0.003 picked a different rate almost every fold, all within 0.02 balanced
+# accuracy. Ten seeds; a seed sets the initial weights, batch order and dropout (the folds
+# and the validation split stay on random_state).
 
 x-scratch: &scratch
-  train_modes: [full]
   segment_duration: 10.0
   overlap: 0.0
   use_derivatives: true
   window_mismatch_policy: raise
   backend: auto
+  backend_kwargs: {pretrained: false}
   lora: {}
   trainer:
     full:
@@ -18,117 +20,25 @@ x-scratch: &scratch
       batch_size: 64
       lr_warmup_epochs: 0
       probe_epochs: 0
-  grid:
-    full:
-      trainer__lr: [0.0003, 0.001, 0.003]
 
 models:
-  - &steegformer
-    model_key: steegformer_largev2
-    segment_duration: 10.0
-    overlap: 0.0
-    use_derivatives: true
-    window_mismatch_policy: raise
-    backend: auto
-    backend_kwargs: {}
-    lora: {}
-    trainer:
-      linear_probe: {}
-      full: {}
-      lora: {}
-    grid:
-      linear_probe: {trainer__lr: [0.0006, 0.002, 0.006]}
-      full: {trainer__lr: [0.000006, 0.00002, 0.00006]}
-      lora: {trainer__lr: [0.00006, 0.0002, 0.0006]}
-  - <<: *steegformer
-    model_key: steegformer_large
-  - <<: *scratch
-    model_key: ctnet
-    name: ctnet_seed0
-    backend_kwargs: {pretrained: false, seed: 0}
-  - <<: *scratch
-    model_key: ctnet
-    name: ctnet_seed1
-    backend_kwargs: {pretrained: false, seed: 1}
-  - <<: *scratch
-    model_key: ctnet
-    name: ctnet_seed2
-    backend_kwargs: {pretrained: false, seed: 2}
-  - <<: *scratch
-    model_key: deep4net
-    name: deep4net_seed0
-    backend_kwargs: {pretrained: false, seed: 0}
-  - <<: *scratch
-    model_key: deep4net
-    name: deep4net_seed1
-    backend_kwargs: {pretrained: false, seed: 1}
-  - <<: *scratch
-    model_key: deep4net
-    name: deep4net_seed2
-    backend_kwargs: {pretrained: false, seed: 2}
-  - <<: *scratch
-    model_key: shallowfbcspnet
-    name: shallowfbcspnet_seed0
-    backend_kwargs: {pretrained: false, seed: 0}
-  - <<: *scratch
-    model_key: shallowfbcspnet
-    name: shallowfbcspnet_seed1
-    backend_kwargs: {pretrained: false, seed: 1}
-  - <<: *scratch
-    model_key: shallowfbcspnet
-    name: shallowfbcspnet_seed2
-    backend_kwargs: {pretrained: false, seed: 2}
-  - <<: *scratch
-    model_key: eegnet
-    name: eegnet_seed0
-    backend_kwargs: {pretrained: false, seed: 0}
-  - <<: *scratch
-    model_key: eegnet
-    name: eegnet_seed1
-    backend_kwargs: {pretrained: false, seed: 1}
-  - <<: *scratch
-    model_key: eegnet
-    name: eegnet_seed2
-    backend_kwargs: {pretrained: false, seed: 2}
+  - {<<: *scratch, model_key: ctnet}
+  - {<<: *scratch, model_key: deep4net}
+  - {<<: *scratch, model_key: shallowfbcspnet}
+  - {<<: *scratch, model_key: eegnet}
 
-train_modes: [linear_probe, full, lora]
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+train_modes: [full]
+training_defaults:
+  full:
+    weight_decay: 0.01
+    validation_fraction: 0.2
 # Fine-tuning decodes each cohort's clinical question; the positive controls are left out (one
 # cohort decodes them all as a check: cluster/17 with TARGETS=<its evals>).
 exclude_targets: [sex_separation, age_separation, condition_separation]
 
 # Window-level fits keep the children with at least this many windows in a condition.
 min_windows_per_child: 3
-
-training_defaults:
-  linear_probe:
-    max_epochs: 30
-    lr: 0.002
-    weight_decay: 0.01
-    batch_size: 32
-    early_stopping_patience: 8
-    validation_fraction: 0.2
-  full:
-    max_epochs: 15
-    lr: 0.00002
-    weight_decay: 0.01
-    batch_size: 32
-    early_stopping_patience: 5
-    validation_fraction: 0.2
-    lr_warmup_epochs: 1
-    probe_epochs: 2
-  lora:
-    max_epochs: 20
-    lr: 0.0002
-    weight_decay: 0.01
-    batch_size: 32
-    early_stopping_patience: 6
-    validation_fraction: 0.2
-    lr_warmup_epochs: 1
-    probe_epochs: 2
-
-tuning:
-  scoring: balanced_accuracy
-  n_splits: 3
 
 cv:
   n_splits: 5
