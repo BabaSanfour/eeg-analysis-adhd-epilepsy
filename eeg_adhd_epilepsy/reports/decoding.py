@@ -88,7 +88,7 @@ def generate_decoding_summary_report(
 
     qc_sections = []
     for scope, qc_result in qc_results:
-        qc_section = build_qc_section(qc_result, compact=True, page_size=10)
+        qc_section = build_qc_section(qc_result, compact=True, page_size=10, drop_details=False)
         qc_section.title = f"Data Quality (QC): {scope}"
         qc_sections.append(qc_section)
 
@@ -106,7 +106,6 @@ def generate_decoding_summary_report(
         pre_sections=qc_sections,
         feature_metadata=feature_metadata,
         scope_order=scope_order,
-        include_hp_tuning=False,
         detail="summary",
         scope_from=None,
         default_scope="all",
