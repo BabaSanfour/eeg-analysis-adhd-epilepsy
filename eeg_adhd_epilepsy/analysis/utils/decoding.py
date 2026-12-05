@@ -420,11 +420,15 @@ def linear_experiment_config(
 
 
 def _eval_spec(config: Mapping[str, Any]) -> dict[str, Any]:
-    target = str(config["target"])
-    for spec in config["evals"]:
-        if spec["name"] == target:
+    evals = require_config(dict(config), "evals", expected_type=list)
+    target = config.get("target")
+    if not target:
+        return dict(evals[0])
+    target_name = str(target)
+    for spec in evals:
+        if spec["name"] == target_name:
             return dict(spec)
-    raise ValueError(f"target '{target}' is not one of the cohort's evals.")
+    raise ValueError(f"target '{target_name}' is not one of the cohort's evals.")
 
 
 def _two_conditions(config: Mapping[str, Any]) -> list[str]:

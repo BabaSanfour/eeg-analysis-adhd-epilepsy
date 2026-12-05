@@ -985,3 +985,153 @@ def test_foundation_finetuning_only_run_ends_success(tmp_path, monkeypatch, trai
         assert set(results["train_mode"]) == set(train_modes)
     finally:
         unregister_backend(backend_name)
+
+
+def test_matched_descriptor_unit_balances_each_cell_after_qc(tmp_path, monkeypatch):
+    """A matched descriptor unit matches per cell after its own QC and 3-window minimum."""
+    from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container
+
+    rng = np.random.default_rng(23)
+    # Cell (M, 8): 4 Controls (c0 flagged all 4 windows, c1 flagged 2 -> <3) + 2 ADHD -> 2 vs 2.
+    # Cell (F, 10): 3 Controls + 2 ADHD (a2 flagged all 4 windows) -> 1 vs 1.
+    specs = [
+        ("c0", "Control", 0, "M", 8.2),
+        ("c1", "Control", 0, "M", 8.4),
+        ("c2", "Control", 0, "M", 8.6),
+        ("c3", "Control", 0, "M", 8.8),
+        ("a0", "ADHD", 1, "M", 8.3),
+        ("a1", "ADHD", 1, "M", 8.7),
+        ("c4", "Control", 0, "F", 10.1),
+        ("c5", "Control", 0, "F", 10.4),
+        ("c6", "Control", 0, "F", 10.7),
+        ("a2", "ADHD", 1, "F", 10.2),
+        ("a3", "ADHD", 1, "F", 10.5),
+    ]
+
+    def build(args, metadata, condition, target_col=None):
+        rows = [(s, d, a, sex, age, w) for s, d, a, sex, age in specs for w in range(4)]
+        n = len(rows)
+        ids = np.asarray([f"{s}_w{w}" for s, *_, w in rows], dtype=object)
+        container = DataContainer(
+            X=rng.normal(size=(n, 2)),
+            dims=("obs", "feature"),
+            coords={
+                "feature": ["band_alpha_ch-Fz", "band_alpha_ch-Cz"],
+                "feature_family": ["band", "band"],
+                "feature_channel": ["Fz", "Cz"],
+                "feature_measure": ["alpha", "alpha"],
+                "feature_subfamily": ["alpha", "alpha"],
+                "feature_descriptor": ["alpha", "alpha"],
+                "combined_diagnosis": np.asarray([r[1] for r in rows], dtype=object),
+                "adhd": np.asarray([r[2] for r in rows]),
+                "sex": np.asarray([r[3] for r in rows], dtype=object),
+                "age": np.asarray([r[4] for r in rows]),
+                "patient_group_id": np.asarray([r[0] for r in rows], dtype=object),
+                "subject": np.asarray([r[0] for r in rows], dtype=object),
+                "recording_id": np.asarray([r[0] for r in rows], dtype=object),
+                "session": np.asarray(["01"] * n, dtype=object),
+                "condition": np.asarray([condition] * n, dtype=object),
+            },
+            ids=ids,
+            meta={
+                "family_qc_group_by": "measure",
+                "family_qc_bad_ids": {
+                    "alpha": [f"{condition}|c0_w{w}" for w in range(4)]
+                    + [f"{condition}|c1_w{w}" for w in range(2)]
+                    + [f"{condition}|a2_w{w}" for w in range(4)],
+                },
+            },
+        )
+        return filter_cohort_container(
+            container,
+            group_filters=args.group_filters,
+            filter_col=[],
+            filter_val=[],
+            matched=bool(args.matched),
+            covariates=args.match_covariates,
+            min_windows_per_child=args.min_windows_per_child,
+        )
+
+    monkeypatch.setattr(decoding, "build_dataset", build)
+    config = _compact_config(tmp_path, input_mode="descriptors", analysis_modes=["flat"]) | {
+        "matched": True,
+        "representation": "epoch",
+        "min_windows_per_child": 3,
+        "group_filters": [{"adhd": [0]}, {"adhd": [1]}],
+        "qc": {"outlier": {"group_by": "measure", "unit_outlier_group_fraction": 0.2}},
+        "write_shared_comparison_report": False,
+    }
+    preds = read_sweep(decoding.run(config)).predictions()
+    sex_of = {s: sex for s, _, _, sex, _ in specs}
+    age_of = {s: np.floor(age) for s, _, _, _, age in specs}
+    kept = preds.drop_duplicates("Group").assign(
+        sex=lambda d: d["Group"].map(sex_of),
+        age=lambda d: d["Group"].map(age_of),
+    )
+    cells = kept.groupby(["sex", "age", "y_true"]).size().unstack("y_true")
+    assert cells.to_dict("index") == {("F", 10.0): {0: 1, 1: 1}, ("M", 8.0): {0: 2, 1: 2}}
+    assert {"c0", "c1", "a2"}.isdisjoint(set(kept["Group"]))
+    assert preds.groupby("Group").size().ge(3).all()
+
+
+def test_matched_pooled_unit_uses_same_children_in_eo_and_ec(tmp_path, monkeypatch):
+    """A matched pooled unit keeps the exact same children in EO and EC."""
+    from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container
+
+    rng = np.random.default_rng(31)
+    # c0, c1 have EO only; c5, c6 have EC only; c2..c4 and a0..a2 have both EO and EC.
+    eo_specs = [(f"c{i}", "Control", 0) for i in range(5)] + [
+        (f"a{i}", "ADHD", 1) for i in range(3)
+    ]
+    ec_specs = [(f"c{i}", "Control", 0) for i in range(2, 7)] + [
+        (f"a{i}", "ADHD", 1) for i in range(3)
+    ]
+
+    def build(args, metadata, condition, target_col=None):
+        specs = eo_specs if condition == "EO_baseline" else ec_specs
+        n = len(specs)
+        container = DataContainer(
+            X=rng.normal(size=(n, 4)),
+            dims=("obs", "feature"),
+            coords={
+                "feature": [f"e{i}" for i in range(4)],
+                "combined_diagnosis": np.asarray([d for _, d, _ in specs], dtype=object),
+                "adhd": np.asarray([a for _, _, a in specs]),
+                "sex": np.asarray(["F"] * n, dtype=object),
+                "age": np.asarray([11.1] * n),
+                "patient_group_id": np.asarray([s for s, _, _ in specs], dtype=object),
+                "subject": np.asarray([s for s, _, _ in specs], dtype=object),
+                "session": np.asarray(["01"] * n, dtype=object),
+                "condition": np.asarray([condition] * n, dtype=object),
+            },
+            ids=np.asarray([f"{s}_{condition}" for s, _, _ in specs], dtype=object),
+        )
+        return filter_cohort_container(
+            container,
+            group_filters=args.group_filters,
+            filter_col=[],
+            filter_val=[],
+            matched=bool(args.matched),
+            covariates=args.match_covariates,
+        )
+
+    monkeypatch.setattr(decoding, "build_dataset", build)
+    config = _compact_config(
+        tmp_path, input_mode="foundation_embeddings", analysis_modes=["flat"]
+    ) | {
+        "embedding_model_key": "demo",
+        "conditions": ["EO_baseline", "EC_baseline"],
+        "run_pooled": True,
+        "matched": True,
+        "group_filters": [{"adhd": [0]}, {"adhd": [1]}],
+        "write_shared_comparison_report": False,
+    }
+    sweep = read_sweep(decoding.run(config))
+    pooled_fit = sweep.results.loc[sweep.results["scope"] == "pooled", "fit"].iloc[0]
+    preds = sweep.predictions()
+    preds = preds[preds["fit"] == pooled_fit]
+    eo_children = set(preds.loc[preds["SampleID"].str.endswith("_EO_baseline"), "Group"])
+    ec_children = set(preds.loc[preds["SampleID"].str.endswith("_EC_baseline"), "Group"])
+    assert eo_children == ec_children
+    assert {"c0", "c1", "c5", "c6"}.isdisjoint(eo_children)
+    assert preds.drop_duplicates("Group")["y_true"].value_counts().to_dict() == {0: 3, 1: 3}

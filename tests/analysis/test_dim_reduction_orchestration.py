@@ -441,7 +441,7 @@ def test_matched_pooled_scope_keeps_the_children_of_every_condition():
             coords={"subject": np.asarray(children, dtype=object)},
         )
 
-    eo, ec = dim_reduction._children_in_all(
+    eo, ec = dim_reduction.children_in_all(
         [container(["a", "a", "b", "c"]), container(["b", "c", "c", "d"])], "subject"
     )
 

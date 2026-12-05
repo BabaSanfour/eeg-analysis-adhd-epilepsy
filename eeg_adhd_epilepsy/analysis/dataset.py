@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from coco_pipe.io.quality import GROUP_BY_COLUMN, run_qc
 from coco_pipe.io.utils import load_participants_tsv
 from coco_pipe.utils import resolve_n_jobs
 
-from eeg_adhd_epilepsy.analysis.utils.common import qc_keys
+from eeg_adhd_epilepsy.analysis.utils.common import pool_containers_streaming, qc_keys
 from eeg_adhd_epilepsy.io.bids import (
     DerivativeStage,
     get_derivative_root,
@@ -357,9 +357,149 @@ def match_groups(
         groups=["subject", *by_condition],
         random_state=random_state,
     )
+    added = {"_group", *(f"_{name}" for name in names)}
     return matched.replace(
-        coords={key: value for key, value in matched.coords.items() if not key.startswith("_")}
+        coords={key: value for key, value in matched.coords.items() if key not in added}
     )
+
+
+def children_in_all(
+    containers: Sequence[DataContainer], subject_col: str = "subject"
+) -> list[DataContainer]:
+    """Each container restricted to the children present in all of them."""
+    if not containers:
+        return []
+    common = set.intersection(
+        *(set(np.asarray(c.coords[subject_col]).astype(str)) for c in containers)
+    )
+    return [
+        c.isel(
+            obs=np.flatnonzero(np.isin(np.asarray(c.coords[subject_col]).astype(str), list(common)))
+        )
+        for c in containers
+    ]
+
+
+def _subset_pool_spec(spec: dict[str, Any], keep: np.ndarray) -> dict[str, Any]:
+    """Restrict a lightweight ``container_pool_spec`` to observation positions *keep*."""
+    dims = spec["dims"]
+    obs_axis = dims.index("obs")
+    n_obs = spec["n_obs"]
+    shape = list(spec["shape"])
+    shape[obs_axis] = int(len(keep))
+    coords = {
+        key: (
+            np.asarray(values)[keep]
+            if key == "obs" or (key not in dims and np.ndim(values) == 1 and len(values) == n_obs)
+            else values
+        )
+        for key, values in spec["coords"].items()
+    }
+    return {
+        **spec,
+        "shape": tuple(shape),
+        "n_obs": int(len(keep)),
+        "coords": coords,
+        "y": np.asarray(spec["y"])[keep] if spec["y"] is not None else None,
+        "ids": np.asarray(spec["ids"])[keep] if spec["ids"] is not None else None,
+    }
+
+
+def _obs_coord_shell(spec: dict[str, Any]) -> DataContainer:
+    """Zero-payload obs-coords container from a pool spec (for matching without X)."""
+    n_obs = spec["n_obs"]
+    dims = spec["dims"]
+    coords = {
+        key: np.asarray(values)
+        for key, values in spec["coords"].items()
+        if key not in dims and np.ndim(values) == 1 and len(values) == n_obs
+    }
+    coords["feature"] = np.asarray(["_"], dtype=object)
+    return DataContainer(
+        X=np.broadcast_to(np.zeros((), dtype=np.int8), (n_obs, 1)),
+        dims=("obs", "feature"),
+        coords=coords,
+        ids=spec["ids"],
+        meta={},
+    )
+
+
+def _restrict_subjects(
+    container: DataContainer, subjects: set[str], subject_col: str
+) -> DataContainer:
+    keep = np.flatnonzero(
+        np.isin(np.asarray(container.coords[subject_col]).astype(str), list(subjects))
+    )
+    return container.isel(obs=keep)
+
+
+def pool_matched_containers_streaming(
+    specs: list[dict[str, Any]],
+    loaders: list[Callable[[], DataContainer]],
+    *,
+    group_filters: list[dict[str, list[Any]]],
+    covariates: list[str] | None = None,
+    subject_col: str = "subject",
+    random_state: int = 0,
+) -> DataContainer:
+    """Stream-pool unmatched condition containers after keeping children in every condition
+    and matching once on the pooled set (each child's conditions kept together)."""
+    shells = children_in_all([_obs_coord_shell(spec) for spec in specs], subject_col)
+    if any(shell.X.shape[0] == 0 for shell in shells):
+        raise ValueError("No children appear in all conditions for pooled matching.")
+    matched_shell = match_groups(
+        DataContainer.concat(shells),
+        group_filters,
+        covariates,
+        random_state=random_state,
+        pooled=True,
+    )
+    matched_subjects = set(np.asarray(matched_shell.coords[subject_col]).astype(str))
+    filtered_specs = []
+    filtered_loaders = []
+    for spec, loader in zip(specs, loaders, strict=True):
+        keep = np.flatnonzero(
+            np.isin(np.asarray(spec["coords"][subject_col]).astype(str), list(matched_subjects))
+        )
+        filtered_specs.append(_subset_pool_spec(spec, keep))
+        filtered_loaders.append(
+            lambda ld=loader, subjects=matched_subjects, col=subject_col: _restrict_subjects(
+                ld(), subjects, col
+            )
+        )
+    return pool_containers_streaming(filtered_specs, filtered_loaders)
+
+
+def filter_unit_after_qc(
+    container: DataContainer,
+    *,
+    representation: str,
+    min_windows_per_child: int | None,
+    matched: bool,
+    group_filters: list[dict[str, list[Any]]] | None,
+    covariates: list[str] | None,
+    conditions: Sequence[str],
+    subject_col: str = "subject",
+    pooled: bool = False,
+) -> tuple[DataContainer, np.ndarray]:
+    """Enforce ``min_windows_per_child`` (epoch level) and, when ``matched``, re-match
+    after unit quality control. Returns the filtered container and kept row positions."""
+    pos = np.arange(container.X.shape[0], dtype=int)
+    tagged = container.replace(coords={**container.coords, "_unit_pos": pos})
+    if representation == "epoch" and min_windows_per_child:
+        tagged = drop_children_with_few_windows(tagged, int(min_windows_per_child))
+    if matched:
+        if pooled and "condition" in tagged.coords and len(conditions) > 1:
+            cond_arr = np.asarray(tagged.coords["condition"]).astype(str)
+            subj_arr = np.asarray(tagged.coords[subject_col]).astype(str)
+            common = set.intersection(*(set(subj_arr[cond_arr == str(c)]) for c in conditions))
+            tagged = tagged.isel(obs=np.flatnonzero(np.isin(subj_arr, list(common))))
+        if tagged.X.shape[0] == 0:
+            raise ValueError("No observations remain after quality control and window filtering.")
+        tagged = match_groups(tagged, group_filters, covariates, pooled=pooled)
+    kept = np.asarray(tagged.coords["_unit_pos"], dtype=int)
+    clean = tagged.replace(coords={k: v for k, v in tagged.coords.items() if k != "_unit_pos"})
+    return clean, kept
 
 
 def matched_draw(
