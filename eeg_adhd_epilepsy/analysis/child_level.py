@@ -52,6 +52,7 @@ from sklearn.model_selection import StratifiedKFold
 from eeg_adhd_epilepsy.analysis.dataset import (
     children_in_all,
     condition_blocks,
+    keep_subject_rows,
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc, pool_containers
@@ -90,9 +91,7 @@ def _filter_loaded(
     subject_col: str,
 ) -> tuple[DataContainer, pd.DataFrame, np.ndarray]:
     container, meta, label = loaded
-    keep = np.flatnonzero(
-        np.isin(np.asarray(container.coords[subject_col]).astype(str), list(subjects))
-    )
+    keep = keep_subject_rows(container.coords[subject_col], subjects)
     return container.isel(obs=keep), meta.iloc[keep].reset_index(drop=True), label[keep]
 
 
@@ -125,31 +124,32 @@ def load_inputs(
             label = label[keep]
             desc_loaded.append((cond, container, meta, label))
 
+    all_containers = [c for items in emb_loaded.values() for _, c, _, _ in items] + [
+        c for _, c, _, _ in desc_loaded
+    ]
+    common_ref = children_in_all(all_containers, subject_col)
     if matched:
-        all_containers = [c for items in emb_loaded.values() for _, c, _, _ in items] + [
-            c for _, c, _, _ in desc_loaded
-        ]
-        common_ref = children_in_all(all_containers, subject_col)
-        ref_count = len(plan.conditions)
-        pooled_ref = pool_containers(common_ref[:ref_count])
-        matched_ref = match_groups(
+        pooled_ref = pool_containers(common_ref[: len(plan.conditions)])
+        ref = match_groups(
             pooled_ref,
             config["group_filters"],
             config.get("match_covariates"),
             pooled=True,
         )
-        matched_subjects = set(np.asarray(matched_ref.coords[subject_col]).astype(str))
-        emb_loaded = {
-            model: [
-                (cond, *_filter_loaded((c, m, y), matched_subjects, subject_col))
-                for cond, c, m, y in items
-            ]
-            for model, items in emb_loaded.items()
-        }
-        desc_loaded = [
-            (cond, *_filter_loaded((c, m, y), matched_subjects, subject_col))
-            for cond, c, m, y in desc_loaded
+    else:
+        ref = common_ref[0]
+    kept_subjects = set(np.asarray(ref.coords[subject_col]).astype(str))
+    emb_loaded = {
+        model: [
+            (cond, *_filter_loaded((c, m, y), kept_subjects, subject_col))
+            for cond, c, m, y in items
         ]
+        for model, items in emb_loaded.items()
+    }
+    desc_loaded = [
+        (cond, *_filter_loaded((c, m, y), kept_subjects, subject_col))
+        for cond, c, m, y in desc_loaded
+    ]
 
     labels, windows, sources = {}, {}, {}
     for model, items in emb_loaded.items():

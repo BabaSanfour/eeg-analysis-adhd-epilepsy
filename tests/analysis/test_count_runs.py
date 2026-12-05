@@ -34,7 +34,15 @@ def test_count_runs_counts_success_lists_partial_skips_and_ignores_wrong_commit(
         marker="_PARTIAL",
         git_hash="abc1234deadbeef",
         config={"representation": "recording"},
-        skipped=[{"unit": "EO_baseline/adhd/sensor_Fz", "reason": "ValueError: too few samples"}],
+        skipped=[
+            {
+                "scope": "EO_baseline",
+                "target": "adhd",
+                "analysis_mode": "sensor",
+                "unit_name": "Fz",
+                "reason": "ValueError: too few samples",
+            }
+        ],
     )
     _write_run(
         unit_root / "descriptors_cfg-old",
@@ -59,7 +67,7 @@ def test_count_runs_counts_success_lists_partial_skips_and_ignores_wrong_commit(
 
     out = capsys.readouterr().out
     assert "decoding_base/adhd/descriptors_cfg-part" in out
-    assert "EO_baseline/adhd/sensor_Fz: ValueError: too few samples" in out
+    assert "EO_baseline/adhd/sensor/Fz: ValueError: too few samples" in out
 
     with tsv.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))

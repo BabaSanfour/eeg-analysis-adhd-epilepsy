@@ -363,6 +363,18 @@ def match_groups(
     )
 
 
+def keep_subject_rows(values: Any, subjects: set[str]) -> np.ndarray:
+    """Row positions whose string subject id is in ``subjects``."""
+    return np.flatnonzero(np.isin(np.asarray(values).astype(str), list(subjects)))
+
+
+def restrict_subjects(
+    container: DataContainer, subjects: set[str], subject_col: str = "subject"
+) -> DataContainer:
+    """Container restricted to rows whose ``subject_col`` is in ``subjects``."""
+    return container.isel(obs=keep_subject_rows(container.coords[subject_col], subjects))
+
+
 def children_in_all(
     containers: Sequence[DataContainer], subject_col: str = "subject"
 ) -> list[DataContainer]:
@@ -372,12 +384,7 @@ def children_in_all(
     common = set.intersection(
         *(set(np.asarray(c.coords[subject_col]).astype(str)) for c in containers)
     )
-    return [
-        c.isel(
-            obs=np.flatnonzero(np.isin(np.asarray(c.coords[subject_col]).astype(str), list(common)))
-        )
-        for c in containers
-    ]
+    return [restrict_subjects(c, common, subject_col) for c in containers]
 
 
 def _subset_pool_spec(spec: dict[str, Any], keep: np.ndarray) -> dict[str, Any]:
@@ -424,15 +431,6 @@ def _obs_coord_shell(spec: dict[str, Any]) -> DataContainer:
     )
 
 
-def _restrict_subjects(
-    container: DataContainer, subjects: set[str], subject_col: str
-) -> DataContainer:
-    keep = np.flatnonzero(
-        np.isin(np.asarray(container.coords[subject_col]).astype(str), list(subjects))
-    )
-    return container.isel(obs=keep)
-
-
 def pool_matched_containers_streaming(
     specs: list[dict[str, Any]],
     loaders: list[Callable[[], DataContainer]],
@@ -458,12 +456,10 @@ def pool_matched_containers_streaming(
     filtered_specs = []
     filtered_loaders = []
     for spec, loader in zip(specs, loaders, strict=True):
-        keep = np.flatnonzero(
-            np.isin(np.asarray(spec["coords"][subject_col]).astype(str), list(matched_subjects))
-        )
+        keep = keep_subject_rows(spec["coords"][subject_col], matched_subjects)
         filtered_specs.append(_subset_pool_spec(spec, keep))
         filtered_loaders.append(
-            lambda ld=loader, subjects=matched_subjects, col=subject_col: _restrict_subjects(
+            lambda ld=loader, subjects=matched_subjects, col=subject_col: restrict_subjects(
                 ld(), subjects, col
             )
         )
@@ -493,7 +489,7 @@ def filter_unit_after_qc(
             cond_arr = np.asarray(tagged.coords["condition"]).astype(str)
             subj_arr = np.asarray(tagged.coords[subject_col]).astype(str)
             common = set.intersection(*(set(subj_arr[cond_arr == str(c)]) for c in conditions))
-            tagged = tagged.isel(obs=np.flatnonzero(np.isin(subj_arr, list(common))))
+            tagged = restrict_subjects(tagged, common, subject_col)
         if tagged.X.shape[0] == 0:
             raise ValueError("No observations remain after quality control and window filtering.")
         tagged = match_groups(tagged, group_filters, covariates, pooled=pooled)

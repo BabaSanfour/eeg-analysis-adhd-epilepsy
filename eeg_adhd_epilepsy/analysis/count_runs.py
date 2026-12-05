@@ -3,6 +3,9 @@
 
 Run on a compute node (``sbatch``) or locally — never on a cluster login node.
 ``--archive-root`` points to ``<DATA_ROOT>/results``, mirroring ``<SCRATCH_ROOT>/results``.
+Decoding model lists and expected counts are read from ``configs/analyses/decoding/*.yaml``;
+``DIM_REDUCTION_EXPECTED`` (42 per unit) and ``MEDICATION_SCHEMES`` (9 schemes) must stay in
+sync with ``docs/analysis_runs.md``.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -20,19 +24,9 @@ from coco_pipe.utils import slug
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 VARIANTS = ("base", "baserejected")
-EXPECTED_PER_UNIT = {
-    "dim_reduction": 42,
-    "classical": 15,
-    "foundation": 4,
-    "random_and_steeg": 6,
-    "child_level": 1,
-}
-CLASSICAL_MODELS = frozenset(
-    {"cbramod", "labram", "reve", "luna", "steegformer_large", "steegformer_largev2"}
-)
-FOUNDATION_MODELS = frozenset({"cbramod", "labram", "luna", "reve"})
-RANDOM_MODELS = frozenset({"ctnet", "deep4net", "shallowfbcspnet", "eegnet"})
-STEEG_MODELS = frozenset({"steegformer_large", "steegformer_largev2"})
+SECTIONS = ("dim_reduction", "classical", "foundation", "random_and_steeg", "child_level")
+DIM_REDUCTION_EXPECTED = 42
+DEFAULT_DECODING_CONFIGS = Path(__file__).resolve().parents[2] / "configs" / "analyses" / "decoding"
 MEDICATION_SCHEMES = frozenset(
     {
         (),
@@ -76,6 +70,40 @@ class Unit(NamedTuple):
     matched: bool
 
 
+class RunGrid(NamedTuple):
+    classical_models: frozenset[str]
+    foundation_models: frozenset[str]
+    random_models: frozenset[str]
+    steeg_models: frozenset[str]
+    expected_per_unit: dict[str, int]
+
+
+def load_run_grid(decoding_configs: Path = DEFAULT_DECODING_CONFIGS) -> RunGrid:
+    """Read decoding model lists and expected run counts from ``configs/analyses/decoding``."""
+    child_cfg = load_yaml_config(decoding_configs / "child_level.yaml")
+    classical = frozenset(str(m) for m in child_cfg["embedding_models"])
+    foundation = frozenset(
+        str(m["model_key"])
+        for m in load_yaml_config(decoding_configs / "foundation.yaml")["models"]
+    )
+    random_m = frozenset(
+        str(m["model_key"])
+        for m in load_yaml_config(decoding_configs / "random_weights.yaml")["models"]
+    )
+    steeg = frozenset(
+        str(m["model_key"])
+        for m in load_yaml_config(decoding_configs / "steegformer.yaml")["models"]
+    )
+    expected = {
+        "dim_reduction": DIM_REDUCTION_EXPECTED,
+        "classical": 1 + 2 + 2 * len(classical),
+        "foundation": len(foundation),
+        "random_and_steeg": len(random_m) + len(steeg),
+        "child_level": 1,
+    }
+    return RunGrid(classical, foundation, random_m, steeg, expected)
+
+
 def load_units(cohorts_root: Path) -> tuple[list[Unit], list[tuple[str, str]]]:
     """Return all ``cohort x variant x matching`` units and the pooled configs."""
     units: list[Unit] = []
@@ -95,18 +123,27 @@ def load_units(cohorts_root: Path) -> tuple[list[Unit], list[tuple[str, str]]]:
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
     try:
         return load_yaml_config(path)
-    except (OSError, ValueError, yaml.YAMLError):
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(f"Warning: could not read {path}: {exc}", file=sys.stderr)
         return {}
 
 
 def _read_json(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        print(f"Warning: could not read {path}: {exc}", file=sys.stderr)
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        print(f"Warning: expected JSON object in {path}", file=sys.stderr)
+        return {}
+    return data
 
 
 def _matches_commit(run_dir: Path, expected_commit: str | None) -> bool:
@@ -125,15 +162,13 @@ def _skipped_units(run_dir: Path) -> list[tuple[str, str]]:
     for entry in items:
         if not isinstance(entry, dict):
             continue
-        name = entry.get("unit") or entry.get("fit")
-        if not name:
-            parts = [str(entry[k]) for k in SKIP_FIELDS if entry.get(k)]
-            name = "/".join(parts) if parts else "<unknown>"
-        out.append((str(name), str(entry.get("reason") or "unknown")))
+        parts = [str(entry[k]) for k in SKIP_FIELDS if entry.get(k)]
+        name = "/".join(parts) if parts else "<unknown>"
+        out.append((name, str(entry.get("reason") or "unknown")))
     return out
 
 
-def _classify_decoding(run_dir: Path) -> tuple[str, str] | None:
+def _classify_decoding(run_dir: Path, grid: RunGrid) -> tuple[str, str] | None:
     """Classify a decoding run directory into ``(section, key)``."""
     name = run_dir.name
     if name.startswith("metadata_cfg-"):
@@ -144,7 +179,7 @@ def _classify_decoding(run_dir: Path) -> tuple[str, str] | None:
         return ("classical", f"descriptors:{rep}")
     if name.startswith("foundation_embeddings_cfg-"):
         model_key = str(cfg.get("embedding_model_key", ""))
-        if model_key in CLASSICAL_MODELS and rep in {"epoch", "recording"}:
+        if model_key in grid.classical_models and rep in {"epoch", "recording"}:
             return ("classical", f"emb:{model_key}:{rep}")
         return None
     if not name.startswith("foundation_cfg-") or cfg.get("pooled_only"):
@@ -157,11 +192,15 @@ def _classify_decoding(run_dir: Path) -> tuple[str, str] | None:
     modes = {str(m) for m in (cfg.get("train_modes") or [])}
     kwargs = model.get("backend_kwargs")
     pretrained = kwargs.get("pretrained", True) if isinstance(kwargs, dict) else True
-    if model_key in FOUNDATION_MODELS and modes == {"full", "lora"} and pretrained is not False:
+    if (
+        model_key in grid.foundation_models
+        and modes == {"full", "lora"}
+        and pretrained is not False
+    ):
         return ("foundation", model_key)
-    if model_key in RANDOM_MODELS and pretrained is False:
+    if model_key in grid.random_models and pretrained is False:
         return ("random_and_steeg", model_key)
-    if model_key in STEEG_MODELS and modes == {"full", "lora"} and pretrained is not False:
+    if model_key in grid.steeg_models and modes == {"full", "lora"} and pretrained is not False:
         return ("random_and_steeg", model_key)
     return None
 
@@ -189,7 +228,7 @@ def _row(
 
 
 def _dim_reduction_row(
-    unit: Unit, results_root: Path | None, archive_root: Path | None
+    unit: Unit, results_root: Path | None, archive_root: Path | None, expected: int
 ) -> dict[str, Any]:
     scratch: set[str] = set()
     done: set[str] = set()
@@ -209,12 +248,11 @@ def _dim_reduction_row(
                 if path.is_file() and not path.name.startswith("."):
                     archived.add(path.name.removesuffix(".tar.zst"))
     done |= archived - scratch
-    exp = EXPECTED_PER_UNIT["dim_reduction"]
     return _row(
         unit,
         "dim_reduction",
         len(done),
-        exp,
+        expected,
         archived=len(done & archived),
         check_archive=archive_root is not None,
     )
@@ -223,12 +261,17 @@ def _dim_reduction_row(
 def inspect_unit(
     unit: Unit,
     results_root: Path | None,
+    grid: RunGrid,
     archive_root: Path | None = None,
     expected_commit: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str, list[tuple[str, str]]]]]:
     """Count all unit-level sections and collect skipped units from ``_PARTIAL`` runs."""
     check_arch = archive_root is not None
-    rows = [_dim_reduction_row(unit, results_root, archive_root)]
+    rows = [
+        _dim_reduction_row(
+            unit, results_root, archive_root, grid.expected_per_unit["dim_reduction"]
+        )
+    ]
     dec_sections = ("classical", "foundation", "random_and_steeg")
     done: dict[str, set[str]] = {sec: set() for sec in dec_sections}
     partial: dict[str, dict[str, list[tuple[str, list[tuple[str, str]]]]]] = {
@@ -253,7 +296,7 @@ def inspect_unit(
                     if ready and _matches_commit(run_dir, expected_commit):
                         child_done, child_arch = 1, int(has_arch)
                     continue
-                classified = _classify_decoding(run_dir)
+                classified = _classify_decoding(run_dir, grid)
                 if classified is None or not _matches_commit(run_dir, expected_commit):
                     continue
                 sec, key = classified
@@ -270,7 +313,7 @@ def inspect_unit(
         for entries in rem.values():
             for rel, skipped in entries:
                 partial_reports.append((sec, rel, skipped))
-        exp = EXPECTED_PER_UNIT[sec]
+        exp = grid.expected_per_unit[sec]
         rows.append(_row(unit, sec, len(done[sec]), exp, len(rem), len(archived[sec]), check_arch))
     rows.append(_row(unit, "child_level", child_done, 1, 0, child_arch, check_arch))
     return rows, partial_reports
@@ -308,6 +351,7 @@ def inspect_medication_contrasts(
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cohorts-root", type=Path, default=Path("configs/cohorts"))
+    parser.add_argument("--decoding-configs", type=Path, default=DEFAULT_DECODING_CONFIGS)
     parser.add_argument("--results-root", type=Path, default=None)
     parser.add_argument("--archive-root", type=Path, default=None)
     parser.add_argument("--expected-commit", type=str, default=None)
@@ -319,12 +363,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error(f"Cohorts directory not found: {cohorts_root}")
     results_root = args.results_root.expanduser() if args.results_root else None
     archive_root = args.archive_root.expanduser() if args.archive_root else None
+    grid = load_run_grid(args.decoding_configs.expanduser())
 
     units, pooled = load_units(cohorts_root)
     tsv_rows: list[dict[str, Any]] = []
     partial_reports: list[tuple[str, str, list[tuple[str, str]]]] = []
     for unit in units:
-        unit_rows, partials = inspect_unit(unit, results_root, archive_root, args.expected_commit)
+        unit_rows, partials = inspect_unit(
+            unit, results_root, grid, archive_root, args.expected_commit
+        )
         tsv_rows.extend(unit_rows)
         partial_reports.extend(partials)
     med_rows = inspect_medication_contrasts(pooled, results_root)
@@ -341,7 +388,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     print(header)
     print("-" * len(header))
-    for sec in (*EXPECTED_PER_UNIT, "medication_contrast"):
+    for sec in (*SECTIONS, "medication_contrast"):
         sec_rows = [row for row in tsv_rows if row["section"] == sec]
         u_done = sum(row["complete"] for row in sec_rows)
         r_done = sum(row["done"] for row in sec_rows)
