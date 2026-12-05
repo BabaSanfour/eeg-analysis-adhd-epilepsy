@@ -4,8 +4,9 @@
 Run on a compute node (``sbatch``) or locally — never on a cluster login node.
 ``--archive-root`` points to ``<DATA_ROOT>/results``, mirroring ``<SCRATCH_ROOT>/results``.
 Decoding model lists and expected counts are read from ``configs/analyses/decoding/*.yaml``;
-``DIM_REDUCTION_EXPECTED`` (42 per unit) and ``MEDICATION_SCHEMES`` (9 schemes) must stay in
-sync with ``docs/analysis_runs.md``.
+the classical model list comes from ``child_level.yaml``'s ``embedding_models`` and must equal
+``BASE_MODELS`` in ``cluster/15_submit_classical_decode.sh``. ``DIM_REDUCTION_EXPECTED`` (42
+per unit) and ``MEDICATION_SCHEMES`` (9 schemes) must stay in sync with ``docs/analysis_runs.md``.
 """
 
 from __future__ import annotations

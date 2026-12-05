@@ -196,12 +196,11 @@ def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp
     plan = build_child_level_plan(config)
     assert plan.target["name"] == "ldx_vs_mph"
     labels, windows, sources = child_level.load_inputs(config, plan)
-    # the unit QC drops p1's EC descriptors (flagged in 1 of 2 measures > 0.2), so p1 leaves
-    # every input and all methods share the remaining 5 children
-    assert labels.to_dict() == {c: i % 2 for i, c in enumerate(children) if c != "p1"}
+    assert labels.to_dict() == {c: i % 2 for i, c in enumerate(children)}
     X, child, condition = windows["m"]
-    assert X.shape == (30, 4) and set(condition) == set(CONDITIONS)  # 3 windows x 5 x 2
+    assert X.shape == (36, 4) and set(condition) == set(CONDITIONS)  # 3 windows x 6 x 2
     assert list(sources) == ["m", "desc-summary", "desc-pca"]
     # the summary: each measure (a, b) averaged over its sensors
     assert sources["desc-summary"]["EO"].iloc[0].tolist() == [0.5, 2.5]
-    assert all("p1" not in frame.index for blocks in sources.values() for frame in blocks.values())
+    # the unit QC drops p1's EC descriptors (flagged in 1 of 2 measures > 0.2)
+    assert "p1" in sources["desc-pca"]["EO"].index and "p1" not in sources["desc-pca"]["EC"].index
