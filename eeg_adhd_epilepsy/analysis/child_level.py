@@ -49,8 +49,12 @@ from coco_pipe.io import DataContainer
 from coco_pipe.utils import resolve_n_jobs, slug
 from sklearn.model_selection import StratifiedKFold
 
-from eeg_adhd_epilepsy.analysis.dataset import condition_blocks
-from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
+from eeg_adhd_epilepsy.analysis.dataset import (
+    children_in_all,
+    condition_blocks,
+    match_groups,
+)
+from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc, pool_containers
 from eeg_adhd_epilepsy.analysis.utils.decoding import (
     ChildLevelPlan,
     build_child_level_plan,
@@ -80,18 +84,76 @@ def _add_labels(labels: dict, children, label) -> None:
             raise ValueError(f"Child {child} has two labels: its ids differ between inputs.")
 
 
+def _filter_loaded(
+    loaded: tuple[DataContainer, pd.DataFrame, np.ndarray],
+    subjects: set[str],
+    subject_col: str,
+) -> tuple[DataContainer, pd.DataFrame, np.ndarray]:
+    container, meta, label = loaded
+    keep = np.flatnonzero(
+        np.isin(np.asarray(container.coords[subject_col]).astype(str), list(subjects))
+    )
+    return container.isel(obs=keep), meta.iloc[keep].reset_index(drop=True), label[keep]
+
+
 def load_inputs(
     config: Mapping[str, Any], plan: ChildLevelPlan
 ) -> tuple[pd.Series, dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], Sources]:
     """Labels per child, each model's windows (X, child, condition) and every source's
     condition blocks (each model's embeddings; with a descriptor table, the descriptors
     summarised over sensors and whole)."""
-    labels, windows, sources = {}, {}, {}
+    matched = bool(config.get("matched", False))
+    subject_col = str(config["subject_col"])
+    load_base = {**config, "matched": False} if matched else config
+
+    emb_loaded: dict[str, list[tuple[str, DataContainer, pd.DataFrame, np.ndarray]]] = {}
     for model in plan.embedding_models:
-        scope_config = {**config, **config["embeddings"], "embedding_model_key": model}
+        scope_config = {**load_base, **config["embeddings"], "embedding_model_key": model}
+        emb_loaded[model] = [
+            (cond, *load_condition_scope(scope_config, cond, plan.target))
+            for cond in plan.conditions
+        ]
+
+    desc_loaded: list[tuple[str, DataContainer, pd.DataFrame, np.ndarray]] = []
+    if config.get("descriptor_table_path"):
+        scope_config = {**load_base, **config["descriptors"]}
+        for cond in plan.conditions:
+            container, meta, label = load_condition_scope(scope_config, cond, plan.target)
+            # the descriptor QC of a flat unit of the classical decoding (before matching)
+            container, keep = apply_unit_qc(container, container, scope_config)
+            meta = meta.iloc[keep].reset_index(drop=True)
+            label = label[keep]
+            desc_loaded.append((cond, container, meta, label))
+
+    if matched:
+        all_containers = [c for items in emb_loaded.values() for _, c, _, _ in items] + [
+            c for _, c, _, _ in desc_loaded
+        ]
+        common_ref = children_in_all(all_containers, subject_col)
+        pooled_ref = pool_containers(common_ref[: len(plan.conditions)])
+        matched_ref = match_groups(
+            pooled_ref,
+            config["group_filters"],
+            config.get("match_covariates"),
+            pooled=True,
+        )
+        matched_subjects = set(np.asarray(matched_ref.coords[subject_col]).astype(str))
+        emb_loaded = {
+            model: [
+                (cond, *_filter_loaded((c, m, y), matched_subjects, subject_col))
+                for cond, c, m, y in items
+            ]
+            for model, items in emb_loaded.items()
+        }
+        desc_loaded = [
+            (cond, *_filter_loaded((c, m, y), matched_subjects, subject_col))
+            for cond, c, m, y in desc_loaded
+        ]
+
+    labels, windows, sources = {}, {}, {}
+    for model, items in emb_loaded.items():
         parts = []
-        for condition in plan.conditions:
-            container, meta, label = load_condition_scope(scope_config, condition, plan.target)
+        for condition, container, meta, label in items:
             child = meta["group_id"].astype(str).to_numpy()
             _add_labels(labels, child, label)
             X = np.asarray(container.X, dtype=np.float32).reshape(len(child), -1)
@@ -102,15 +164,11 @@ def load_inputs(
         X, child, condition = (np.concatenate(p) for p in zip(*parts, strict=True))
         windows[model] = (X, child, condition)
         sources[model] = condition_blocks(X, child, condition, plan.conditions)
-    if config.get("descriptor_table_path"):
-        scope_config = {**config, **config["descriptors"]}
+
+    if desc_loaded:
         frames, child, condition, measure = [], [], [], {}
-        for cond in plan.conditions:
-            container, meta, label = load_condition_scope(scope_config, cond, plan.target)
+        for cond, container, meta, label in desc_loaded:
             ids = meta["group_id"].astype(str).to_numpy()
-            # the descriptor QC of a flat unit of the classical decoding
-            container, keep = apply_unit_qc(container, container, scope_config)
-            ids, label = ids[keep], label[keep]
             columns = container.coords["feature"]
             frames.append(pd.DataFrame(container.X, columns=columns))
             measure.update(zip(columns, container.coords["feature_measure"], strict=True))

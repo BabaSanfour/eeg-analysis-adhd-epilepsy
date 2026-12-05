@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from coco_pipe.descriptors import load_descriptor_table, save_descriptor_table
-from coco_pipe.io import ANALYSIS_MODES, DataContainer, iter_analysis_units
+from coco_pipe.io import ANALYSIS_MODES, DataContainer, container_outline, iter_analysis_units
 
 import eeg_adhd_epilepsy.analysis.dimensionality_reduction as dim_reduction
 import eeg_adhd_epilepsy.reports.dim_reduction as dim_report
@@ -18,7 +18,6 @@ from eeg_adhd_epilepsy.analysis.dataset import build_dataset
 from eeg_adhd_epilepsy.analysis.dimensionality_reduction import _collect_scope_fit_requests
 from eeg_adhd_epilepsy.analysis.utils.common import (
     apply_family_qc_mask,
-    container_pool_spec,
     families_for_analysis_unit,
     pool_containers,
     pool_containers_streaming,
@@ -697,7 +696,7 @@ def test_streaming_pool_matches_eager_pool(channels_per_condition):
     eager = pool_containers(containers)
     # Loaders re-create identical containers, mimicking a per-condition reload.
     streamed = pool_containers_streaming(
-        [container_pool_spec(container) for container in containers],
+        [container_outline(container) for container in containers],
         [(lambda c=container: c) for container in containers],
     )
 

@@ -2,7 +2,7 @@
 # Every method is decoded on the same stratified folds of the children; the methods and
 # the pre-specified headline are defined in docs/methods.md.
 
-target: med_adhd_vs_ctrl
+# target defaults to the cohort's first comparison (--target overrides).
 
 embedding_models: [cbramod, labram, reve, luna, steegformer_large, steegformer_largev2]
 

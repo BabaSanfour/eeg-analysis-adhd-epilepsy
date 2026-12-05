@@ -34,7 +34,11 @@ from coco_pipe.utils import resolve_n_jobs, slug, stable_hash
 from joblib import Parallel, delayed, parallel_backend
 from threadpoolctl import threadpool_info
 
-from eeg_adhd_epilepsy.analysis.dataset import build_dataset, cap_windows_per_child, match_groups
+from eeg_adhd_epilepsy.analysis.dataset import (
+    build_dataset,
+    cap_windows_per_child,
+    match_groups,
+)
 from eeg_adhd_epilepsy.analysis.utils.common import (
     apply_family_qc_mask,
     families_for_analysis_unit,
@@ -166,18 +170,6 @@ def _collect_scope_fit_requests(
                 )
             )
     return requests
-
-
-def _children_in_all(containers: list[DataContainer], subject_col: str) -> list[DataContainer]:
-    """Each container restricted to the children present in all of them."""
-    children = [set(np.asarray(c.coords[subject_col]).astype(str)) for c in containers]
-    common = set.intersection(*children)
-    return [
-        c.isel(
-            obs=np.flatnonzero(np.isin(np.asarray(c.coords[subject_col]).astype(str), list(common)))
-        )
-        for c in containers
-    ]
 
 
 def _get_base_container(
@@ -393,7 +385,7 @@ def execute_analysis_mode(
                     for cond in args.conditions
                 ]
                 pooled_container = match_groups(
-                    pool_containers(_children_in_all(sources, args.subject_col)),
+                    pool_containers(sources),
                     args.group_filters,
                     getattr(args, "match_covariates", None),
                     pooled=True,

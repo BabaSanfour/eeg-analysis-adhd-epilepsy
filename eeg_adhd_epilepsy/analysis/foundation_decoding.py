@@ -7,6 +7,7 @@ import argparse
 import gc
 import logging
 from collections.abc import Iterator
+from copy import copy
 from pathlib import Path
 from typing import Any
 
@@ -24,11 +25,15 @@ from coco_pipe.decoding import (
     read_sweep,
     redact_sensitive,
 )
+from coco_pipe.io import DataContainer, container_outline
 from coco_pipe.utils import slug
 
-from eeg_adhd_epilepsy.analysis.dataset import build_dataset
+from eeg_adhd_epilepsy.analysis.dataset import (
+    build_dataset,
+    match_groups,
+    pool_matched_containers_streaming,
+)
 from eeg_adhd_epilepsy.analysis.utils.common import (
-    container_pool_spec,
     pool_containers_streaming,
     require_config,
 )
@@ -434,22 +439,35 @@ def _iter_foundation_unit_batches(
         spec = get_foundation_model_spec(model_key)
         provenance = foundation_provenance(model_cfg, spec, config_hash=cfg_hash)
 
-        pool_specs: list[dict[str, Any]] = []
+        matched = bool(config.get("matched", False))
+        match_pooled = matched and run_pooled and len(conditions) > 1
+        effective_args = copy(loader_args)
+        if match_pooled:
+            effective_args.matched = False
+
+        pool_outlines: list[DataContainer] = []
         pool_loaders: list[Any] = []
         for condition in conditions:
-            container = build_dataset(loader_args, metadata, condition, target_col=None)
+            loaded = build_dataset(effective_args, metadata, condition, target_col=None)
             if run_pooled and len(conditions) > 1:
-                pool_specs.append(container_pool_spec(container))
+                pool_outlines.append(container_outline(loaded))
                 pool_loaders.append(
-                    lambda args=loader_args, cond=condition: build_dataset(
+                    lambda args=effective_args, cond=condition: build_dataset(
                         args, metadata, cond, target_col=None
                     )
                 )
             if not pooled_only:
+                scope_container = (
+                    match_groups(
+                        loaded, effective_args.group_filters, effective_args.match_covariates
+                    )
+                    if match_pooled
+                    else loaded
+                )
                 yield _foundation_scope_units(
                     condition,
                     model_cfg,
-                    container,
+                    scope_container,
                     spec,
                     provenance,
                     evals=evals,
@@ -458,10 +476,21 @@ def _iter_foundation_unit_batches(
                     derivative_root=derivative_root,
                     failures=failures,
                 )
-            del container
+                del scope_container
+            del loaded
             gc.collect()
-        if len(pool_specs) > 1:
-            pooled = pool_containers_streaming(pool_specs, pool_loaders)
+        if len(pool_outlines) > 1:
+            pooled = (
+                pool_matched_containers_streaming(
+                    pool_outlines,
+                    pool_loaders,
+                    group_filters=effective_args.group_filters,
+                    covariates=effective_args.match_covariates,
+                    subject_col=str(config["subject_col"]),
+                )
+                if match_pooled
+                else pool_containers_streaming(pool_outlines, pool_loaders)
+            )
             yield _foundation_scope_units(
                 "pooled",
                 model_cfg,
@@ -475,7 +504,7 @@ def _iter_foundation_unit_batches(
                 failures=failures,
             )
             del pooled
-        del pool_specs, pool_loaders
+        del pool_outlines, pool_loaders
         gc.collect()
 
 

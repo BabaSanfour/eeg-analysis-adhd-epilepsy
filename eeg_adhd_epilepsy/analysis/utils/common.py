@@ -6,12 +6,11 @@ dimensionality reduction.  Nothing in this module is pipeline-specific.
 
 from __future__ import annotations
 
-import gc
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
-from coco_pipe.io import DataContainer
+from coco_pipe.io import DataContainer, concat_streaming
 from coco_pipe.io.quality import group_labels
 
 # ---------------------------------------------------------------------------
@@ -119,31 +118,6 @@ def apply_unit_qc(
 # ---------------------------------------------------------------------------
 
 
-def _common_non_obs_coords(
-    dims: tuple[str, ...],
-    coords_list: list[dict[str, Any]],
-) -> dict[str, list]:
-    """Per non-obs dim, the coord values shared by every input (first-input order)."""
-    common: dict[str, list] = {}
-    for dim in dims:
-        if dim == "obs" or dim not in coords_list[0]:
-            continue
-        shared = set(coords_list[0][dim])
-        for coords in coords_list[1:]:
-            shared &= set(coords[dim])
-        common[dim] = [value for value in coords_list[0][dim] if value in shared]
-    return common
-
-
-def _align_non_obs(container: DataContainer, common: dict[str, list]) -> DataContainer:
-    """Subset ``container`` down to the shared non-obs coordinates."""
-    aligned = container
-    for dim, values in common.items():
-        if len(values) < len(aligned.coords[dim]):
-            aligned = aligned.select(**{dim: values})
-    return aligned
-
-
 def _pooled_meta(metas: list[dict[str, Any]]) -> dict[str, Any]:
     """Sampling rate and units shared by the inputs, plus their merged family-QC bad ids."""
     group_by_values = {
@@ -188,90 +162,13 @@ def pool_containers(containers: list[DataContainer]) -> DataContainer:
     return pooled
 
 
-def container_pool_spec(container: DataContainer) -> dict[str, Any]:
-    """Capture what :func:`pool_containers_streaming` needs *except* the X payload.
-
-    Lets a caller release a scope container's (large) data array while keeping the
-    small coords/ids/meta used to size and label the pooled result, so pooling can
-    reload each condition's X one at a time instead of holding them all at once.
-    """
-    obs_axis = container.dims.index("obs")
-    return {
-        "dims": container.dims,
-        "shape": tuple(container.X.shape),
-        "dtype": container.X.dtype,
-        "n_obs": int(container.X.shape[obs_axis]),
-        "coords": dict(container.coords),
-        "y": container.y,
-        "ids": container.ids,
-        "meta": container.meta,
-    }
-
-
-def _pool_shell(spec: dict[str, Any], common: dict[str, list]) -> DataContainer:
-    """A zero-storage stand-in: obs coords + shared non-obs dim coords, no payload."""
-    dims = spec["dims"]
-    n_obs = spec["n_obs"]
-    coords_spec = spec["coords"]
-    shape = list(spec["shape"])
-    for dim, values in common.items():
-        # Mirror _align_non_obs: the payload is only subset (and thus resized)
-        # when the shared set is strictly smaller than this input's dim coord.
-        if dim in coords_spec and len(values) < len(coords_spec[dim]):
-            shape[dims.index(dim)] = len(values)
-    coords: dict[str, Any] = {
-        key: np.asarray(values)
-        for key, values in spec["coords"].items()
-        if key not in dims and np.ndim(values) == 1 and len(values) == n_obs
-    }
-    for dim, values in common.items():
-        coords[dim] = np.asarray(values)
-    # broadcast_to gives a correct-shape, zero-storage view, so concat allocates
-    # exactly one pooled-size array below — which we then fill in place.
-    shell_x = np.broadcast_to(np.zeros((), spec["dtype"]), tuple(shape))
-    return DataContainer(
-        X=shell_x, dims=dims, coords=coords, y=spec["y"], ids=spec["ids"], meta=spec["meta"]
-    )
-
-
 def pool_containers_streaming(
-    specs: list[dict[str, Any]],
+    outlines: list[DataContainer],
     loaders: list[Callable[[], DataContainer]],
 ) -> DataContainer:
-    """Memory-frugal :func:`pool_containers`: fill one buffer via per-condition reloads.
-
-    *specs* (from :func:`container_pool_spec`) size and label the pooled container
-    without its X; *loaders* re-read each condition's full data one at a time to
-    fill the single buffer that :meth:`DataContainer.concat` allocates from the
-    zero-storage shells. Peak host memory is ~one condition plus the pooled result
-    rather than every condition at once. The output equals
-    ``pool_containers([...])`` over the same conditions.
-    """
-    if not specs or len(specs) != len(loaders):
-        raise ValueError("pool_containers_streaming needs matching, non-empty specs and loaders.")
-    common = _common_non_obs_coords(specs[0]["dims"], [spec["coords"] for spec in specs])
-    pooled = DataContainer.concat([_pool_shell(spec, common) for spec in specs])
-
-    obs_axis = specs[0]["dims"].index("obs")
-    offset = 0
-    refreshed: dict[str, np.ndarray] = {}
-    for index, loader in enumerate(loaders):
-        aligned = _align_non_obs(loader(), common)
-        n_obs = aligned.X.shape[obs_axis]
-        pooled.X[offset : offset + n_obs] = aligned.X
-        if index == 0:
-            # Refresh non-obs coords from the first *aligned, real* container so any
-            # auxiliary (e.g. per-channel) coords match the subset payload exactly.
-            for key, values in aligned.coords.items():
-                array = np.asarray(values)
-                if not (array.ndim == 1 and len(array) == n_obs):
-                    refreshed[key] = array
-        offset += n_obs
-        del aligned
-        gc.collect()
-
-    pooled = pooled.replace(coords={**pooled.coords, **refreshed})
-    pooled.meta = {**dict(pooled.meta), **_pooled_meta([spec["meta"] for spec in specs])}
+    """Memory-frugal :func:`pool_containers` via :func:`coco_pipe.io.concat_streaming`."""
+    pooled = concat_streaming(outlines, loaders, join="inner")
+    pooled.meta = {**dict(pooled.meta), **_pooled_meta([outline.meta for outline in outlines])}
     return pooled
 
 
@@ -279,7 +176,6 @@ __all__ = [
     "apply_family_qc_mask",
     "apply_unit_qc",
     "qc_keys",
-    "container_pool_spec",
     "families_for_analysis_unit",
     "pool_containers",
     "pool_containers_streaming",

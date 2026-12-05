@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from coco_pipe.io.quality import GROUP_BY_COLUMN, run_qc
 from coco_pipe.io.utils import load_participants_tsv
 from coco_pipe.utils import resolve_n_jobs
 
-from eeg_adhd_epilepsy.analysis.utils.common import qc_keys
+from eeg_adhd_epilepsy.analysis.utils.common import pool_containers_streaming, qc_keys
 from eeg_adhd_epilepsy.io.bids import (
     DerivativeStage,
     get_derivative_root,
@@ -254,11 +254,7 @@ def filter_cohort_container(
     min_windows_per_child: int | None = None,
 ) -> DataContainer:
     """Select the configured cohort from a metadata-enriched container: the group and
-    stratum filters, then each child's first recording, then (``min_windows_per_child``)
-    per child and condition, keeping a child's rows in conditions where it has at least
-    that many windows (e.g. a child with 2 EO and 4 EC windows drops EO and keeps EC),
-    then (``matched``) the groups matched on ``covariates`` (see
-    :func:`match_covariates`)."""
+    stratum filters, then each child's first recording, then :func:`eligible_rows`."""
     keep = group_index(container, group_filters) >= 0
     for column, values in zip(filter_col, filter_val):
         if values:
@@ -267,9 +263,14 @@ def filter_cohort_container(
                 [str(value) for value in values],
             )
     container = keep_first_recording(container.isel(obs=np.flatnonzero(keep)))
-    if min_windows_per_child:
-        container = drop_children_with_few_windows(container, int(min_windows_per_child))
-    return match_groups(container, group_filters, covariates) if matched else container
+    rows = eligible_rows(
+        container,
+        min_windows_per_child=min_windows_per_child,
+        matched=matched,
+        group_filters=group_filters,
+        covariates=covariates,
+    )
+    return container.isel(obs=rows)
 
 
 def drop_children_with_few_windows(container: DataContainer, min_windows: int) -> DataContainer:
@@ -335,11 +336,24 @@ def match_groups(
 
     coco-pipe's ``balance`` keeps, in every cell of condition x covariates, a random draw of
     the larger group the size of the smaller one; a child's rows of a condition go together.
-    ``pooled``: the container holds both conditions of each child, matched once with the
-    child's EO and EC rows as one unit (cells of the covariates only).
+    ``pooled``: keep only the children present in every condition in the container, then match
+    once with each child's conditions as one unit (cells of the covariates only).
     """
     if not group_filters or len(group_filters) < 2:
         raise ValueError("Matching needs a cohort with two groups (group_filters).")
+    if container.X.shape[0] == 0:
+        raise ValueError("No observations remain to match.")
+    if pooled and "condition" in container.coords:
+        conditions = np.asarray(container.coords["condition"]).astype(str)
+        unique_conditions = set(conditions)
+        if len(unique_conditions) > 1:
+            subjects = np.asarray(container.coords["subject"]).astype(str)
+            common = set.intersection(
+                *(set(subjects[conditions == cond]) for cond in unique_conditions)
+            )
+            if not common:
+                raise ValueError("No children appear in all conditions for pooled matching.")
+            container = container.select(subject=sorted(common))
     names = match_covariates(group_filters, covariates)
     coords = {**container.coords, "_group": group_index(container, group_filters)}
     for name in names:
@@ -357,9 +371,70 @@ def match_groups(
         groups=["subject", *by_condition],
         random_state=random_state,
     )
+    added = {"_group", *(f"_{name}" for name in names)}
     return matched.replace(
-        coords={key: value for key, value in matched.coords.items() if not key.startswith("_")}
+        coords={key: value for key, value in matched.coords.items() if key not in added}
     )
+
+
+def children_in_all(
+    containers: Sequence[DataContainer], subject_col: str = "subject"
+) -> list[DataContainer]:
+    """Each container restricted to the children present in all of them."""
+    if not containers:
+        return []
+    common = sorted(
+        set.intersection(*(set(np.asarray(c.coords[subject_col]).astype(str)) for c in containers))
+    )
+    if not common:
+        raise ValueError("No children appear in all inputs.")
+    return [c.select(**{subject_col: common}) for c in containers]
+
+
+def pool_matched_containers_streaming(
+    outlines: list[DataContainer],
+    loaders: list[Callable[[], DataContainer]],
+    *,
+    group_filters: list[dict[str, list[Any]]],
+    covariates: list[str] | None = None,
+    subject_col: str = "subject",
+    random_state: int = 0,
+) -> DataContainer:
+    """Stream-pool unmatched condition outlines after matching children with all
+    conditions once on the pooled set (each child's conditions kept together)."""
+    if any(outline.X.shape[0] == 0 for outline in outlines):
+        raise ValueError("No children appear in all conditions for pooled matching.")
+    matched = match_groups(
+        DataContainer.concat(outlines),
+        group_filters,
+        covariates,
+        random_state=random_state,
+        pooled=True,
+    )
+    selected = sorted(set(np.asarray(matched.coords[subject_col]).astype(str)))
+    kept_outlines = [outline.select(**{subject_col: selected}) for outline in outlines]
+    return pool_containers_streaming(kept_outlines, loaders)
+
+
+def eligible_rows(
+    container: DataContainer,
+    *,
+    min_windows_per_child: int | None = None,
+    matched: bool = False,
+    group_filters: list[dict[str, list[Any]]] | None = None,
+    covariates: list[str] | None = None,
+    pooled: bool = False,
+) -> np.ndarray:
+    """Row positions of ``container`` kept after ``min_windows_per_child`` and, when
+    ``matched``, group matching."""
+    tagged = container.replace(
+        coords={**container.coords, "_row_pos": np.arange(container.X.shape[0], dtype=int)}
+    )
+    if min_windows_per_child:
+        tagged = drop_children_with_few_windows(tagged, int(min_windows_per_child))
+    if matched:
+        tagged = match_groups(tagged, group_filters, covariates, pooled=pooled)
+    return np.asarray(tagged.coords["_row_pos"], dtype=int)
 
 
 def matched_draw(

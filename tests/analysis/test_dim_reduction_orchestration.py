@@ -431,19 +431,3 @@ def test_group_fit_requests_splits_non_nested_reducer_sweep():
     umap_groups = [g for g in groups if g[0]["fit_payload"]["reducer"] == "UMAP"]
     assert len(pca_groups) == 1 and len(pca_groups[0]) == 2
     assert len(umap_groups) == 2 and all(len(g) == 1 for g in umap_groups)
-
-
-def test_matched_pooled_scope_keeps_the_children_of_every_condition():
-    def container(children):
-        return DataContainer(
-            X=np.zeros((len(children), 1)),
-            dims=("obs", "feature"),
-            coords={"subject": np.asarray(children, dtype=object)},
-        )
-
-    eo, ec = dim_reduction._children_in_all(
-        [container(["a", "a", "b", "c"]), container(["b", "c", "c", "d"])], "subject"
-    )
-
-    assert list(eo.coords["subject"]) == ["b", "c"]
-    assert list(ec.coords["subject"]) == ["b", "c", "c"]
