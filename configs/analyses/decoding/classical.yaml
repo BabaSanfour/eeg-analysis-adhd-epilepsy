@@ -63,7 +63,6 @@ models:
       - descriptor
     params:
       solver: lbfgs
-      class_weight: balanced
       max_iter: 2000
     grid:
       alpha: [100.0, 10.0, 1.0, 0.1]
@@ -76,8 +75,14 @@ models:
       - descriptor
     params:
       n_estimators: 300
-      class_weight: balanced
       n_jobs: 1
+
+# Each child counts once within its class in every training fold, however many windows it
+# has (coco-pipe's sample_weight="group"); the weights balance the classes, so no class_weight.
+sample_weight: group
+
+# At the epoch representation, keep the children with at least this many windows in a condition.
+min_windows_per_child: 3
 
 cv:
   n_splits: 5

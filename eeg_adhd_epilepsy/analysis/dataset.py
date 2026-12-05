@@ -128,7 +128,11 @@ def read_consolidated_epochs(
     The file stores volts; ``units`` scales the data (e.g. ``"uV"`` multiplies by ``1e6``).
     The ``participants.tsv`` columns of the epochs' dataset are attached as they are now.
     """
-    scale = _VOLT_SCALES[units or "V"]
+    unit = units or "V"
+    if unit not in _VOLT_SCALES:
+        allowed = ", ".join(_VOLT_SCALES)
+        raise ValueError(f"Unknown voltage unit {unit!r}; expected one of: {allowed}.")
+    scale = _VOLT_SCALES[unit]
     container = DataContainer.load(path)
     if subjects:
         container = container.select(subject=list(subjects))
@@ -251,8 +255,10 @@ def filter_cohort_container(
 ) -> DataContainer:
     """Select the configured cohort from a metadata-enriched container: the group and
     stratum filters, then each child's first recording, then (``min_windows_per_child``)
-    the children with at least that many windows in each condition, then (``matched``)
-    the groups matched on ``covariates`` (see :func:`match_covariates`)."""
+    per child and condition, keeping a child's rows in conditions where it has at least
+    that many windows (e.g. a child with 2 EO and 4 EC windows drops EO and keeps EC),
+    then (``matched``) the groups matched on ``covariates`` (see
+    :func:`match_covariates`)."""
     keep = group_index(container, group_filters) >= 0
     for column, values in zip(filter_col, filter_val):
         if values:

@@ -80,19 +80,20 @@ def _log_enumeration_failures(
         return
 
     reason_counts = Counter(str(item.get("reason", "unknown")) for item in failures)
+    summary_path = derivative_root / "runs" / "run_summary.json"
     if unit_count == 0:
         LOGGER.warning(
             "No classical decoding units were enumerated; %d skip/failure record(s) "
-            "will be written to %s.",
+            "will be written to %s ('skipped').",
             len(failures),
-            derivative_root / "failures.csv",
+            summary_path,
         )
     else:
         LOGGER.info(
             "Classical decoding enumeration skipped %d candidate(s); details will be "
-            "written to %s.",
+            "written to %s ('skipped').",
             len(failures),
-            derivative_root / "failures.csv",
+            summary_path,
         )
 
     log_reason = LOGGER.warning if unit_count == 0 else LOGGER.info
@@ -143,8 +144,8 @@ def _nonfinite_unit_diagnostic(
 
     Descriptor loading purges non-finite rows, so reaching this guard indicates
     that a later per-unit operation created missing values.  Keep the record
-    compact enough for ``failures.csv`` while retaining representative feature
-    and sample identities for targeted investigation.
+    compact enough for ``runs/run_summary.json`` (``"skipped"``) while retaining
+    representative feature and sample identities for targeted investigation.
     """
     nonfinite = ~np.isfinite(X)
     if not nonfinite.any():
@@ -749,16 +750,7 @@ def run(config: dict[str, Any]) -> Path:
                 failures,
                 config=config,
                 output_root=derivative_root,
-                results_filename="sweep_results.csv",
                 primary_mask=_classical_primary_mask,
-                leaderboard_group_fields=(
-                    "scope",
-                    "target",
-                    "analysis_mode",
-                    "selection_mode",
-                    "transform",
-                    "reduction_mode",
-                ),
                 reallocate_inner_jobs=True,
                 frame_post=lambda frame: (
                     correct_sweep_pvalues(frame) if "p_value" in frame else frame

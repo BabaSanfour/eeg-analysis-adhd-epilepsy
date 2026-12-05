@@ -1,8 +1,16 @@
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
-from coco_pipe.decoding import ExperimentResult, Sweep
+from coco_pipe.decoding import (
+    ClassicalModelConfig,
+    CVConfig,
+    DecodingUnit,
+    ExperimentConfig,
+    execute_decoding_sweep,
+    read_sweep,
+)
 from coco_pipe.io.quality import QCResult, SubjectDropRecord
 from coco_pipe.report import (
     best_rows,
@@ -115,93 +123,97 @@ def test_alignment_diagnostics_requires_explicit_schema(tmp_path):
         )
 
 
-def _synthetic_result(*, accuracy=0.62, model="logreg"):
-    return ExperimentResult(
+def _run_sweep(
+    root,
+    unit_specs,
+    *,
+    failures=(),
+    metrics=("accuracy", "balanced_accuracy"),
+):
+    rng = np.random.default_rng(7)
+    groups = np.repeat([f"g{i}" for i in range(6)], 2)
+    y = np.repeat([0, 0, 0, 1, 1, 1], 2)
+    base_X = rng.normal(size=(len(y), 2))
+    base_X[:, 0] += 1.5 * y
+    meta = pd.DataFrame(
         {
-            model: {
-                "metrics": {
-                    "accuracy": {
-                        "mean": accuracy,
-                        "std": 0.02,
-                        "folds": [accuracy - 0.02, accuracy, accuracy + 0.02],
-                    },
-                    "balanced_accuracy": {
-                        "mean": accuracy - 0.01,
-                        "std": 0.02,
-                        "folds": [accuracy - 0.03, accuracy - 0.01, accuracy + 0.01],
-                    },
-                },
-                "predictions": [],
-                "diagnostics": [],
-                "metadata": [],
-                "statistical_assessment": [],
-                "importances": {
-                    "mean": [0.3, 0.2],
-                    "std": [0.01, 0.02],
-                    "raw": [[0.3, 0.2], [0.31, 0.18], [0.29, 0.22]],
-                    "feature_names": [
-                        "Fp1_mean_log_abs_alpha",
-                        "Fz_mean_entropy",
-                    ],
-                },
-            }
-        },
-        meta={"task": "classification", "n_samples": 30, "n_features": 2},
-    )
-
-
-def _write_sweep(root, fit_results, records):
-    root.mkdir(parents=True, exist_ok=True)
-    by_table = {}
-    for fit_id, result in fit_results.items():
-        for name, frame in result.to_tables().items():
-            if not frame.empty:
-                by_table.setdefault(name, []).append(frame.assign(fit=fit_id))
-    for name, frames in by_table.items():
-        pd.concat(frames, ignore_index=True, sort=False).to_parquet(
-            root / f"{name}.parquet", index=False
-        )
-    return Sweep(root, pd.DataFrame(records), "SUCCESS")
-
-
-def _foundation_records():
-    records = []
-    fit_results = {}
-    for target in ("adhd", "medication"):
-        for model_key in ("labram", "cbramod"):
-            for train_mode in ("linear_probe", "full", "lora"):
-                fit_id = f"artifacts/fits/{target}_{model_key}_{train_mode}"
-                fit_results[fit_id] = _synthetic_result(
-                    accuracy=0.62,
-                    model=f"{model_key}_{train_mode}",
-                )
-                records.append(
-                    {
-                        "condition": "EO",
-                        "target": target,
-                        "model_key": model_key,
-                        "train_mode": train_mode,
-                        "primary": train_mode == "linear_probe",
-                        "model": f"{model_key}_{train_mode}",
-                        "status": "success",
-                        "accuracy_mean": 0.62,
-                        "balanced_accuracy_mean": 0.6,
-                        "f1_mean": 0.61,
-                        "roc_auc_mean": 0.7,
-                        "fit": fit_id,
-                    }
-                )
-    records.append(
-        {
-            "condition": "EO",
-            "target": "adhd",
-            "model_key": "eegpt",
-            "train_mode": "lora",
-            "status": "skipped",
-            "reason": "unsupported",
+            "sample_id": [f"s{i}" for i in range(len(y))],
+            "group_id": groups,
+            "Subject": groups,
+            "Session": ["01"] * len(y),
         }
     )
-    return records, fit_results
+    units = []
+    for idx, spec in enumerate(unit_specs):
+        stem = spec["stem"]
+        model_name = spec.get("model", "logreg")
+        cfg = ExperimentConfig(
+            task="classification",
+            tag=stem,
+            random_state=42,
+            models={
+                model_name: ClassicalModelConfig(
+                    estimator="LogisticRegression",
+                    params={"max_iter": 200},
+                )
+            },
+            cv=CVConfig(
+                strategy="stratified_group_kfold",
+                n_splits=2,
+                shuffle=True,
+                random_state=42,
+                group_key="group_id",
+            ),
+            metrics=list(metrics),
+            use_scaler=True,
+            n_jobs=1,
+            verbose=False,
+        )
+        units.append(
+            DecodingUnit(
+                experiment_config=cfg,
+                X=base_X + 0.05 * idx,
+                y=y,
+                output_dir=root / "artifacts" / "fits" / stem,
+                context=dict(spec["context"]),
+                run_config={"stem": stem, **spec["context"]},
+                groups=groups,
+                feature_names=spec.get(
+                    "feature_names", ["Fp1_mean_log_abs_alpha", "Fz_mean_entropy"]
+                ),
+                sample_ids=meta["sample_id"],
+                sample_metadata=meta,
+                include_p_values=False,
+            )
+        )
+    records, _ = execute_decoding_sweep(
+        units,
+        list(failures),
+        config={"n_jobs": 1},
+        output_root=root,
+    )
+    return records, read_sweep(root)
+
+
+def _foundation_unit_specs(model_keys=("labram", "cbramod")):
+    specs = []
+    for target in ("adhd", "medication"):
+        for model_key in model_keys:
+            for train_mode in ("full", "lora"):
+                specs.append(
+                    {
+                        "stem": f"{target}_{model_key}_{train_mode}",
+                        "model": f"{model_key}_{train_mode}",
+                        "context": {
+                            "condition": "EO",
+                            "target": target,
+                            "model_key": model_key,
+                            "train_mode": train_mode,
+                            "primary": train_mode == "full",
+                        },
+                    }
+                )
+    return specs
 
 
 def test_decoding_report_metric_priority_prefers_balanced_accuracy():
@@ -273,8 +285,21 @@ def test_decoding_report_cv_compatibility_detects_mismatches():
 
 def test_foundation_visual_report_uses_coco_pipe_comparisons(tmp_path):
     figures_dir = tmp_path / "figures"
-    records, fit_results = _foundation_records()
-    sweep = _write_sweep(tmp_path / "sweep", fit_results, records)
+    records, sweep = _run_sweep(
+        tmp_path / "sweep",
+        _foundation_unit_specs(),
+    )
+    records = [
+        *records,
+        {
+            "condition": "EO",
+            "target": "adhd",
+            "model_key": "eegpt",
+            "train_mode": "lora",
+            "status": "skipped",
+            "reason": "unsupported",
+        },
+    ]
     output = generate_foundation_decoding_report(
         tmp_path / "visual.html",
         records,
@@ -295,8 +320,9 @@ def test_foundation_visual_report_uses_coco_pipe_comparisons(tmp_path):
     )
     html = output.read_text(encoding="utf-8")
     assert "Scientific Overview" in html
-    assert "Linear Probe Leaderboard" in html
-    assert "Linear Probe" in html
+    assert "Full Fine-Tuning Leaderboard" in html
+    assert "LoRA Leaderboard" in html
+    assert "Linear Probe Leaderboard" not in html
     assert "Training-Mode Comparison" in html
     assert "Foundation Capability Matrix" in html
     assert "Per-Result Diagnostics" in html
@@ -318,14 +344,12 @@ def test_foundation_comparison_aggregates_models_modes_and_capabilities(tmp_path
     bids_root = tmp_path / "BIDS"
     decoding_base = tmp_path / "scratch" / "derivatives" / "decoding"
     decoding_root = decoding_base / "dataset"
-    records, fit_results = _foundation_records()
     for model_key in ("labram", "cbramod"):
         run_root = decoding_root / f"foundation_{model_key}"
-        model_records = [record for record in records if record["model_key"] == model_key]
-        _write_sweep(run_root, fit_results, model_records)
-        (run_root / "runs").mkdir()
-        (run_root / "runs" / "sweep_runs.json").write_text(json.dumps(model_records))
-        pd.DataFrame(model_records).to_csv(run_root / "foundation_results.csv", index=False)
+        _run_sweep(
+            run_root,
+            _foundation_unit_specs(model_keys=(model_key,)),
+        )
         pd.DataFrame(
             [
                 {
@@ -351,13 +375,15 @@ def test_foundation_comparison_aggregates_models_modes_and_capabilities(tmp_path
     comparison_csv, report_path, capability_csv = outputs
     comparison = pd.read_csv(comparison_csv)
     assert set(comparison["model_key"]) == {"labram", "cbramod"}
-    assert set(comparison["train_mode"]) == {"linear_probe", "full", "lora"}
+    assert set(comparison["train_mode"]) == {"full", "lora"}
     assert set(comparison["run_variant"]) == {"foundation_labram", "foundation_cbramod"}
     assert capability_csv is not None
     capabilities = pd.read_csv(capability_csv)
     assert set(capabilities["model_key"]) == {"labram", "cbramod"}
     html = report_path.read_text(encoding="utf-8")
-    assert "Linear Probe Leaderboard" in html
+    assert "Full Fine-Tuning Leaderboard" in html
+    assert "LoRA Leaderboard" in html
+    assert "Linear Probe Leaderboard" not in html
     assert "Training-Mode Comparison" in html
     assert "Foundation Capability Matrix" in html
 
@@ -417,130 +443,124 @@ def test_decoding_summary_is_grouped_by_scope_and_analysis_plan(tmp_path):
 
 def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
     figures_dir = tmp_path / "figures"
-    fit_results = {"flat": _synthetic_result(accuracy=0.65)}
-    records = [
+    specs = [
         {
-            "scope": "EO_baseline",
-            "target": "adhd",
-            "status": "success",
-            "analysis_mode": "flat",
-            "unit_name": "all",
+            "stem": "flat",
             "model": "logreg_l1",
-            "selection_mode": "baseline",
-            "accuracy_mean": 0.65,
-            "accuracy_std": 0.03,
-            "fit": "flat",
-        },
-    ]
-    for sensor, accuracy in zip(
-        ("Fp1", "Fp2", "F3", "F4", "Cz"),
-        (0.56, 0.57, 0.58, 0.59, 0.60),
-    ):
-        fit_id = f"sensor_{sensor}"
-        fit_results[fit_id] = _synthetic_result(accuracy=accuracy)
-        records.append(
-            {
+            "context": {
                 "scope": "EO_baseline",
                 "target": "adhd",
-                "status": "success",
-                "analysis_mode": "sensor",
-                "unit_name": sensor,
-                "model": "logreg_l1",
+                "analysis_mode": "flat",
+                "unit_name": "all",
                 "selection_mode": "baseline",
-                "accuracy_mean": accuracy,
-                "fit": fit_id,
-            }
-        )
-    fit_results["sensor_fp1_sfs"] = _synthetic_result(accuracy=0.61)
-    records.append(
-        {
-            "scope": "EO_baseline",
-            "target": "adhd",
-            "status": "success",
-            "analysis_mode": "sensor",
-            "unit_name": "Fp1",
-            "model": "logreg_l1",
-            "selection_mode": "sfs",
-            "accuracy_mean": 0.61,
-            "fit": "sensor_fp1_sfs",
+            },
         }
-    )
-    for subfamily, sensor, accuracy in (
-        ("log_abs", "Fp1", 0.55),
-        ("log_abs", "Fp2", 0.57),
-        ("entropy", "Fp1", 0.61),
-        ("entropy", "Fp2", 0.63),
-    ):
-        fit_id = f"{subfamily}_{sensor}"
-        fit_results[fit_id] = _synthetic_result(accuracy=accuracy)
-        records.extend(
-            [
-                {
+    ]
+    for sensor in ("Fp1", "Fp2", "F3", "F4", "Cz"):
+        specs.append(
+            {
+                "stem": f"sensor_{sensor}",
+                "model": "logreg_l1",
+                "context": {
                     "scope": "EO_baseline",
                     "target": "adhd",
-                    "status": "success",
+                    "analysis_mode": "sensor",
+                    "unit_name": sensor,
+                    "selection_mode": "baseline",
+                },
+            }
+        )
+    specs.append(
+        {
+            "stem": "sensor_fp1_sfs",
+            "model": "logreg_l1",
+            "context": {
+                "scope": "EO_baseline",
+                "target": "adhd",
+                "analysis_mode": "sensor",
+                "unit_name": "Fp1",
+                "selection_mode": "sfs",
+            },
+        }
+    )
+    for subfamily, sensor in (
+        ("log_abs", "Fp1"),
+        ("log_abs", "Fp2"),
+        ("entropy", "Fp1"),
+        ("entropy", "Fp2"),
+    ):
+        specs.append(
+            {
+                "stem": f"sws_{subfamily}_{sensor}",
+                "model": "logreg_l1",
+                "context": {
+                    "scope": "EO_baseline",
+                    "target": "adhd",
                     "analysis_mode": "sensor_within_subfamily",
                     "unit_key": f"{subfamily}_{sensor}",
                     "unit_name": sensor,
                     "subfamily": subfamily,
-                    "model": "logreg_l1",
                     "selection_mode": "baseline",
-                    "accuracy_mean": accuracy,
-                    "fit": fit_id,
                 },
-                {
+            }
+        )
+    for subfamily in ("log_abs", "entropy"):
+        specs.append(
+            {
+                "stem": f"sub_{subfamily}",
+                "model": "logreg_l1",
+                "context": {
                     "scope": "EO_baseline",
                     "target": "adhd",
-                    "status": "success",
                     "analysis_mode": "subfamily",
-                    "unit_key": f"{subfamily}_{sensor}",
+                    "unit_key": subfamily,
                     "unit_name": subfamily,
                     "subfamily": subfamily,
-                    "model": "logreg_l1",
                     "selection_mode": "baseline",
-                    "accuracy_mean": accuracy,
-                    "fit": fit_id,
                 },
-            ]
+            }
         )
-    records.extend(
+    specs.extend(
         [
             {
-                "scope": "EO_baseline",
-                "target": "adhd",
-                "status": "success",
-                "analysis_mode": "descriptor",
-                "unit_key": "mean_log_abs_alpha",
-                "unit_name": "mean_log_abs_alpha",
+                "stem": "desc_alpha",
                 "model": "logreg_l1",
-                "selection_mode": "baseline",
-                "accuracy_mean": 0.59,
+                "context": {
+                    "scope": "EO_baseline",
+                    "target": "adhd",
+                    "analysis_mode": "descriptor",
+                    "unit_key": "mean_log_abs_alpha",
+                    "unit_name": "mean_log_abs_alpha",
+                    "selection_mode": "baseline",
+                },
             },
             {
-                "scope": "EO_baseline",
-                "target": "adhd",
-                "status": "success",
-                "analysis_mode": "descriptor_sensor",
-                "unit_key": "mean_log_abs_alpha_Fp1",
-                "unit_name": "mean_log_abs_alpha",
+                "stem": "desc_alpha_fp1",
                 "model": "logreg_l1",
-                "selection_mode": "baseline",
-                "accuracy_mean": 0.58,
+                "context": {
+                    "scope": "EO_baseline",
+                    "target": "adhd",
+                    "analysis_mode": "descriptor_sensor",
+                    "unit_key": "mean_log_abs_alpha_Fp1",
+                    "unit_name": "mean_log_abs_alpha",
+                    "selection_mode": "baseline",
+                },
             },
             {
-                "scope": "EO_baseline",
-                "target": "adhd",
-                "status": "success",
-                "analysis_mode": "descriptor_sensor",
-                "unit_key": "mean_log_abs_alpha_Fp2",
-                "unit_name": "mean_log_abs_alpha",
+                "stem": "desc_alpha_fp2",
                 "model": "logreg_l1",
-                "selection_mode": "baseline",
-                "accuracy_mean": 0.60,
+                "context": {
+                    "scope": "EO_baseline",
+                    "target": "adhd",
+                    "analysis_mode": "descriptor_sensor",
+                    "unit_key": "mean_log_abs_alpha_Fp2",
+                    "unit_name": "mean_log_abs_alpha",
+                    "selection_mode": "baseline",
+                },
             },
         ]
     )
-    sweep = _write_sweep(tmp_path / "sweep", fit_results, records)
+    records, sweep = _run_sweep(tmp_path / "sweep", specs, metrics=("accuracy",))
     output = generate_decoding_summary_report(
         tmp_path / "summary.html",
         records,
@@ -569,23 +589,21 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
 
 
 def test_classical_decoding_summary_uses_full_result_artifacts(tmp_path):
-    records = [
-        {
-            "scope": "EO_baseline",
-            "target": "adhd",
-            "status": "success",
-            "analysis_mode": "flat",
-            "unit_name": "all",
-            "model": "logreg",
-            "selection_mode": "baseline",
-            "accuracy_mean": 0.65,
-            "fit": "full_result",
-        }
-    ]
-    sweep = _write_sweep(
+    records, sweep = _run_sweep(
         tmp_path / "sweep",
-        {"full_result": _synthetic_result(accuracy=0.65)},
-        records,
+        [
+            {
+                "stem": "full_result",
+                "model": "logreg",
+                "context": {
+                    "scope": "EO_baseline",
+                    "target": "adhd",
+                    "analysis_mode": "flat",
+                    "unit_name": "all",
+                    "selection_mode": "baseline",
+                },
+            }
+        ],
     )
 
     report_path = generate_decoding_summary_report(
@@ -808,127 +826,163 @@ def test_head_to_head_report_includes_grouped_cv_signature(tmp_path):
     bids_root = tmp_path / "BIDS"
     decoding_base = tmp_path / "scratch" / "derivatives" / "decoding"
     result_root = decoding_base / "dataset" / "descriptors"
-    result_root.mkdir(parents=True)
-    pd.DataFrame(
-        [
-            {
-                "status": "success",
-                "input_mode": "descriptors",
-                "analysis_mode": "flat",
-                "selection_mode": "baseline",
-                "scope": "EO_baseline",
-                "target": "adhd",
-                "model": "logreg",
-                "balanced_accuracy_mean": 0.62,
-                "cv_strategy": "stratified_group_kfold",
-                "effective_n_splits": 5,
-                "cv_random_state": 42,
-                "cohort_signature": "abc123",
-            },
-            {
-                "status": "success",
-                "input_mode": "descriptors",
-                "analysis_mode": "flat",
-                "selection_mode": "baseline",
-                "scope": "EC_baseline",
-                "target": "adhd",
-                "model": "logreg",
-                "balanced_accuracy_mean": 0.6,
-                "cv_strategy": "stratified_group_kfold",
-                "effective_n_splits": 5,
-                "cv_random_state": 42,
-                "cohort_signature": "abc123",
-            },
-        ]
-    ).to_csv(result_root / "sweep_results.csv", index=False)
+    (result_root / "runs").mkdir(parents=True)
+    (result_root / "runs" / "sweep_runs.json").write_text(
+        json.dumps(
+            [
+                {
+                    "status": "success",
+                    "fit": "eo_flat",
+                    "input_mode": "descriptors",
+                    "analysis_mode": "flat",
+                    "selection_mode": "baseline",
+                    "scope": "EO_baseline",
+                    "target": "adhd",
+                    "model": "logreg",
+                    "balanced_accuracy_mean": 0.62,
+                    "cv_strategy": "stratified_group_kfold",
+                    "effective_n_splits": 5,
+                    "cv_random_state": 42,
+                    "cohort_signature": "abc123",
+                },
+                {
+                    "status": "success",
+                    "fit": "ec_flat",
+                    "input_mode": "descriptors",
+                    "analysis_mode": "flat",
+                    "selection_mode": "baseline",
+                    "scope": "EC_baseline",
+                    "target": "adhd",
+                    "model": "logreg",
+                    "balanced_accuracy_mean": 0.6,
+                    "cv_strategy": "stratified_group_kfold",
+                    "effective_n_splits": 5,
+                    "cv_random_state": 42,
+                    "cohort_signature": "abc123",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pd.DataFrame({"fit": []}).to_parquet(result_root / "folds.parquet")
     embedding_root = decoding_base / "dataset" / "foundation_embeddings"
-    embedding_root.mkdir(parents=True)
-    pd.DataFrame(
-        [
-            {
-                "status": "success",
-                "input_mode": "foundation_embeddings",
-                "analysis_mode": "flat",
-                "selection_mode": "baseline",
-                "scope": "EC_baseline",
-                "target": "adhd",
-                "model": "ridge",
-                "embedding_model_key": "cbramod",
-                "balanced_accuracy_mean": 0.66,
-                "cv_strategy": "stratified_group_kfold",
-                "effective_n_splits": 5,
-                "cv_random_state": 42,
-                "cohort_signature": "abc123",
-            },
-            {
-                "status": "success",
-                "input_mode": "foundation_embeddings",
-                "analysis_mode": "flat",
-                "selection_mode": "baseline",
-                "scope": "EC_baseline",
-                "target": "adhd",
-                "model": "ridge",
-                "embedding_model_key": "cbramod",
-                "transform": "leace",
-                "reduction_mode": "all_dimensions",
-                "balanced_accuracy_mean": 0.63,
-                "cv_strategy": "stratified_group_kfold",
-                "effective_n_splits": 5,
-                "cv_random_state": 42,
-                "cohort_signature": "abc123",
-            },
-            {
-                "status": "success",
-                "input_mode": "foundation_embeddings",
-                "analysis_mode": "flat",
-                "selection_mode": "baseline",
-                "scope": "EC_baseline",
-                "target": "adhd",
-                "model": "ridge",
-                "embedding_model_key": "labram",
-                "balanced_accuracy_mean": 0.71,
-                "cv_strategy": "stratified_group_kfold",
-                "effective_n_splits": 5,
-                "cv_random_state": 42,
-                "cohort_signature": "abc123",
-            },
-            {
-                "status": "success",
-                "input_mode": "foundation_embeddings",
-                "analysis_mode": "flat",
-                "selection_mode": "baseline",
-                "scope": "EC_baseline",
-                "target": "adhd",
-                "model": "ridge",
-                "embedding_model_key": "labram",
-                "transform": "leace",
-                "reduction_mode": "all_dimensions",
-                "balanced_accuracy_mean": 0.61,
-                "cv_strategy": "stratified_group_kfold",
-                "effective_n_splits": 5,
-                "cv_random_state": 42,
-                "cohort_signature": "abc123",
-            },
-        ]
-    ).to_csv(embedding_root / "sweep_results.csv", index=False)
+    (embedding_root / "runs").mkdir(parents=True)
+    (embedding_root / "runs" / "sweep_runs.json").write_text(
+        json.dumps(
+            [
+                {
+                    "status": "success",
+                    "fit": "eo_cbramod",
+                    "input_mode": "foundation_embeddings",
+                    "analysis_mode": "flat",
+                    "selection_mode": "baseline",
+                    "scope": "EO_baseline",
+                    "target": "adhd",
+                    "model": "ridge",
+                    "embedding_model_key": "cbramod",
+                    "balanced_accuracy_mean": 0.67,
+                    "cv_strategy": "stratified_group_kfold",
+                    "effective_n_splits": 5,
+                    "cv_random_state": 99,
+                    "cohort_signature": "abc123",
+                },
+                {
+                    "status": "success",
+                    "fit": "ec_cbramod_none",
+                    "input_mode": "foundation_embeddings",
+                    "analysis_mode": "flat",
+                    "selection_mode": "baseline",
+                    "scope": "EC_baseline",
+                    "target": "adhd",
+                    "model": "ridge",
+                    "embedding_model_key": "cbramod",
+                    "balanced_accuracy_mean": 0.66,
+                    "cv_strategy": "stratified_group_kfold",
+                    "effective_n_splits": 5,
+                    "cv_random_state": 42,
+                    "cohort_signature": "abc123",
+                },
+                {
+                    "status": "success",
+                    "fit": "ec_cbramod_leace",
+                    "input_mode": "foundation_embeddings",
+                    "analysis_mode": "flat",
+                    "selection_mode": "baseline",
+                    "scope": "EC_baseline",
+                    "target": "adhd",
+                    "model": "ridge",
+                    "embedding_model_key": "cbramod",
+                    "transform": "leace",
+                    "reduction_mode": "all_dimensions",
+                    "balanced_accuracy_mean": 0.63,
+                    "cv_strategy": "stratified_group_kfold",
+                    "effective_n_splits": 5,
+                    "cv_random_state": 42,
+                    "cohort_signature": "abc123",
+                },
+                {
+                    "status": "success",
+                    "fit": "ec_labram_none",
+                    "input_mode": "foundation_embeddings",
+                    "analysis_mode": "flat",
+                    "selection_mode": "baseline",
+                    "scope": "EC_baseline",
+                    "target": "adhd",
+                    "model": "ridge",
+                    "embedding_model_key": "labram",
+                    "balanced_accuracy_mean": 0.71,
+                    "cv_strategy": "stratified_group_kfold",
+                    "effective_n_splits": 5,
+                    "cv_random_state": 42,
+                    "cohort_signature": "abc123",
+                },
+                {
+                    "status": "success",
+                    "fit": "ec_labram_leace",
+                    "input_mode": "foundation_embeddings",
+                    "analysis_mode": "flat",
+                    "selection_mode": "baseline",
+                    "scope": "EC_baseline",
+                    "target": "adhd",
+                    "model": "ridge",
+                    "embedding_model_key": "labram",
+                    "transform": "leace",
+                    "reduction_mode": "all_dimensions",
+                    "balanced_accuracy_mean": 0.61,
+                    "cv_strategy": "stratified_group_kfold",
+                    "effective_n_splits": 5,
+                    "cv_random_state": 42,
+                    "cohort_signature": "abc123",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pd.DataFrame({"fit": []}).to_parquet(embedding_root / "folds.parquet")
+    # Direct foundation runs (even legacy linear_probe rows) are excluded from head-to-head.
     foundation_root = decoding_base / "dataset" / "foundation_linear"
-    foundation_root.mkdir(parents=True)
-    pd.DataFrame(
-        [
-            {
-                "status": "success",
-                "condition": "EO_baseline",
-                "target": "adhd",
-                "model_key": "labram",
-                "train_mode": "linear_probe",
-                "balanced_accuracy_mean": 0.67,
-                "cv_strategy": "stratified_group_kfold",
-                "effective_n_splits": 5,
-                "cv_random_state": 99,
-                "cohort_signature": "abc123",
-            }
-        ]
-    ).to_csv(foundation_root / "foundation_results.csv", index=False)
+    (foundation_root / "runs").mkdir(parents=True)
+    (foundation_root / "runs" / "sweep_runs.json").write_text(
+        json.dumps(
+            [
+                {
+                    "status": "success",
+                    "fit": "eo_labram_linear",
+                    "condition": "EO_baseline",
+                    "target": "adhd",
+                    "model_key": "labram",
+                    "train_mode": "linear_probe",
+                    "balanced_accuracy_mean": 0.67,
+                    "cv_strategy": "stratified_group_kfold",
+                    "effective_n_splits": 5,
+                    "cv_random_state": 42,
+                    "cohort_signature": "abc123",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    pd.DataFrame({"fit": []}).to_parquet(foundation_root / "folds.parquet")
     for model_key in ("cbramod", "labram"):
         diagnostics_root = (
             get_results_root(bids_root, ResultStage.VARIANCE_DIAGNOSTICS) / "base" / slug(model_key)
@@ -996,7 +1050,6 @@ def test_head_to_head_report_includes_grouped_cv_signature(tmp_path):
     assert set(comparison["comparison_family"]) == {
         "descriptor_flat_baseline",
         "foundation_embedding_flat_baseline",
-        "foundation_linear_probe",
     }
     assert "stratified_group_kfold" in comparison.loc[0, "cv_signature"]
     assert comparison.loc[0, "cohort_signature"] == "abc123"
@@ -1026,9 +1079,9 @@ def test_head_to_head_report_includes_grouped_cv_signature(tmp_path):
 
 
 def test_head_to_head_ignores_empty_failed_sweep(tmp_path):
-    failed_root = tmp_path / "BIDS" / "derivatives" / "decoding" / "dataset" / "descriptors"
-    failed_root.mkdir(parents=True)
-    (failed_root / "sweep_results.csv").write_text("", encoding="utf-8")
+    failed_root = tmp_path / "results" / "decoding" / "dataset" / "descriptors"
+    (failed_root / "runs").mkdir(parents=True)
+    (failed_root / "runs" / "sweep_runs.json").write_text("[]", encoding="utf-8")
     assert (
         generate_head_to_head_report(
             bids_root=tmp_path / "BIDS",

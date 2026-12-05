@@ -7,7 +7,7 @@
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 
 # Run once after the complete stage-17 array. It writes the all-mode foundation
-# comparison, then adds direct linear probes to the broader decoding comparison.
+# comparison and refreshes the cohort head-to-head comparison report.
 
 set -euo pipefail
 PROJECT_ROOT=${PROJECT_ROOT:-$PWD}

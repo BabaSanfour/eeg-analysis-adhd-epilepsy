@@ -52,12 +52,21 @@ status=0
 pids=()
 for _ in $(seq 1 "$PACK"); do slot & pids+=($!); done
 for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-# Each node records its finish under $queue/done; only once all $pack_nodes nodes of the
-# array have finished does one node claim $queue atomically with mv and remove it, so early
-# finishers never clear the queue while other nodes are still running or pending.
-touch "$queue/done/$pack_node"
-done_nodes=("$queue/done"/*)
-if (( ${#done_nodes[@]} >= pack_nodes )) && mv "$queue" "$queue.rm" 2>/dev/null; then
-    rm -rf "$queue.rm"
+# Each node records its finish under $queue/done (or $queue/failed if any task failed).
+# Only once every node of the array has succeeded does one node claim $queue atomically
+# with mv and remove it, so early finishers never clear the queue while other nodes are
+# still running and failures keep the queue for inspection.
+shopt -s nullglob
+if (( status == 0 )); then
+    touch "$queue/done/$pack_node"
+    done_nodes=("$queue/done"/*)
+    if [[ ! -d $queue/failed ]] \
+        && (( ${#done_nodes[@]} >= pack_nodes )) \
+        && mv "$queue" "$queue.rm" 2>/dev/null; then
+        rm -rf "$queue.rm"
+    fi
+else
+    mkdir -p "$queue/failed"
+    touch "$queue/failed/$pack_node"
 fi
 exit $status

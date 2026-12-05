@@ -49,7 +49,6 @@ _NON_SCIENTIFIC_HASH_KEYS = frozenset(
         "detailed_unit_report_modes",
         "foundation_report_sections",
         "write_shared_comparison_report",
-        "save",
     }
 )
 

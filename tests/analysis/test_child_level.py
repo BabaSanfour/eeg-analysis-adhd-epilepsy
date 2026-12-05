@@ -86,11 +86,11 @@ def test_run_scores_each_method_on_every_child_with_its_inputs(child_run):
     assert np.allclose(weights.groupby("child")["attention"].sum(), 1.0, atol=1e-5)
 
     # every model is a decoding unit, resumed on a rerun with the same scores
-    sweep = pd.read_csv(root / "sweep_results.csv")
+    sweep = read_sweep(root).results
     assert len(sweep) == 18 and (sweep["status"] == "success").all()
     scores = pd.read_csv(root / "scores.csv", index_col="child")
     assert child_level.run(child_run) == root
-    resumed = pd.read_csv(root / "sweep_results.csv")
+    resumed = read_sweep(root).results
     assert (resumed["reason"] == "resumed").all()
     pd.testing.assert_frame_equal(pd.read_csv(root / "scores.csv", index_col="child"), scores)
 
@@ -111,14 +111,17 @@ def test_a_failed_model_is_left_out_and_the_run_finishes(child_run, monkeypatch)
     assert "stack|EO+EC+diff|embeddings" in left_out  # so does stacking
     assert "mean|EO|m" in summary and "attention|EO+EC|m" in summary
     # a rerun that fails leaves old rows in the tables: the sweep record says not to use them
-    fit = "artifacts/fits/fit_mean-EO-m"
     runs_path = root / "runs" / "sweep_runs.json"
     records = json.loads(runs_path.read_text())
+    fit = next(record["fit"] for record in records if record.get("unit_name") == "mean|EO|m")
     for record in records:
         if record.get("fit") == fit:
             record |= {"status": "failed", "reason": "MemoryError"}
     runs_path.write_text(json.dumps(records))
-    assert child_level.unit_scores(read_sweep(root), fit) == (None, "MemoryError")
+    sweep = read_sweep(root)
+    assert child_level.unit_scores(sweep, fit) == (None, "MemoryError")
+    out_dir = next(r["output_dir"] for r in records if r.get("unit_name") == "mean|EO|m")
+    assert child_level._fit_id(sweep, out_dir) == fit
 
 
 def test_a_score_of_one_class_is_left_out_of_the_summary():

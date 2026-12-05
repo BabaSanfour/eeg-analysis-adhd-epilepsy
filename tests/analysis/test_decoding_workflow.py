@@ -30,7 +30,8 @@ def test_classical_empty_sweep_logging_summarizes_failures(tmp_path, caplog):
 
     assert "No classical decoding units were enumerated" in caplog.text
     assert "Enumeration skip x2: ValueError: not enough classes" in caplog.text
-    assert str(tmp_path / "failures.csv") in caplog.text
+    assert str(tmp_path / "runs" / "run_summary.json") in caplog.text
+    assert "skipped" in caplog.text
 
 
 def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkeypatch):
@@ -105,7 +106,8 @@ def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkey
     }
     output = decoding.run(config)
     assert (output / "_SUCCESS").exists()
-    assert (output / "sweep_results.csv").exists()
+    assert not (output / "sweep_results.csv").exists()
+    assert not (output / "failures.csv").exists()
     for table in ("predictions.parquet", "folds.parquet", "importances.parquet", "stats.parquet"):
         assert (output / table).is_file()
     assert not (output / "artifacts").exists()
@@ -119,16 +121,14 @@ def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkey
         tmp_path / "reports" / "summary" / "decoding" / "synthetic" / "head_to_head_comparison.html"
     ).exists()
 
-    # dim_reduction-parity run tracking: runs/ inventory + summary + leaderboard.
+    # dim_reduction-parity run tracking: runs/ inventory + summary.
     runs_dir = output / "runs"
     assert (runs_dir / "sweep_runs.json").exists()
+    assert not (runs_dir / "leaderboard.json").exists()
     summary = json.loads((runs_dir / "run_summary.json").read_text())
     assert summary["status"] == "SUCCESS"
     assert summary["unit_success"] >= 1
     assert summary["run_variant"] == output.name
-    leaderboard = json.loads((runs_dir / "leaderboard.json").read_text())
-    assert leaderboard
-    assert leaderboard[0]["primary_metric_name"] in {"balanced_accuracy", "accuracy"}
 
     # --reports-only reproduces reports from disk without refitting.
     result_mtime = (output / "predictions.parquet").stat().st_mtime_ns
@@ -143,11 +143,10 @@ def test_classical_decoding_end_to_end_with_synthetic_container(tmp_path, monkey
     assert (output / "predictions.parquet").stat().st_mtime_ns == result_mtime
 
     resumed = decoding.run(config)
-    resumed_results = np.genfromtxt(resumed / "sweep_results.csv", delimiter=",", dtype=str)
-    assert "resumed" in resumed_results
+    resumed_sweep = read_sweep(resumed).results
+    assert (resumed_sweep["reason"] == "resumed").all()
     assert (resumed / "_SUCCESS").exists()
-    sweep = pd.read_csv(output / "sweep_results.csv")
-    assert "p_value_fdr" in sweep.columns
+    assert "p_value_fdr" in resumed_sweep.columns
 
 
 def _compact_config(tmp_path, *, input_mode, analysis_modes):
@@ -284,7 +283,7 @@ def test_foundation_embedding_decoding_flat_mode(tmp_path, monkeypatch):
     ):
         embedding_config.pop(defaulted_key)
     embedding_output = decoding.run(embedding_config)
-    embedding_sweep = pd.read_csv(embedding_output / "sweep_results.csv")
+    embedding_sweep = read_sweep(embedding_output).results
     assert set(embedding_sweep["status"]) == {"success"}
     assert set(embedding_sweep["transform"]) == {"none", "leace"}
     # One load: none and fold-local leace share the raw vectors.
@@ -448,9 +447,10 @@ def test_grouped_descriptor_sweeps(tmp_path, monkeypatch):
     config["chance_method"] = "permutation"
     config["permutation_modes"] = ["flat"]
     output = decoding.run(config)
-    sweep = pd.read_csv(output / "sweep_results.csv")
-    assert {"flat", "sensor", "descriptor_sensor"}.issubset(set(sweep["analysis_mode"]))
     saved_sweep = read_sweep(output)
+    assert {"flat", "sensor", "descriptor_sensor"}.issubset(
+        set(saved_sweep.results["analysis_mode"])
+    )
     fits = set(saved_sweep.results["fit"].dropna().astype(str))
 
     def fit_id(unit):
@@ -602,8 +602,9 @@ def test_foundation_model_entry_runs_under_its_name_and_modes(tmp_path, monkeypa
         )
     )
     configs = [unit.experiment_config for unit in units]
-    assert [c.random_state for c in configs] == [1, 2]
+    assert [c.random_state for c in configs] == [0, 0]
     assert {c.cv.random_state for c in configs} == {0}
+    assert [c.models["reve_scratch_full"].backend_kwargs["seed"] for c in configs] == [1, 2]
     assert configs[0].grids == {"reve_scratch_full": {"trainer__lr": [1e-4, 1e-3]}}
     assert configs[0].tuning.enabled and configs[0].tuning.cv.group_key == "group_id"
     assert str(units[1].output_dir).endswith("foundation_reve_scratch_full_seed2")
@@ -666,11 +667,11 @@ def test_foundation_run_wires_sweep_and_capability_without_gpu(tmp_path, monkeyp
                 "backend": "auto",
                 "backend_kwargs": {},
                 "lora": {},
-                "trainer": {"linear_probe": {}, "full": {}, "lora": {}},
+                "trainer": {"full": {}, "lora": {}},
             }
         ],
-        "train_modes": ["linear_probe"],
-        "training_defaults": {"linear_probe": {}},
+        "train_modes": ["full"],
+        "training_defaults": {"full": {}},
         "metrics": ["accuracy"],
         "cv": {"n_splits": 2},
         "chance_method": "binomial",
@@ -681,7 +682,7 @@ def test_foundation_run_wires_sweep_and_capability_without_gpu(tmp_path, monkeyp
         "device": "cpu",
         "precision": "fp32",
         "on_unsupported": "skip",
-        "class_weight": "balanced",
+        "class_weight": None,
         "n_jobs": 1,
         "random_state": 42,
         "verbose": False,
@@ -700,7 +701,7 @@ def test_foundation_run_wires_sweep_and_capability_without_gpu(tmp_path, monkeyp
         "condition": "EO_baseline",
         "target": "adhd",
         "model_key": "labram",
-        "train_mode": "linear_probe",
+        "train_mode": "full",
         "primary": True,
         "status": "skipped",
         "reason": "backend unavailable in test",
@@ -708,7 +709,7 @@ def test_foundation_run_wires_sweep_and_capability_without_gpu(tmp_path, monkeyp
             "condition": "EO_baseline",
             "target": "adhd",
             "model_key": "labram",
-            "train_mode": "linear_probe",
+            "train_mode": "full",
             "status": "unavailable",
             "reason": "backend unavailable in test",
         },
@@ -750,3 +751,237 @@ def test_foundation_run_wires_sweep_and_capability_without_gpu(tmp_path, monkeyp
     summary_html.unlink()
     fdn.run({**config, "reports_only": True})
     assert summary_html.exists()
+
+
+def _register_dummy_foundation_backend(name):
+    from coco_pipe.decoding.foundation_models import register_backend
+    from coco_pipe.decoding.foundation_models._base import BackendBase, check_weights
+
+    class _DummyBackend(BackendBase):
+        def __init__(self, metadata, n_outputs, device, train_mode, seed):
+            self._metadata = metadata
+            self._n_outputs = n_outputs
+            self._device = device
+            self._train_mode = train_mode
+            self._seed = seed
+            self.signal_metadata_ = None
+
+        @classmethod
+        def is_available(cls) -> bool:
+            return True
+
+        @classmethod
+        def load(
+            cls,
+            model_key,
+            metadata,
+            n_outputs,
+            device,
+            train_mode,
+            pretrained=True,
+            seed=None,
+            **kw,
+        ):
+            check_weights(pretrained, seed)
+            return cls(metadata, n_outputs, device, train_mode, seed)
+
+        def fit(self, X, y=None, **fit_params):
+            return self
+
+        def predict_proba(self, X):
+            offset = 0.0 if self._seed is None else 0.15 * int(self._seed)
+            p1 = np.clip(0.35 + offset + 0.1 * np.tanh(X[:, 0, 0]), 0.05, 0.95)
+            return np.column_stack([1.0 - p1, p1]).astype(np.float32)
+
+        def predict(self, X):
+            return (self.predict_proba(X)[:, 1] >= 0.5).astype(int)
+
+        def transform(self, X, *, return_tokens=False):
+            return np.zeros((len(X), 2), dtype=np.float32)
+
+        def reset_head(self, n_outputs: int):
+            self._n_outputs = n_outputs
+            return self
+
+        def get_embedding_info(self):
+            return self._metadata
+
+    register_backend(name, _DummyBackend, overwrite=True)
+
+
+def _raw_epoch_container(sfreq: float, segment_duration: float = 1.0):
+    rng = np.random.default_rng(19)
+    n_groups = 12
+    epochs_per_group = 3
+    groups = np.repeat([f"p{idx:02d}" for idx in range(n_groups)], epochs_per_group)
+    labels = np.repeat(["Control"] * 6 + ["ADHD"] * 6, epochs_per_group)
+    n_obs = len(groups)
+    n_times = round(sfreq * segment_duration)
+    X = rng.normal(scale=10.0, size=(n_obs, 2, n_times)).astype(np.float32)
+    X[:, 0, 0] += (labels == "ADHD").astype(np.float32) * 5.0
+    return DataContainer(
+        X=X,
+        dims=("obs", "channel", "time"),
+        coords={
+            "channel": np.asarray(["Fz", "Cz"], dtype=object),
+            "time": np.arange(n_times) / sfreq,
+            "combined_diagnosis": labels,
+            "patient_group_id": groups,
+            "subject": groups,
+            "session": np.asarray(["01"] * n_obs, dtype=object),
+            "condition": np.asarray(["EO_baseline"] * n_obs, dtype=object),
+            "recording_id": groups,
+        },
+        ids=np.asarray([f"ep{idx:03d}" for idx in range(n_obs)], dtype=object),
+        meta={"sfreq": sfreq},
+    )
+
+
+def _foundation_run_config(
+    tmp_path,
+    *,
+    dataset_name,
+    model_key,
+    backend,
+    train_modes,
+    backend_kwargs=None,
+    seeds=None,
+):
+    bids_root = tmp_path / "BIDS"
+    bids_root.mkdir(exist_ok=True)
+    config = {
+        "bids_root": str(bids_root),
+        "dataset_name": dataset_name,
+        "conditions": ["EO_baseline"],
+        "run_pooled": False,
+        "models": [
+            {
+                "model_key": model_key,
+                "segment_duration": 1.0,
+                "overlap": 0.0,
+                "use_derivatives": True,
+                "window_mismatch_policy": "raise",
+                "backend": backend,
+                "backend_kwargs": dict(backend_kwargs or {}),
+                "lora": {},
+                "trainer": {mode: {"max_epochs": 1, "batch_size": 8} for mode in train_modes},
+            }
+        ],
+        "train_modes": list(train_modes),
+        "training_defaults": {mode: {"validation_fraction": 0.2} for mode in train_modes},
+        "evals": [
+            {
+                "name": "adhd",
+                "target_col": "combined_diagnosis",
+                "group_col": "patient_group_id",
+                "label_map": {"Control": "0", "ADHD": "1"},
+                "positive_class": "1",
+            }
+        ],
+        "metrics": ["accuracy", "balanced_accuracy"],
+        "cv": {"n_splits": 3},
+        "chance_method": "binomial",
+        "n_permutations": 1,
+        "store_null_distribution": False,
+        "session_col": "session",
+        "subject_col": "subject",
+        "device": "cpu",
+        "on_unsupported": "error",
+        "class_weight": None,
+        "sample_weight": "group",
+        "n_jobs": 1,
+        "random_state": 42,
+        "verbose": False,
+        "overwrite": False,
+        "write_shared_comparison_report": False,
+        "report_asset_urls": {
+            "plotly": "about:blank",
+            "tailwind": "about:blank",
+            "pako": "about:blank",
+        },
+    }
+    if seeds is not None:
+        config["seeds"] = list(seeds)
+    return config
+
+
+def test_foundation_random_weights_seeds_share_outer_cv_folds_and_end_success(
+    tmp_path, monkeypatch
+):
+    from coco_pipe.decoding import get_foundation_model_spec
+    from coco_pipe.decoding.foundation_models import unregister_backend
+
+    from eeg_adhd_epilepsy.analysis import foundation_decoding as fdn
+
+    backend_name = "test_dummy_cnn_seed"
+    _register_dummy_foundation_backend(backend_name)
+    try:
+        spec = get_foundation_model_spec("ctnet")
+        container = _raw_epoch_container(float(spec.pretrained_sfreq), segment_duration=1.0)
+        monkeypatch.setattr(fdn, "build_dataset", lambda *args, **kwargs: container)
+
+        config = _foundation_run_config(
+            tmp_path,
+            dataset_name="synthetic_cnn_seeds",
+            model_key="ctnet",
+            backend=backend_name,
+            train_modes=["full"],
+            backend_kwargs={"pretrained": False},
+            seeds=[0, 1],
+        )
+
+        output = fdn.run(config)
+        assert (output / "_SUCCESS").exists()
+        assert not (output / "_PARTIAL").exists()
+        summary = json.loads((output / "runs" / "run_summary.json").read_text())
+        assert summary["status"] == "SUCCESS"
+
+        sweep = read_sweep(output)
+        assert set(sweep.results["seed"]) == {0, 1}
+        assert set(sweep.results["cv_random_state"]) == {42}
+        preds = sweep.predictions()
+        seed_folds = {}
+        seed_probas = {}
+        for seed in (0, 1):
+            fit_id = sweep.results.loc[sweep.results["seed"] == seed, "fit"].iloc[0]
+            part = preds[preds["fit"] == fit_id].sort_values("SampleID")
+            seed_folds[seed] = dict(zip(part["SampleID"], part["Fold"], strict=True))
+            seed_probas[seed] = part["y_proba_1"].to_numpy()
+        # Both seeds must be scored on the exact same outer CV folds with distinct predictions.
+        assert seed_folds[0] == seed_folds[1]
+        assert not np.allclose(seed_probas[0], seed_probas[1])
+    finally:
+        unregister_backend(backend_name)
+
+
+@pytest.mark.parametrize("train_modes", [["full", "lora"], ["lora"]])
+def test_foundation_finetuning_only_run_ends_success(tmp_path, monkeypatch, train_modes):
+    from coco_pipe.decoding import get_foundation_model_spec
+    from coco_pipe.decoding.foundation_models import unregister_backend
+
+    from eeg_adhd_epilepsy.analysis import foundation_decoding as fdn
+
+    backend_name = "test_dummy_finetune_success"
+    _register_dummy_foundation_backend(backend_name)
+    try:
+        spec = get_foundation_model_spec("cbramod")
+        container = _raw_epoch_container(float(spec.pretrained_sfreq), segment_duration=1.0)
+        monkeypatch.setattr(fdn, "build_dataset", lambda *args, **kwargs: container)
+
+        config = _foundation_run_config(
+            tmp_path,
+            dataset_name="synthetic_finetune_only",
+            model_key="cbramod",
+            backend=backend_name,
+            train_modes=train_modes,
+        )
+
+        output = fdn.run(config)
+        assert (output / "_SUCCESS").exists()
+        assert not (output / "_PARTIAL").exists()
+        summary = json.loads((output / "runs" / "run_summary.json").read_text())
+        assert summary["status"] == "SUCCESS"
+        results = read_sweep(output).results
+        assert set(results["train_mode"]) == set(train_modes)
+    finally:
+        unregister_backend(backend_name)

@@ -213,6 +213,102 @@ def test_filter_cohort_container_drops_children_with_few_windows():
     }  # 0002's 2 EO windows go, its EC ones stay
 
 
+def test_filter_cohort_container_min_windows_before_matching_preserves_balance():
+    # Cell (M, 8): Controls have 0001 (4 windows) and 0002 (2 windows, dropped);
+    #              ADHD has 0003 (4 windows) and 0004 (4 windows).
+    # Cell (F, 9): Controls have 0005 (4 windows) and 0006 (4 windows);
+    #              ADHD has 0007 (1 window, dropped) and 0008 (5 windows, younger)
+    #              plus a second older recording 0009 for child 0008 (4 windows, dropped
+    #              by first-recording selection before min_windows_per_child).
+    # If min_windows_per_child ran after matching, cell (M, 8) would match 2 vs 2 and
+    # then drop 0002, leaving 1 control vs 2 ADHD (unbalanced).
+    specs = [
+        ("0001", "c1", 0, "M", 8.2, 4),
+        ("0002", "c2", 0, "M", 8.6, 2),
+        ("0003", "c3", 1, "M", 8.3, 4),
+        ("0004", "c4", 1, "M", 8.7, 4),
+        ("0005", "c5", 0, "F", 9.1, 4),
+        ("0006", "c6", 0, "F", 9.4, 4),
+        ("0007", "c7", 1, "F", 9.2, 1),
+        ("0008", "c8", 1, "F", 9.5, 5),
+        ("0009", "c8", 1, "F", 11.0, 4),
+    ]
+    subjects = [s for s, *_rest, n in specs for _ in range(n)]
+    container = _embedding_container(subjects)
+    container = container.replace(
+        coords={
+            **container.coords,
+            "patient_group_id": np.asarray(
+                [pid for _, pid, *_rest, n in specs for _ in range(n)], dtype=object
+            ),
+            "adhd": np.asarray([adhd for _, _, adhd, *_rest, n in specs for _ in range(n)]),
+            "sex": np.asarray(
+                [sex for _, _, _, sex, *_rest, n in specs for _ in range(n)], dtype=object
+            ),
+            "age": np.asarray([age for _, _, _, _, age, n in specs for _ in range(n)]),
+        }
+    )
+
+    selected = filter_cohort_container(
+        container,
+        group_filters=[{"adhd": [0]}, {"adhd": [1]}],
+        filter_col=[],
+        filter_val=[],
+        matched=True,
+        min_windows_per_child=3,
+    )
+
+    kept = pd.DataFrame(
+        {
+            "subject": selected.coords["subject"],
+            "patient_group_id": selected.coords["patient_group_id"],
+            "adhd": selected.coords["adhd"],
+            "sex": selected.coords["sex"],
+            "age": np.floor(selected.coords["age"]),
+        }
+    )
+    assert kept.groupby("subject").size().ge(3).all()
+    assert "0002" not in set(kept["subject"])
+    assert "0007" not in set(kept["subject"])
+    assert "0009" not in set(kept["subject"])
+    children = kept.drop_duplicates("patient_group_id")
+    cells = children.groupby(["sex", "age", "adhd"]).size().unstack("adhd")
+    assert cells.to_dict("index") == {("F", 9.0): {0: 1, 1: 1}, ("M", 8.0): {0: 1, 1: 1}}
+
+
+def test_build_dataset_applies_min_windows_only_at_epoch_representation(monkeypatch, tmp_path):
+    from eeg_adhd_epilepsy.analysis import dataset
+
+    # 0001 has 3 rows, 0002 has 2 rows (epoch) or 1 row each (recording).
+    def fake_load_embeddings(_path, *, representation, **_kwargs):
+        subjects = (
+            ["0001", "0002"] if representation == "recording" else ["0001"] * 3 + ["0002"] * 2
+        )
+        return _embedding_container(subjects)
+
+    monkeypatch.setattr(dataset, "load_embeddings", fake_load_embeddings)
+    base_cfg = {
+        "embedding_derivative_root": str(tmp_path),
+        "embedding_model_key": "cbramod",
+        "min_windows_per_child": 3,
+    }
+    epoch_args = build_loader_args(
+        {**base_cfg, "representation": "epoch"},
+        input_mode="foundation_embeddings",
+        layout_mode="flat",
+    )
+    rec_args = build_loader_args(
+        {**base_cfg, "representation": "recording"},
+        input_mode="foundation_embeddings",
+        layout_mode="flat",
+    )
+
+    epoch_loaded = build_dataset(epoch_args, None, "EO_baseline")
+    rec_loaded = build_dataset(rec_args, None, "EO_baseline")
+    assert set(epoch_loaded.coords["subject"]) == {"0001"}
+    assert set(rec_loaded.coords["subject"]) == {"0001", "0002"}
+
+
 def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():
     container = _embedding_container(["0001"] * 12 + ["0002"] * 3)
     cap = {"EO_baseline": 5}
@@ -246,3 +342,11 @@ def test_build_dataset_scales_consolidated_epochs_without_reading_fifs(bids_root
     assert loaded.X.dtype == expected.X.dtype
     assert loaded.meta["units"] == {"eeg": "uV"}
     assert loaded.meta["sfreq"] == expected.meta["sfreq"]
+    bad_args = build_loader_args(
+        {"bids_root": str(bids_root), "units": "kV", "representation": "epoch"},
+        input_mode="raw",
+        layout_mode="sensor",
+        use_derivatives=True,
+    )
+    with pytest.raises(ValueError, match="Unknown voltage unit 'kV'"):
+        build_dataset(bad_args, None, "EO_baseline")

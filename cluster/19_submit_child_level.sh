@@ -13,7 +13,7 @@ dra_epochs_variant
 # Child-level decoding: one example per child from all of its windows (mean pooling,
 # attention pooling, descriptors, early and late fusion, stacking), from the saved frozen
 # embeddings and the recording descriptor table. Each model is a resumable decoding unit;
-# writes sweep_results.csv, scores.csv, summary.json and the attention weights under
+# writes runs/sweep_runs.json, scores.csv, summary.json and the attention weights under
 # $DECODING_ROOT/<cohort>[_matched]/child_level_cfg-<hash>/.
 COHORT_CONFIG=${COHORT_CONFIG:-$PROJECT_ROOT/configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml}
 ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/child_level.yaml}

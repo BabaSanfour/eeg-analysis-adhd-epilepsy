@@ -1,8 +1,8 @@
 # Supervised EEG networks from random weights, fine-tuned on each cohort's clinical question.
 # Learning rate fixed at 0.001: in the 2026-11-29 pilot (main cohort) the inner grid
 # 0.0003/0.001/0.003 picked a different rate almost every fold, all within 0.02 balanced
-# accuracy. Ten seeds; a seed sets the initial weights, batch order and dropout (the folds
-# and the validation split stay on random_state).
+# accuracy. Ten seeds; each seed sets the initial random weights via backend_kwargs
+# (the outer CV folds and validation split stay on random_state).
 
 x-scratch: &scratch
   segment_duration: 10.0

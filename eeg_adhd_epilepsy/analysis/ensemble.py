@@ -42,9 +42,13 @@ def load_fits(
     fits = {}
     for runs_path in sorted(Path(cohort_root).glob("*/runs/sweep_runs.json")):
         sweep = read_sweep(runs_path.parent.parent)
+        if sweep.results.empty or "fit" not in sweep.results.columns:
+            continue
+        selected: dict[str, str] = {}
         for fit, rows in sweep.results.groupby("fit"):
-            name = f"{sweep.root.name}/{fit}"
-            if f"_{target}_" not in Path(fit).name:
+            fit_id = str(fit)
+            name = f"{sweep.root.name}/{fit_id}"
+            if f"_{target}_" not in Path(fit_id).name:
                 continue
             if (include and not re.search(include, name)) or (exclude and re.search(exclude, name)):
                 continue
@@ -52,8 +56,15 @@ def load_fits(
             if not failed.empty:
                 logger.warning("%s skipped: %s", name, failed["reason"].iloc[0])
                 continue
+            selected[fit_id] = name
+        if not selected:
+            continue
+        preds = sweep.predictions(sweep.results[sweep.results["fit"].astype(str).isin(selected)])
+        if preds.empty:
+            continue
+        for fit_id, fit_preds in preds.groupby(preds["fit"].astype(str), sort=True):
             # probability columns of classes this fit lacks are empty (other fits fill them)
-            fits[name] = child_scores(sweep.predictions(rows).dropna(axis=1, how="all"))
+            fits[selected[fit_id]] = child_scores(fit_preds.dropna(axis=1, how="all"))
     return fits
 
 
