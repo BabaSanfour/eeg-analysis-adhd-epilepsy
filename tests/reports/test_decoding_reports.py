@@ -580,14 +580,21 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
     html = output.read_text(encoding="utf-8")
     assert "Scientific Overview" in html
     assert "Primary Leaderboard" in html
-    assert "Model Heatmap" in html
-    assert "Score Spread" in html
+    assert "Full Analysis: All Sensors x All Features" in html
+    assert "Sensor-wise Analyses" in html
+    assert "Subfamily Analyses: All Sensors" in html
+    assert "Sensor x Subfamily Analyses" in html
+    assert "Single Descriptor (all stats): All Sensors" in html
+    assert "Single Descriptor (all stats) x Single Sensor" in html
     assert "Feature-Selection Diagnostics" in html
-    assert "Sensor-wise Accuracy: EO_baseline" in html
-    assert "Subfamily Accuracy: EO_baseline" in html
-    assert "Sensor x Subfamily Accuracy: EO_baseline" in html
-    assert "Single-Descriptor Accuracy: EO_baseline" in html
-    assert "Single Descriptor x Sensor Accuracy: EO_baseline" in html
+    assert "Model Heatmap" not in html
+    assert "Score Spread" not in html
+    assert "Comparison Data" not in html
+    assert "Sensor-wise Accuracy: EO_baseline" not in html
+    assert "Subfamily Accuracy: EO_baseline" not in html
+    assert "Sensor x Subfamily Accuracy: EO_baseline" not in html
+    assert "Single-Descriptor Accuracy: EO_baseline" not in html
+    assert "Single Descriptor x Sensor Accuracy: EO_baseline" not in html
     assert "Per-Result Diagnostics" not in html
     assert "Top Diagnostics" not in html
     assert "Show top selected-feature diagnostics" not in html
@@ -696,7 +703,7 @@ def test_decoding_summary_renders_family_scoped_qc(tmp_path):
 
     html = output.read_text(encoding="utf-8")
     assert "Data Quality (QC): EO_baseline" in html
-    assert "Conditional Drops by measure" in html
+    assert "Conditional Drops by measure" not in html
     assert "Per-Group Retention" in html
     assert "log_abs_alpha" in html
     # The misleading combined "Dropped Subjects" table must NOT appear.
@@ -733,7 +740,8 @@ def test_decoding_summary_paginates_long_qc_tables(tmp_path):
     )
 
     html = output.read_text(encoding="utf-8")
-    assert html.count('class="interactive-table"') == 2
+    assert html.count('class="interactive-table"') == 1
+    assert "Conditional Drops by measure" not in html
     assert "&quot;selector_columns&quot;: [&quot;Group (measure)&quot;]" in html
     assert "&quot;page_size&quot;: 10" in html
 
