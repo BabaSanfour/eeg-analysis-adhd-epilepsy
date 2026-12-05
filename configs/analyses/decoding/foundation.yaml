@@ -62,6 +62,7 @@ training_defaults:
     lr: 0.00002
     weight_decay: 0.01
     batch_size: 32
+    precision: bf16
     early_stopping_patience: 3
     validation_fraction: 0.1
   lora:
@@ -69,6 +70,7 @@ training_defaults:
     lr: 0.0002
     weight_decay: 0.01
     batch_size: 32
+    precision: bf16
     early_stopping_patience: 4
     validation_fraction: 0.1
 
