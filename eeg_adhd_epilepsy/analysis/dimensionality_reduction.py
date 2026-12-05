@@ -37,7 +37,6 @@ from threadpoolctl import threadpool_info
 from eeg_adhd_epilepsy.analysis.dataset import (
     build_dataset,
     cap_windows_per_child,
-    children_in_all,
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.common import (
@@ -386,7 +385,7 @@ def execute_analysis_mode(
                     for cond in args.conditions
                 ]
                 pooled_container = match_groups(
-                    pool_containers(children_in_all(sources, args.subject_col)),
+                    pool_containers(sources),
                     args.group_filters,
                     getattr(args, "match_covariates", None),
                     pooled=True,

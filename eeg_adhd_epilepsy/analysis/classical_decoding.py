@@ -44,7 +44,7 @@ from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.analysis.dataset import (
     build_dataset,
-    filter_unit_after_qc,
+    eligible_rows,
     match_groups,
     pool_matched_containers_streaming,
 )
@@ -514,16 +514,18 @@ def _enumerate_scope(
                     target_container, unit["container"], config, unit.get("family")
                 )
                 if plan.input_mode == "descriptors":
+                    min_windows = (
+                        config.get("min_windows_per_child")
+                        if config.get("representation") == "epoch"
+                        else None
+                    )
                     try:
-                        unit_container, post_keep = filter_unit_after_qc(
+                        rows = eligible_rows(
                             unit_container,
-                            representation=str(config.get("representation", "recording")),
-                            min_windows_per_child=config.get("min_windows_per_child"),
+                            min_windows_per_child=min_windows,
                             matched=bool(config.get("matched", False)),
                             group_filters=config.get("group_filters"),
                             covariates=config.get("match_covariates"),
-                            conditions=config.get("conditions", ()),
-                            subject_col=subject_col,
                             pooled=(scope == "pooled"),
                         )
                     except ValueError as exc:
@@ -533,7 +535,8 @@ def _enumerate_scope(
                             "reason": f"{type(exc).__name__}: {exc}",
                         }
                         continue
-                    keep_indices = qc_keep[post_keep]
+                    unit_container = unit_container.isel(obs=rows)
+                    keep_indices = qc_keep[rows]
                 else:
                     keep_indices = qc_keep
                 unit["container"] = unit_container

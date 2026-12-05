@@ -9,6 +9,8 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     build_container,
     build_dataset,
     cap_windows_per_child,
+    children_in_all,
+    eligible_rows,
     filter_cohort_container,
     foundation_embedding_file,
     match_groups,
@@ -156,27 +158,44 @@ def test_filter_cohort_container_matched_keeps_equal_groups_per_cell():
 
 
 def test_match_groups_pooled_matches_children_with_both_conditions():
-    # 4 control boys and 2 ADHD boys aged 8, each with an EO and an EC row: the pooled set
-    # keeps 2 children per group, each with both rows
+    # 4 control boys and 2 ADHD boys aged 8 with both EO and EC, plus two single-condition
+    # ADHD boys (0006 EO-only, 0007 EC-only) that must be dropped before matching.
     subjects = [f"{i:04d}" for i in range(6)]
-    container = _embedding_container([s for s in subjects for _ in range(2)])
+    obs_subjects = [s for s in subjects for _ in range(2)] + ["0006", "0007"]
+    conditions = ["EO_baseline", "EC_baseline"] * 6 + ["EO_baseline", "EC_baseline"]
+    container = _embedding_container(obs_subjects)
     container = container.replace(
         coords={
             **container.coords,
-            "condition": np.asarray(["EO_baseline", "EC_baseline"] * 6, dtype=object),
-            "adhd": np.repeat([0, 0, 0, 0, 1, 1], 2),
-            "sex": np.repeat(["M"] * 6, 2),
-            "age": np.repeat([8.1, 8.3, 8.5, 8.7, 8.2, 8.6], 2),
-            "epilepsy": np.zeros(12, dtype=int),
-            "autism": np.zeros(12, dtype=int),
+            "condition": np.asarray(conditions, dtype=object),
+            "adhd": np.asarray([a for a in [0, 0, 0, 0, 1, 1] for _ in range(2)] + [1, 1]),
+            "sex": np.asarray(["M"] * 14, dtype=object),
+            "age": np.asarray(
+                [x for x in [8.1, 8.3, 8.5, 8.7, 8.2, 8.6] for _ in range(2)] + [8.4, 8.8]
+            ),
+            "epilepsy": np.zeros(14, dtype=int),
+            "autism": np.zeros(14, dtype=int),
         }
     )
 
     pooled = match_groups(container, [{"adhd": [0]}, {"adhd": [1]}], pooled=True)
 
     kept = pd.DataFrame({"subject": pooled.coords["subject"], "adhd": pooled.coords["adhd"]})
+    assert {"0006", "0007"}.isdisjoint(set(kept["subject"]))
     assert kept.groupby("subject").size().eq(2).all()  # both conditions of a kept child
     assert kept.drop_duplicates("subject")["adhd"].value_counts().to_dict() == {0: 2, 1: 2}
+    with pytest.raises(ValueError, match="all conditions"):
+        match_groups(container.isel(obs=[12, 13]), [{"adhd": [0]}, {"adhd": [1]}], pooled=True)
+
+
+def test_children_in_all_intersects_subjects_and_rejects_empty():
+    eo, ec = children_in_all(
+        [_embedding_container(["a", "a", "b", "c"]), _embedding_container(["b", "c", "c", "d"])]
+    )
+    assert list(eo.coords["subject"]) == ["b", "c"]
+    assert list(ec.coords["subject"]) == ["b", "c", "c"]
+    with pytest.raises(ValueError, match="No children"):
+        children_in_all([_embedding_container(["a"]), _embedding_container(["b"])])
 
 
 def test_foundation_embedding_file_reads_model_keys_with_underscores(tmp_path):
@@ -211,6 +230,14 @@ def test_filter_cohort_container_drops_children_with_few_windows():
         ("0002", "EC_baseline"): 4,
         ("0001", "EO_baseline"): 3,
     }  # 0002's 2 EO windows go, its EC ones stay
+    with pytest.raises(ValueError, match="No observations"):
+        eligible_rows(
+            container,
+            min_windows_per_child=10,
+            matched=False,
+            group_filters=None,
+            covariates=None,
+        )
 
 
 def test_filter_cohort_container_min_windows_before_matching_preserves_balance():

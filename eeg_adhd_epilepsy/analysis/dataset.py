@@ -254,11 +254,7 @@ def filter_cohort_container(
     min_windows_per_child: int | None = None,
 ) -> DataContainer:
     """Select the configured cohort from a metadata-enriched container: the group and
-    stratum filters, then each child's first recording, then (``min_windows_per_child``)
-    per child and condition, keeping a child's rows in conditions where it has at least
-    that many windows (e.g. a child with 2 EO and 4 EC windows drops EO and keeps EC),
-    then (``matched``) the groups matched on ``covariates`` (see
-    :func:`match_covariates`)."""
+    stratum filters, then each child's first recording, then :func:`eligible_rows`."""
     keep = group_index(container, group_filters) >= 0
     for column, values in zip(filter_col, filter_val):
         if values:
@@ -267,9 +263,14 @@ def filter_cohort_container(
                 [str(value) for value in values],
             )
     container = keep_first_recording(container.isel(obs=np.flatnonzero(keep)))
-    if min_windows_per_child:
-        container = drop_children_with_few_windows(container, int(min_windows_per_child))
-    return match_groups(container, group_filters, covariates) if matched else container
+    rows = eligible_rows(
+        container,
+        min_windows_per_child=min_windows_per_child,
+        matched=matched,
+        group_filters=group_filters,
+        covariates=covariates,
+    )
+    return container.isel(obs=rows)
 
 
 def drop_children_with_few_windows(container: DataContainer, min_windows: int) -> DataContainer:
@@ -335,11 +336,24 @@ def match_groups(
 
     coco-pipe's ``balance`` keeps, in every cell of condition x covariates, a random draw of
     the larger group the size of the smaller one; a child's rows of a condition go together.
-    ``pooled``: the container holds both conditions of each child, matched once with the
-    child's EO and EC rows as one unit (cells of the covariates only).
+    ``pooled``: keep only the children present in every condition in the container, then match
+    once with each child's conditions as one unit (cells of the covariates only).
     """
     if not group_filters or len(group_filters) < 2:
         raise ValueError("Matching needs a cohort with two groups (group_filters).")
+    if container.X.shape[0] == 0:
+        raise ValueError("No observations remain to match.")
+    if pooled and "condition" in container.coords:
+        conditions = np.asarray(container.coords["condition"]).astype(str)
+        unique_conditions = set(conditions)
+        if len(unique_conditions) > 1:
+            subjects = np.asarray(container.coords["subject"]).astype(str)
+            common = set.intersection(
+                *(set(subjects[conditions == cond]) for cond in unique_conditions)
+            )
+            if not common:
+                raise ValueError("No children appear in all conditions for pooled matching.")
+            container = container.select(subject=sorted(common))
     names = match_covariates(group_filters, covariates)
     coords = {**container.coords, "_group": group_index(container, group_filters)}
     for name in names:
@@ -368,23 +382,18 @@ def keep_subject_rows(values: Any, subjects: set[str]) -> np.ndarray:
     return np.flatnonzero(np.isin(np.asarray(values).astype(str), list(subjects)))
 
 
-def restrict_subjects(
-    container: DataContainer, subjects: set[str], subject_col: str = "subject"
-) -> DataContainer:
-    """Container restricted to rows whose ``subject_col`` is in ``subjects``."""
-    return container.isel(obs=keep_subject_rows(container.coords[subject_col], subjects))
-
-
 def children_in_all(
     containers: Sequence[DataContainer], subject_col: str = "subject"
 ) -> list[DataContainer]:
     """Each container restricted to the children present in all of them."""
     if not containers:
         return []
-    common = set.intersection(
-        *(set(np.asarray(c.coords[subject_col]).astype(str)) for c in containers)
+    common = sorted(
+        set.intersection(*(set(np.asarray(c.coords[subject_col]).astype(str)) for c in containers))
     )
-    return [restrict_subjects(c, common, subject_col) for c in containers]
+    if not common:
+        raise ValueError("No children appear in all inputs.")
+    return [c.select(**{subject_col: common}) for c in containers]
 
 
 def _subset_pool_spec(spec: dict[str, Any], keep: np.ndarray) -> dict[str, Any]:
@@ -442,60 +451,49 @@ def pool_matched_containers_streaming(
 ) -> DataContainer:
     """Stream-pool unmatched condition containers after keeping children in every condition
     and matching once on the pooled set (each child's conditions kept together)."""
-    shells = children_in_all([_obs_coord_shell(spec) for spec in specs], subject_col)
-    if any(shell.X.shape[0] == 0 for shell in shells):
+    if any(spec["n_obs"] == 0 for spec in specs):
         raise ValueError("No children appear in all conditions for pooled matching.")
     matched_shell = match_groups(
-        DataContainer.concat(shells),
+        DataContainer.concat([_obs_coord_shell(spec) for spec in specs]),
         group_filters,
         covariates,
         random_state=random_state,
         pooled=True,
     )
     matched_subjects = set(np.asarray(matched_shell.coords[subject_col]).astype(str))
+    selected = sorted(matched_subjects)
     filtered_specs = []
     filtered_loaders = []
     for spec, loader in zip(specs, loaders, strict=True):
         keep = keep_subject_rows(spec["coords"][subject_col], matched_subjects)
         filtered_specs.append(_subset_pool_spec(spec, keep))
         filtered_loaders.append(
-            lambda ld=loader, subjects=matched_subjects, col=subject_col: restrict_subjects(
-                ld(), subjects, col
-            )
+            lambda ld=loader, subjects=selected, col=subject_col: ld().select(**{col: subjects})
         )
     return pool_containers_streaming(filtered_specs, filtered_loaders)
 
 
-def filter_unit_after_qc(
+def eligible_rows(
     container: DataContainer,
     *,
-    representation: str,
-    min_windows_per_child: int | None,
-    matched: bool,
-    group_filters: list[dict[str, list[Any]]] | None,
-    covariates: list[str] | None,
-    conditions: Sequence[str],
-    subject_col: str = "subject",
+    min_windows_per_child: int | None = None,
+    matched: bool = False,
+    group_filters: list[dict[str, list[Any]]] | None = None,
+    covariates: list[str] | None = None,
     pooled: bool = False,
-) -> tuple[DataContainer, np.ndarray]:
-    """Enforce ``min_windows_per_child`` (epoch level) and, when ``matched``, re-match
-    after unit quality control. Returns the filtered container and kept row positions."""
-    pos = np.arange(container.X.shape[0], dtype=int)
-    tagged = container.replace(coords={**container.coords, "_unit_pos": pos})
-    if representation == "epoch" and min_windows_per_child:
+) -> np.ndarray:
+    """Row positions of ``container`` kept after ``min_windows_per_child`` and, when
+    ``matched``, group matching. Raises :class:`ValueError` when no row is left."""
+    tagged = container.replace(
+        coords={**container.coords, "_row_pos": np.arange(container.X.shape[0], dtype=int)}
+    )
+    if min_windows_per_child:
         tagged = drop_children_with_few_windows(tagged, int(min_windows_per_child))
+    if tagged.X.shape[0] == 0:
+        raise ValueError("No observations remain.")
     if matched:
-        if pooled and "condition" in tagged.coords and len(conditions) > 1:
-            cond_arr = np.asarray(tagged.coords["condition"]).astype(str)
-            subj_arr = np.asarray(tagged.coords[subject_col]).astype(str)
-            common = set.intersection(*(set(subj_arr[cond_arr == str(c)]) for c in conditions))
-            tagged = restrict_subjects(tagged, common, subject_col)
-        if tagged.X.shape[0] == 0:
-            raise ValueError("No observations remain after quality control and window filtering.")
         tagged = match_groups(tagged, group_filters, covariates, pooled=pooled)
-    kept = np.asarray(tagged.coords["_unit_pos"], dtype=int)
-    clean = tagged.replace(coords={k: v for k, v in tagged.coords.items() if k != "_unit_pos"})
-    return clean, kept
+    return np.asarray(tagged.coords["_row_pos"], dtype=int)
 
 
 def matched_draw(
