@@ -11,22 +11,19 @@ from coco_pipe.decoding import Sweep, read_sweep
 from coco_pipe.descriptors import build_descriptor_feature_metadata, feature_columns_of
 from coco_pipe.io.quality import QCResult
 from coco_pipe.report import (
-    CLASSICAL_MODE_TITLES,
     HEAD_TO_HEAD_DISPLAY_COLUMNS,
     build_alignment_coverage_section,
     build_alignment_tradeoff_section,
-    build_classical_mode_elements,
     build_subject_alignment_diagnostics_section,
     collect_comparison_runs,
     enrich_head_to_head_frame,
-    feature_selection_section,
     make_decoding_report,
     make_foundation_decoding_report,
     make_head_to_head_report,
     normalize_head_to_head_frame,
     prepare_sweep_frame,
 )
-from coco_pipe.report.core import Report, Section
+from coco_pipe.report.core import Section
 from coco_pipe.report.qc import build_qc_section
 
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root
@@ -35,8 +32,6 @@ from eeg_adhd_epilepsy.reports._common import (
     AlignmentDiagnosticsSpec,
     load_alignment_diagnostics,
 )
-
-_CLASSICAL_ANALYSIS_PLAN = tuple(((mode,), title) for mode, title in CLASSICAL_MODE_TITLES.items())
 
 
 def descriptor_feature_metadata(config: Mapping[str, Any]) -> pd.DataFrame | None:
@@ -111,58 +106,14 @@ def generate_decoding_summary_report(
         pre_sections=qc_sections,
         feature_metadata=feature_metadata,
         scope_order=scope_order,
+        include_hp_tuning=False,
+        detail="summary",
         scope_from=None,
         default_scope="all",
         config=config,
         asset_urls=config.get("report_asset_urls", "inline"),
         output_path=output,
     )
-
-    if scope_order and (frame.empty or "analysis_mode" in frame.columns):
-        mode_reports: dict[str, Report] = {}
-        for scope in scope_order:
-            scope_frame = (
-                frame[frame["scope"].astype(str) == scope].copy()
-                if not frame.empty
-                else frame.copy()
-            )
-            scope_label = "POOLED" if scope == "pooled" else scope
-            if "analysis_mode" not in scope_frame:
-                continue
-            for analysis_modes, table_title in _CLASSICAL_ANALYSIS_PLAN:
-                mode_frame = scope_frame[scope_frame["analysis_mode"].isin(analysis_modes)].copy()
-                if mode_frame.empty:
-                    continue
-                mode = analysis_modes[0]
-                mode_report = mode_reports.get(mode)
-                if mode_report is None:
-                    mode_report = Report(
-                        title=f"{title} - {table_title}",
-                        config=dict(config),
-                        asset_urls=config.get("report_asset_urls", "inline"),
-                    )
-                    mode_reports[mode] = mode_report
-                mode_section = Section(scope_label)
-                for el in build_classical_mode_elements(
-                    mode_frame,
-                    table_title,
-                    analysis_modes,
-                    scope_label,
-                    feature_metadata,
-                    sweep=sweep,
-                ):
-                    mode_section.add_element(el)
-                fs_section = feature_selection_section(
-                    scope_frame,
-                    feature_metadata=feature_metadata,
-                    sweep=sweep,
-                )
-                if fs_section is not None:
-                    mode_section.add_element(fs_section)
-                mode_report.add_section(mode_section)
-        for mode, mode_report in mode_reports.items():
-            mode_output = output.with_name(f"{output.stem}_{mode}{output.suffix}")
-            mode_report.save(mode_output)
 
     return output
 
