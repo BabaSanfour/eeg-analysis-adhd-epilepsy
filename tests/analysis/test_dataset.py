@@ -10,7 +10,6 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     build_dataset,
     cap_windows_per_child,
     children_in_all,
-    eligible_rows,
     filter_cohort_container,
     foundation_embedding_file,
     match_groups,
@@ -230,14 +229,6 @@ def test_filter_cohort_container_drops_children_with_few_windows():
         ("0002", "EC_baseline"): 4,
         ("0001", "EO_baseline"): 3,
     }  # 0002's 2 EO windows go, its EC ones stay
-    with pytest.raises(ValueError, match="No observations"):
-        eligible_rows(
-            container,
-            min_windows_per_child=10,
-            matched=False,
-            group_filters=None,
-            covariates=None,
-        )
 
 
 def test_filter_cohort_container_min_windows_before_matching_preserves_balance():

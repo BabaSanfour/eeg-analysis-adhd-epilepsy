@@ -483,15 +483,15 @@ def eligible_rows(
     pooled: bool = False,
 ) -> np.ndarray:
     """Row positions of ``container`` kept after ``min_windows_per_child`` and, when
-    ``matched``, group matching. Raises :class:`ValueError` when no row is left."""
+    ``matched``, group matching."""
     tagged = container.replace(
         coords={**container.coords, "_row_pos": np.arange(container.X.shape[0], dtype=int)}
     )
     if min_windows_per_child:
         tagged = drop_children_with_few_windows(tagged, int(min_windows_per_child))
-    if tagged.X.shape[0] == 0:
-        raise ValueError("No observations remain.")
     if matched:
+        if tagged.X.shape[0] == 0:
+            raise ValueError("No observations remain.")
         tagged = match_groups(tagged, group_filters, covariates, pooled=pooled)
     return np.asarray(tagged.coords["_row_pos"], dtype=int)
 
