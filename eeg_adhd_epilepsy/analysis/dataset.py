@@ -113,19 +113,33 @@ def write_consolidated_epochs(container: DataContainer, path: Path) -> None:
     DataContainer(array.drop_vars(columns & set(array.coords))).save(path)
 
 
+# Consolidated epochs files store volts.
+_VOLT_SCALES = {"V": 1.0, "mV": 1e3, "uV": 1e6, "µV": 1e6}
+
+
 def read_consolidated_epochs(
     path: Path,
     subjects: Sequence[str] | None = None,
     target_col: str | None = None,
+    units: str | None = None,
 ) -> DataContainer:
     """Load a :func:`write_consolidated_epochs` file, only the rows of ``subjects`` if given.
 
+    The file stores volts; ``units`` scales the data (e.g. ``"uV"`` multiplies by ``1e6``).
     The ``participants.tsv`` columns of the epochs' dataset are attached as they are now.
     """
+    unit = units or "V"
+    if unit not in _VOLT_SCALES:
+        allowed = ", ".join(_VOLT_SCALES)
+        raise ValueError(f"Unknown voltage unit {unit!r}; expected one of: {allowed}.")
+    scale = _VOLT_SCALES[unit]
     container = DataContainer.load(path)
     if subjects:
         container = container.select(subject=list(subjects))
     array = container.to_xarray()
+    if scale != 1.0:
+        array = array.copy(data=array.values * scale)
+        array.attrs["units"] = {"eeg": units}
     participants = load_participants_tsv(path.parent)
     table = pd.DataFrame(
         [participants.get(normalize_subject_value(s), {}) for s in array["subject"].values]
@@ -237,10 +251,14 @@ def filter_cohort_container(
     filter_val: list[list[Any]],
     matched: bool = False,
     covariates: list[str] | None = None,
+    min_windows_per_child: int | None = None,
 ) -> DataContainer:
     """Select the configured cohort from a metadata-enriched container: the group and
-    stratum filters, then each child's first recording, then (``matched``) the groups
-    matched on ``covariates`` (see :func:`match_covariates`)."""
+    stratum filters, then each child's first recording, then (``min_windows_per_child``)
+    per child and condition, keeping a child's rows in conditions where it has at least
+    that many windows (e.g. a child with 2 EO and 4 EC windows drops EO and keeps EC),
+    then (``matched``) the groups matched on ``covariates`` (see
+    :func:`match_covariates`)."""
     keep = group_index(container, group_filters) >= 0
     for column, values in zip(filter_col, filter_val):
         if values:
@@ -249,7 +267,19 @@ def filter_cohort_container(
                 [str(value) for value in values],
             )
     container = keep_first_recording(container.isel(obs=np.flatnonzero(keep)))
+    if min_windows_per_child:
+        container = drop_children_with_few_windows(container, int(min_windows_per_child))
     return match_groups(container, group_filters, covariates) if matched else container
+
+
+def drop_children_with_few_windows(container: DataContainer, min_windows: int) -> DataContainer:
+    """The rows of the recordings with at least ``min_windows`` rows in their condition
+    (after :func:`keep_first_recording`, a recording is a child's in that condition)."""
+    keys = pd.Series(np.asarray(container.coords["subject"]).astype(str))
+    if "condition" in container.coords:
+        keys = keys + "|" + pd.Series(np.asarray(container.coords["condition"]).astype(str))
+    counts = keys.map(keys.value_counts()).to_numpy()
+    return container.isel(obs=np.flatnonzero(counts >= min_windows))
 
 
 def metadata_container(container: DataContainer, covariates: list[str]) -> DataContainer:
@@ -470,10 +500,12 @@ def build_dataset(
         epochs_file = consolidated_epochs_path(
             Path(args.bids_root), args.desc, condition, args.task
         )
-        # The file holds SI units (V), what the loader gives when no other unit is asked.
-        if args.use_derivatives and args.units in (None, "V") and epochs_file.exists():
+        # The consolidated file holds volts; read_consolidated_epochs scales it to args.units.
+        if args.use_derivatives and epochs_file.exists():
             logger.info(f"Loading saved epochs from {epochs_file}")
-            container = read_consolidated_epochs(epochs_file, subjects, target_col=target_col)
+            container = read_consolidated_epochs(
+                epochs_file, subjects, target_col=target_col, units=args.units
+            )
         else:
             container = build_container(
                 bids_root=Path(args.bids_root),
@@ -600,6 +632,10 @@ def build_dataset(
         filter_val=args.filter_val,
         matched=bool(getattr(args, "matched", False)),
         covariates=getattr(args, "match_covariates", None),
+        # window-level fits only: one row per recording needs no minimum
+        min_windows_per_child=(
+            getattr(args, "min_windows_per_child", None) if representation == "epoch" else None
+        ),
     )
 
     represented = container

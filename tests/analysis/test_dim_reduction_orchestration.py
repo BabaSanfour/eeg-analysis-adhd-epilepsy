@@ -227,7 +227,9 @@ def _synthetic_descriptor_container():
     )
 
 
-def _smoke_run(tmp_path, monkeypatch, *, conditions="[EO_baseline]", run_pooled="false"):
+def _smoke_run(
+    tmp_path, monkeypatch, *, conditions="[EO_baseline]", run_pooled="false", extra_analysis=""
+):
     bids_root = tmp_path / "BIDS"
     bids_root.mkdir(exist_ok=True)
     reports_root = tmp_path / "reports"
@@ -255,7 +257,7 @@ def _smoke_run(tmp_path, monkeypatch, *, conditions="[EO_baseline]", run_pooled=
         "  flat: {PCA: [2, 3], UMAP: [2, 3]}\n"
         "  family: {PCA: [2]}\n"
         f"descriptor_table_path: {tmp_path / 'features.parquet'}\n"
-        "qc: {}\n",
+        "qc: {}\n" + extra_analysis,
         encoding="utf-8",
     )
     load_calls = {"n": 0}
@@ -318,6 +320,25 @@ def test_main_fits_2d_3d_modes_without_evals(tmp_path, monkeypatch, caplog):
     assert ncomp_by_mode["family"] == {2}
     assert "Completed fit" in caplog.text
     assert "Completed eval" not in caplog.text
+
+
+def test_umap_pca_components_fits_umap_on_the_leading_components(tmp_path, monkeypatch):
+    argv, bids_root, _, _ = _smoke_run(
+        tmp_path, monkeypatch, extra_analysis="reducer_params:\n  UMAP: {pca_components: 2}\n"
+    )
+    monkeypatch.setattr("sys.argv", argv)
+    dim_reduction.main()
+
+    dim_root = get_results_root(bids_root, ResultStage.DIM_REDUCTION)
+    records = [
+        record
+        for path in dim_root.rglob("fit_runs.json")
+        for record in json.loads(path.read_text(encoding="utf-8"))
+        if record["analysis_mode"] == "flat"
+    ]
+    shapes = {r["reducer"]: r["container_signature"]["matrix_shape"] for r in records}
+    assert shapes == {"PCA": [12, 4], "UMAP": [12, 2]}
+    assert all(r["status"] == "success" for r in records)
 
 
 def test_scope_jobs_share_a_run_and_the_reports_run_merges_them(tmp_path, monkeypatch):

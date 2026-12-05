@@ -344,18 +344,16 @@ def load_condition_scope(
     return selected, meta, (np.asarray(y) == 1).astype(int)
 
 
-def saved_result(output_dir: Path) -> tuple[Any, str]:
-    """A decoding unit's fit from its last run, or ``None`` and why: the run failed (an old
-    ``result.joblib`` may remain), or a model raised inside the fit."""
-    from coco_pipe.decoding import ExperimentResult, read_run_manifest
-
-    manifest = read_run_manifest(output_dir)
-    path = Path(output_dir) / "result.joblib"
-    if manifest is None or manifest.get("status") != "success" or not path.exists():
-        return None, (manifest or {}).get("reason", "no successful run")
-    result = ExperimentResult.load(path)
-    errors = [r["error"] for r in result.raw.values() if "error" in r]
-    return (None, str(errors[0])) if errors else (result, "")
+def saved_result(sweep: Any, fit: str) -> tuple[Any, str]:
+    """A fit of a run's :class:`~coco_pipe.decoding.Sweep`, or ``None`` and why: no record,
+    or its last run failed (a model that raised inside the fit makes a failed record)."""
+    rows = sweep.results[sweep.results["fit"] == fit]
+    failed = rows[rows["status"] != "success"]
+    if not failed.empty:
+        return None, str(failed["reason"].iloc[0])
+    if rows.empty:
+        return None, "no successful run"
+    return sweep.result(fit), ""
 
 
 def oof_predictions(result: Any) -> pd.DataFrame:
@@ -589,6 +587,7 @@ def build_loader_args(
         matched=bool(config.get("matched", False)),
         n_jobs=config.get("n_jobs", 1),
         match_covariates=config.get("match_covariates"),
+        min_windows_per_child=config.get("min_windows_per_child"),
         representation=config.get("representation", "recording"),
     )
 

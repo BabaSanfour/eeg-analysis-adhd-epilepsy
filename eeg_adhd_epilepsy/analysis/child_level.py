@@ -17,7 +17,7 @@ recognising the training children. Here each child is one example, and its label
 
 Like the classical decoding, ``run`` validates the config into a plan, loads each condition
 scope through the shared loader, and runs every mean, early-fusion and attention model as
-one coco-pipe decoding unit (resumable, in ``sweep_results.csv``). Every unit uses the same
+one coco-pipe decoding unit (resumable, in ``runs/sweep_runs.json``). Every unit uses the same
 children's stratified folds, so all scores are out-of-fold and comparable; the combinations
 are then built from the units' saved predictions and every score is evaluated on children
 (:func:`~eeg_adhd_epilepsy.analysis.utils.ensemble.evaluate`).
@@ -40,7 +40,9 @@ from coco_pipe.decoding import (
     DecodingUnit,
     ExperimentConfig,
     ReducerConfig,
+    Sweep,
     execute_decoding_sweep_streaming,
+    read_sweep,
     stack_oof_predictions,
 )
 from coco_pipe.io import DataContainer
@@ -64,7 +66,7 @@ from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 logger = logging.getLogger(__name__)
 
 Sources = dict[str, dict[str, pd.DataFrame]]  # source -> condition block -> children x features
-Saved = dict[str, tuple[Path, pd.DataFrame]]  # unit name -> output folder, row metadata
+Saved = dict[str, tuple[Path, pd.DataFrame]]  # unit name -> output_dir, row metadata
 
 
 # ---------------------------------------------------------------- data
@@ -315,7 +317,7 @@ def unit_batches(
     saved: Saved,
 ) -> Iterator[list[DecodingUnit]]:
     """The linear units (each source per condition set, and their early fusions), then
-    each model's attention units, recording each unit's output folder and rows in
+    each model's attention units, recording each unit's output directory and rows in
     ``saved`` (not its data, which is freed once its batch has run)."""
     models = list(windows)
     kinds = [s.removeprefix("desc-") for s in sources if s.startswith("desc-")]
@@ -377,25 +379,39 @@ def unit_batches(
 
 
 def _register(saved: Saved, unit: DecodingUnit) -> None:
-    """Record a unit before it runs, refusing two units with one output folder."""
+    """Record a unit before it runs, refusing two units with one output directory."""
     output_dir = Path(unit.output_dir)
     if any(output_dir == other for other, _ in saved.values()):
-        raise RuntimeError(f"Two child-level units share the output folder {output_dir.name}.")
+        raise RuntimeError(f"Two child-level units share the output directory {output_dir}.")
     saved[unit.context["unit_name"]] = (output_dir, unit.sample_metadata)
 
 
-def unit_scores(output_dir: Path) -> tuple[pd.Series | None, str]:
+def _fit_id(sweep: Sweep, output_dir: Path) -> str | None:
+    """Look up a unit's canonical ``fit`` id in ``sweep.results`` by output directory."""
+    results = sweep.results
+    if results.empty or not {"fit", "output_dir"}.issubset(results.columns):
+        return None
+    fits = (
+        results.loc[results["output_dir"].astype(str) == str(output_dir), "fit"]
+        .dropna()
+        .astype(str)
+        .unique()
+    )
+    return str(fits[0]) if len(fits) else None
+
+
+def unit_scores(sweep: Sweep, fit: str) -> tuple[pd.Series | None, str]:
     """A unit's out-of-fold score per child from its saved fit, or ``None`` and why."""
-    result, reason = saved_result(output_dir)
+    result, reason = saved_result(sweep, fit)
     if result is None:
         return None, reason
     scores = child_scores(result.get_predictions())
     return pd.Series(scores["score"].to_numpy(), index=scores["child"].astype(str)), ""
 
 
-def attention_weights(output_dir: Path, meta: pd.DataFrame) -> pd.DataFrame:
+def attention_weights(sweep: Sweep, fit: str, meta: pd.DataFrame) -> pd.DataFrame:
     """The attention weight of every window of the test children (mean over restarts)."""
-    raw = saved_result(output_dir)[0].raw["abmil"]
+    raw = saved_result(sweep, fit)[0].raw["abmil"]
     return pd.concat(
         [
             pd.DataFrame(
@@ -547,7 +563,6 @@ def run(config: dict[str, Any]) -> Path:
         failures,
         config=config,
         output_root=derivative_root,
-        results_filename="sweep_results.csv",
         run_metadata={
             "dataset_name": config["dataset_name"],
             "input_mode": "child_level",
@@ -555,9 +570,15 @@ def run(config: dict[str, Any]) -> Path:
             "run_variant": derivative_root.name,
         },
     )
-    scores, left_out = {}, {}
+    sweep = read_sweep(derivative_root)
+    scores, left_out, fit_ids = {}, {}, {}
     for name, (output_dir, _) in saved.items():
-        score, reason = unit_scores(output_dir)
+        fit_id = _fit_id(sweep, output_dir)
+        if fit_id is None:
+            left_out[name] = "no successful run"
+            continue
+        fit_ids[name] = fit_id
+        score, reason = unit_scores(sweep, fit_id)
         if score is None:
             left_out[name] = reason
         else:
@@ -567,7 +588,7 @@ def run(config: dict[str, Any]) -> Path:
 
     table.to_csv(derivative_root / "scores.csv", index_label="child")
     (derivative_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    # what is not in the summary, and why (also in sweep_results.csv for the units)
+    # what is not in the summary, and why (also in runs/sweep_runs.json for the units)
     (derivative_root / "left_out.json").write_text(json.dumps(left_out, indent=2) + "\n")
     for name, reason in left_out.items():
         logger.warning("%s left out: %s", name, reason)
@@ -575,7 +596,8 @@ def run(config: dict[str, Any]) -> Path:
     for model in windows:
         name = f"attention|{first}+{second}|{model}"
         if name in scores:
-            attention_weights(*saved[name]).to_csv(
+            _, meta = saved[name]
+            attention_weights(sweep, fit_ids[name], meta).to_csv(
                 derivative_root / f"attention_{model}.csv", index=False
             )
     for name, r in sorted(summary.items(), key=lambda item: -item[1]["auc"]):

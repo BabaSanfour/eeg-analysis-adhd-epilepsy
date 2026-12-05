@@ -22,9 +22,9 @@ dependencies = [
   "pandas<3.0.0",
   "mne>=1.13",
   "mne-bids @ git+https://github.com/mne-tools/mne-bids.git@main",
-  # braindecode #1836 (ST-EEGFormer-largeV2 finds its channel slots by name), until it
-  # is merged and released.
-  "braindecode @ git+https://github.com/BabaSanfour/braindecode.git@fix/steegformer-largev2-channels",
+  # braindecode master (#1836: ST-EEGFormer-largeV2 finds its channel slots by name) until
+  # its next release.
+  "braindecode @ git+https://github.com/braindecode/braindecode.git@master",
   "filelock>=3.20.4",
   "pybv>=0.7.3",
   "bids-validator-deno",

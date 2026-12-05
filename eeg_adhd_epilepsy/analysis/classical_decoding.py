@@ -34,7 +34,7 @@ from coco_pipe.decoding import (
     execute_decoding_sweep_streaming,
     grouped_chance_assessment,
     load_sweep_records,
-    read_run_manifest,
+    read_sweep,
     redact_sensitive,
     safe_group_n_splits,
 )
@@ -80,19 +80,20 @@ def _log_enumeration_failures(
         return
 
     reason_counts = Counter(str(item.get("reason", "unknown")) for item in failures)
+    summary_path = derivative_root / "runs" / "run_summary.json"
     if unit_count == 0:
         LOGGER.warning(
             "No classical decoding units were enumerated; %d skip/failure record(s) "
-            "will be written to %s.",
+            "will be written to %s ('skipped').",
             len(failures),
-            derivative_root / "failures.csv",
+            summary_path,
         )
     else:
         LOGGER.info(
             "Classical decoding enumeration skipped %d candidate(s); details will be "
-            "written to %s.",
+            "written to %s ('skipped').",
             len(failures),
-            derivative_root / "failures.csv",
+            summary_path,
         )
 
     log_reason = LOGGER.warning if unit_count == 0 else LOGGER.info
@@ -143,8 +144,8 @@ def _nonfinite_unit_diagnostic(
 
     Descriptor loading purges non-finite rows, so reaching this guard indicates
     that a later per-unit operation created missing values.  Keep the record
-    compact enough for ``failures.csv`` while retaining representative feature
-    and sample identities for targeted investigation.
+    compact enough for ``runs/run_summary.json`` (``"skipped"``) while retaining
+    representative feature and sample identities for targeted investigation.
     """
     nonfinite = ~np.isfinite(X)
     if not nonfinite.any():
@@ -604,24 +605,6 @@ def _classical_scope_units(
     return units
 
 
-def _log_scope_resume_summary(units: list[DecodingUnit], *, scope: str) -> None:
-    """Log completed versus pending decoding units before worker dispatch."""
-    completed = sum(
-        1
-        for unit in units
-        if not unit.overwrite
-        and (read_run_manifest(unit.output_dir) or {}).get("status") == "success"
-    )
-    if completed == 0:
-        return
-    LOGGER.info(
-        "Skipped %d existing decoding unit(s) for scope '%s'; %d pending.",
-        completed,
-        scope,
-        len(units) - completed,
-    )
-
-
 def _iter_classical_unit_batches(
     plan: ClassicalPlan,
     conditions: list[str],
@@ -664,7 +647,6 @@ def _iter_classical_unit_batches(
         )
         enum_failures.extend(failures[n_before:])
         stats["units"] += len(units)
-        _log_scope_resume_summary(units, scope=condition)
         if run_pooled:
             pool_specs.append(container_pool_spec(container))
             pool_loaders.append(
@@ -689,7 +671,6 @@ def _iter_classical_unit_batches(
         )
         enum_failures.extend(failures[n_before:])
         stats["units"] += len(units)
-        _log_scope_resume_summary(units, scope="pooled")
         yield units
         del pooled, units
 
@@ -769,16 +750,7 @@ def run(config: dict[str, Any]) -> Path:
                 failures,
                 config=config,
                 output_root=derivative_root,
-                results_filename="sweep_results.csv",
                 primary_mask=_classical_primary_mask,
-                leaderboard_group_fields=(
-                    "scope",
-                    "target",
-                    "analysis_mode",
-                    "selection_mode",
-                    "transform",
-                    "reduction_mode",
-                ),
                 reallocate_inner_jobs=True,
                 frame_post=lambda frame: (
                     correct_sweep_pvalues(frame) if "p_value" in frame else frame
@@ -796,12 +768,14 @@ def run(config: dict[str, Any]) -> Path:
                 derivative_root=derivative_root,
             )
 
+        sweep = read_sweep(derivative_root)
         if config.get("detailed_unit_reports", False):
             feature_metadata = (
                 descriptor_feature_metadata(config) if plan.input_mode == "descriptors" else None
             )
             coco_pipe.report.render_unit_reports(
-                records,
+                sweep,
+                report_root / "units",
                 modes=config.get("detailed_unit_report_modes", ["flat"]),
                 feature_metadata=feature_metadata,
                 asset_urls=config["report_asset_urls"],
@@ -813,6 +787,7 @@ def run(config: dict[str, Any]) -> Path:
         generate_decoding_summary_report(
             report_root / "dataset_summary.html",
             records,
+            sweep=sweep,
             title=f"Classical Decoding: {config['dataset_name']}",
             config=redact_sensitive(config),
             qc_results=qc_report_results,

@@ -83,7 +83,7 @@ COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets 
 | 11 | `11_batch_run_dim_reduction.sh` | raw 2D/3D dim-reduction | array (per cohort) |
 | 12 | `12_batch_run_dim_reduction_descriptors.sh` | descriptor 2D/3D dim-reduction | array (per cohort) |
 | 13 | `13_batch_run_dim_reduction_foundation.sh` | foundation 2D/3D dim-reduction | array (cohorts × raw/aligned spaces × representations) |
-| 14b | `14b_submit_archive_dim_reduction.sh` | finished dim-reduction (or, `RUNS=decoding`, decoding) run folders → one `.tar.zst` each on the project; their `artifacts/` deleted from scratch | single (after each 11-13 reports job; after 16) |
+| 14b | `14b_submit_archive_dim_reduction.sh` | finished dim-reduction (`RUNS=dim_reduction`, pruning `artifacts/`) or decoding (`RUNS=decoding`, keeping scratch tables) run folders → one `.tar.zst` each on the project | single (after each 11-13 reports job, or 16/18) |
 | 14c | `14c_move_archives.sh` | archives 14b staged on scratch (trillium) → the project; their `artifacts/` deleted | login node, `bash`, not submitted |
 | 15 | `15_submit_classical_decode.sh` | descriptor + saved-foundation classical decoding | array (descriptor + models × representations) |
 | 16 | `16_submit_compare_classical_decode.sh` | aggregate stage-15 decoding results | single (run after stage 15) |
@@ -170,15 +170,14 @@ the method). See `../configs/README.md`.
   guard fails the job loudly if `#SBATCH --array=1-N` is stale; set `CONFIGS_DIR`
   to a subtree (or `BASE_MODELS` / `ALIGNMENT_TRANSFORMS` /
   `RAW_ONLY_MODELS` / `REPRESENTATIONS` for 13) to narrow the sweep.
-- **14b (dim-reduction archive)** runs after each `REPORTS_ONLY=1` job of 11-13
-  (`--dependency=afterany`). Every run folder of the variant with a `_RUN_SUCCESS` goes to
-  the project as one `.tar.zst` at its path under the scratch root; once the archive lists
-  as many files as the folder, the folder's `artifacts/` are deleted and its `runs/`
-  inventories stay on scratch. Unfinished or partial folders are left alone.
-  With `RUNS=decoding RUN_DIRS='<dataset_name>/*'` it archives one cohort's decoding runs
-  the same way; submit it after 16, which reads the saved predictions. A decoding run with
-  a skipped unit ends partial, so `_PARTIAL` counts as finished there, and 15 writes
-  `_PARTIAL` while it runs, so `RUN_DIRS` is required.
+- **14b (dim-reduction and decoding archive)** runs after each `REPORTS_ONLY=1` job of
+  11-13 (`--dependency=afterany`) with `RUNS=dim_reduction` (default), or after 16/18 with
+  `RUNS=decoding` and `RUN_DIRS='<dataset_name>/*'`. Every finished run folder (`_RUN_SUCCESS`
+  for dim-reduction; `_SUCCESS` or `_PARTIAL` for decoding, replacing any existing archive)
+  goes to the project as one `.tar.zst` at its path under the scratch root. In dim-reduction
+  mode, once the archive lists as many files as the folder and the run is still closed,
+  `artifacts/` is deleted while `runs/` inventories stay on scratch; in decoding mode, the
+  compact run tables and `runs/` stay intact on scratch. Unfinished folders are left alone.
   On trillium, compute nodes see the project read-only: 14b stages the archives under
   `$SCRATCH_ROOT/archive` and keeps the artifacts. Then run `bash cluster/14c_move_archives.sh`
   on a login node: it rsyncs them to the project and, for each archive whose project copy
@@ -194,12 +193,13 @@ the method). See `../configs/README.md`.
 - **16 (classical comparison)** reads every completed stage-15 result and writes
   the shared head-to-head and foundation-transform reports.
 - **17 (foundation decoding)** runs one GPU task per configured model using raw
-  EEG epochs. Each task evaluates linear probing, LoRA, and full fine-tuning,
+  EEG epochs. Each task evaluates the configured fine-tuning modes (`full` and `lora` for
+  pretrained foundation models; `full` across 10 random seeds for supervised CNNs),
   while suppressing the shared report to avoid concurrent writes.
-- **18 (foundation comparison)** reads every completed stage-17 result and adds
-  direct linear probes to the shared decoding comparison. It separately writes
-  `foundation_decoding_comparison.html` and CSV outputs containing linear-probe,
-  full-fine-tuning, LoRA, and capability results for every model.
+- **18 (foundation comparison)** reads every completed stage-17 result and writes
+  `foundation_decoding_comparison.html` and CSV outputs containing full-fine-tuning,
+  LoRA, and capability results for every model, and refreshes the cohort head-to-head
+  report.
 - **20 (main smoke runner)** runs the hardcoded
   `medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml` cohort
   serially: descriptor decoding, saved-embedding transforms at both

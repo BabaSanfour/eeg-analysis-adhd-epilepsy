@@ -59,15 +59,17 @@ def extraction_labels(
     ]
 
 
-def index_files(source: Path) -> dict[tuple[str, str], list[BIDSPath]]:
-    """Every per-recording embedding file of a dataset, by label and view, sorted by path.
+def index_files(
+    source: Path, views: Sequence[str] = EMBEDDING_VIEWS
+) -> dict[tuple[str, str], list[BIDSPath]]:
+    """The per-recording files of these views in a dataset, by label and view, sorted by path.
 
     One walk of the dataset, as coco-pipe's ``find_embeddings`` makes for one label and
     view; the files at the dataset root, which hold every recording, are not listed.
     """
     paths = find_matching_paths(
         source,
-        suffixes=[f"{view}embeddings" for view in EMBEDDING_VIEWS],
+        suffixes=[f"{view}embeddings" for view in views],
         extensions=".nc",
         ignore_nosub=True,
         check=False,
@@ -129,6 +131,7 @@ def run(
     model_key: str,
     descs: Sequence[str],
     weights: Sequence[int | None],
+    views: Sequence[str] = EMBEDDING_VIEWS,
     stage_dir: Path | None = None,
     n_jobs: int = 1,
 ) -> dict[str, list[str]]:
@@ -138,7 +141,7 @@ def run(
     root = Path(derivatives_root) / f"coco-pipe-{model_key}"
     written: dict[str, list[str]] = {}
     start = time.monotonic()
-    index = index_files(source)
+    index = index_files(source, views)
     LOGGER.info(
         "Listed %d files of %s in %.0f s.",
         sum(map(len, index.values())),
@@ -148,9 +151,7 @@ def run(
     for desc in descs:
         for label in extraction_labels(model_cfg, desc, weights):
             records = read_json(source / f"desc-{label}_manifest.json")["records"]
-            files = {
-                view: index[(label, view)] for view in EMBEDDING_VIEWS if (label, view) in index
-            }
+            files = {view: index[(label, view)] for view in views if (label, view) in index}
             if not files:
                 raise FileNotFoundError(f"No file of {label} in {source}.")
             check_coverage(label, records, files)
@@ -200,6 +201,14 @@ def main() -> None:
         help="Weight sets: pretrained and/or seeds of the model's random_seeds, or all.",
     )
     parser.add_argument(
+        "--views",
+        nargs="+",
+        default=list(EMBEDDING_VIEWS),
+        choices=EMBEDDING_VIEWS,
+        help="Views to merge (default: all), e.g. without token for a model whose token "
+        "files are too large to keep.",
+    )
+    parser.add_argument(
         "--stage_dir",
         default=None,
         help="A local disk to copy each label's files to before merging (e.g. $SLURM_TMPDIR).",
@@ -217,6 +226,7 @@ def main() -> None:
         model_key=args.model,
         descs=args.desc,
         weights=parse_weights(args.weights, config["models"][args.model]["random_seeds"]),
+        views=args.views,
         stage_dir=Path(args.stage_dir) if args.stage_dir else None,
         n_jobs=args.n_jobs,
     )

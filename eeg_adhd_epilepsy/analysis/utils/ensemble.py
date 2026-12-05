@@ -24,13 +24,11 @@ def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
     )
     if not proba:
         raise ValueError("The predictions hold no class probabilities (y_proba_*).")
-    group = "group_id" if "group_id" in predictions else "Group"
     agg = aggregate_predictions_for_inference(
         predictions,
         metric="roc_auc",
         task="classification",
-        unit_of_inference="custom",
-        custom_unit_column=group,
+        unit_of_inference="group",
         custom_aggregation="mean",
     )
     return pd.DataFrame(

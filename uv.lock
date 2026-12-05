@@ -312,7 +312,7 @@ wheels = [
 [[package]]
 name = "braindecode"
 version = "2.2.0.dev0"
-source = { git = "https://github.com/BabaSanfour/braindecode.git?rev=fix%2Fsteegformer-largev2-channels#c017a2afb1cdf3e5d6564316f9aca17084488100" }
+source = { git = "https://github.com/braindecode/braindecode.git?rev=master#83f756aa791ebf3052bfd7b0af21904c1178bfe7" }
 dependencies = [
     { name = "docstring-inheritance" },
     { name = "einops" },
@@ -576,7 +576,7 @@ wheels = [
 [[package]]
 name = "coco-pipe"
 version = "0.0.3"
-source = { git = "https://github.com/BabaSanfour/coco-pipe.git?rev=main#5d03ccc104777f8685ca3fbc45e6cde2c6958c67" }
+source = { git = "https://github.com/BabaSanfour/coco-pipe.git?rev=main#1603dccd93190b31165b8cf447fe9acda1c279bf" }
 dependencies = [
     { name = "filelock" },
     { name = "h5netcdf", extra = ["h5py"] },
@@ -863,7 +863,7 @@ requires-dist = [
     { name = "asrpy" },
     { name = "autoreject" },
     { name = "bids-validator-deno" },
-    { name = "braindecode", git = "https://github.com/BabaSanfour/braindecode.git?rev=fix%2Fsteegformer-largev2-channels" },
+    { name = "braindecode", git = "https://github.com/braindecode/braindecode.git?rev=master" },
     { name = "coco-pipe", extras = ["decoding", "descriptors", "foundation", "mil"], git = "https://github.com/BabaSanfour/coco-pipe.git?rev=main" },
     { name = "filelock", specifier = ">=3.20.4" },
     { name = "mne", specifier = ">=1.13" },

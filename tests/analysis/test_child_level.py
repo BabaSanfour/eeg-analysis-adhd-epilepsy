@@ -3,6 +3,7 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+from coco_pipe.decoding import read_sweep
 
 from eeg_adhd_epilepsy.analysis import child_level
 from eeg_adhd_epilepsy.analysis.dataset import condition_blocks
@@ -85,11 +86,11 @@ def test_run_scores_each_method_on_every_child_with_its_inputs(child_run):
     assert np.allclose(weights.groupby("child")["attention"].sum(), 1.0, atol=1e-5)
 
     # every model is a decoding unit, resumed on a rerun with the same scores
-    sweep = pd.read_csv(root / "sweep_results.csv")
+    sweep = read_sweep(root).results
     assert len(sweep) == 18 and (sweep["status"] == "success").all()
     scores = pd.read_csv(root / "scores.csv", index_col="child")
     assert child_level.run(child_run) == root
-    resumed = pd.read_csv(root / "sweep_results.csv")
+    resumed = read_sweep(root).results
     assert (resumed["reason"] == "resumed").all()
     pd.testing.assert_frame_equal(pd.read_csv(root / "scores.csv", index_col="child"), scores)
 
@@ -109,13 +110,18 @@ def test_a_failed_model_is_left_out_and_the_run_finishes(child_run, monkeypatch)
     assert "late|headline|every-input" in left_out  # the headline needs every input
     assert "stack|EO+EC+diff|embeddings" in left_out  # so does stacking
     assert "mean|EO|m" in summary and "attention|EO+EC|m" in summary
-    # a rerun that fails keeps the old result.joblib: its manifest says not to use it
-    unit = root / "artifacts" / "fits" / "fit_mean-EO-m"
-    manifest = json.loads((unit / "run_manifest.json").read_text())
-    (unit / "run_manifest.json").write_text(
-        json.dumps({**manifest, "status": "failed", "reason": "MemoryError"})
-    )
-    assert child_level.unit_scores(unit) == (None, "MemoryError")
+    # a rerun that fails leaves old rows in the tables: the sweep record says not to use them
+    runs_path = root / "runs" / "sweep_runs.json"
+    records = json.loads(runs_path.read_text())
+    fit = next(record["fit"] for record in records if record.get("unit_name") == "mean|EO|m")
+    for record in records:
+        if record.get("fit") == fit:
+            record |= {"status": "failed", "reason": "MemoryError"}
+    runs_path.write_text(json.dumps(records))
+    sweep = read_sweep(root)
+    assert child_level.unit_scores(sweep, fit) == (None, "MemoryError")
+    out_dir = next(r["output_dir"] for r in records if r.get("unit_name") == "mean|EO|m")
+    assert child_level._fit_id(sweep, out_dir) == fit
 
 
 def test_a_score_of_one_class_is_left_out_of_the_summary():

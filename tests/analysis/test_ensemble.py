@@ -1,7 +1,15 @@
 import numpy as np
 import pandas as pd
 import pytest
+from coco_pipe.decoding import (
+    ClassicalModelConfig,
+    CVConfig,
+    DecodingUnit,
+    ExperimentConfig,
+    execute_decoding_sweep,
+)
 
+from eeg_adhd_epilepsy.analysis.ensemble import load_fits
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
 
 
@@ -11,7 +19,7 @@ def _predictions(scores, labels, rows_per_child=3):
     proba = np.repeat(scores, rows_per_child)
     return pd.DataFrame(
         {
-            "group_id": children,
+            "Group": children,
             "y_true": np.repeat(labels, rows_per_child),
             "y_proba_0": 1 - proba,
             "y_proba_1": proba,
@@ -36,3 +44,84 @@ def test_ensemble_scores_children_on_mean_ranks():
     assert result["auc_p"] < 0.1 and result["n_children"] == 6
     with pytest.raises(ValueError, match="two labels"):
         ensemble({"a": a, "c": a.assign(y=1 - a["y"])})
+
+
+def _unit(run_root, stem, X, y, groups, *, target):
+    cfg = ExperimentConfig(
+        task="classification",
+        tag=stem,
+        random_state=42,
+        models={
+            "logreg": ClassicalModelConfig(
+                estimator="LogisticRegression",
+                params={"max_iter": 200},
+            )
+        },
+        cv=CVConfig(
+            strategy="stratified_group_kfold",
+            n_splits=2,
+            shuffle=True,
+            random_state=42,
+            group_key="group_id",
+        ),
+        metrics=["accuracy"],
+        use_scaler=True,
+        n_jobs=1,
+        verbose=False,
+    )
+    meta = pd.DataFrame(
+        {
+            "sample_id": [f"s{i}" for i in range(len(y))],
+            "group_id": groups,
+            "Subject": groups,
+            "Session": ["01"] * len(y),
+        }
+    )
+    return DecodingUnit(
+        experiment_config=cfg,
+        X=X,
+        y=y,
+        output_dir=run_root / "artifacts" / "fits" / stem,
+        context={"target": target},
+        run_config={"stem": stem, "target": target},
+        groups=groups,
+        feature_names=[f"f{j}" for j in range(X.shape[1])],
+        sample_ids=meta["sample_id"],
+        sample_metadata=meta,
+        include_p_values=False,
+    )
+
+
+def test_load_fits_reads_sweeps_and_filters_by_fit_and_status(tmp_path):
+    run_root = tmp_path / "run_a"
+    rng = np.random.default_rng(7)
+    groups = np.repeat([f"c{i}" for i in range(6)], 2)
+    y_bin = np.repeat([0, 0, 0, 1, 1, 1], 2)
+    X_bin = rng.normal(size=(len(y_bin), 4))
+    X_bin[:, 0] += 2.0 * y_bin
+    X_bad = X_bin.copy()
+    X_bad[0, 0] = np.nan
+
+    # A 3-class sibling fit adds y_proba_2 to predictions.parquet (NaN for binary fits).
+    y_tri = np.repeat([0, 0, 1, 1, 2, 2], 2)
+    X_tri = rng.normal(size=(len(y_tri), 4))
+    X_tri[:, 0] += y_tri
+
+    units = [
+        _unit(run_root, "fit_EO_adhd_a", X_bin, y_bin, groups, target="adhd"),
+        _unit(run_root, "fit_EO_adhd_b", X_bin * 0.5, y_bin, groups, target="adhd"),
+        _unit(run_root, "fit_EO_adhd_bad", X_bad, y_bin, groups, target="adhd"),
+        _unit(run_root, "fit_EO_sex_ok", X_tri, y_tri, groups, target="sex"),
+    ]
+    execute_decoding_sweep(units, [], config={"n_jobs": 1}, output_root=run_root)
+
+    fits = load_fits(tmp_path, "adhd")
+    key_a = "run_a/artifacts/fits/fit_EO_adhd_a"
+    key_b = "run_a/artifacts/fits/fit_EO_adhd_b"
+    assert list(fits) == [key_a, key_b]
+    for frame in fits.values():
+        assert len(frame) == 6
+        assert set(frame["y"]) == {0, 1}
+        assert frame["score"].between(0.0, 1.0).all()
+    assert load_fits(tmp_path, "adhd", exclude="adhd_[ab]") == {}
+    assert list(load_fits(tmp_path, "adhd", include="run_a/.*adhd_a")) == [key_a]

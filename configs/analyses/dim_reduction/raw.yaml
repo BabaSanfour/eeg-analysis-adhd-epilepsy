@@ -16,6 +16,12 @@ scaling:
   method: robust
   clip: 8.0
 
+# UMAP on the 50 leading principal components of the scaled windows: over a window's
+# 38,000 values distances concentrate, and UMAP's neighbour graph was random (no same-child
+# neighbours) with a layout that followed the row order (checked 2026-11-29).
+reducer_params:
+  UMAP: {pca_components: 50}
+
 analysis_modes:
   flat:   {PCA: [2, 3], UMAP: [2, 3]}
   sensor: {PCA: [2, 3], UMAP: [2, 3]}

@@ -21,6 +21,7 @@ from coco_pipe.decoding import (
     get_foundation_model_spec,
     grouped_chance_assessment,
     load_sweep_records,
+    read_sweep,
     redact_sensitive,
 )
 from coco_pipe.utils import slug
@@ -71,9 +72,11 @@ def _build_foundation_unit(
     config: dict[str, Any],
     derivative_root: Path,
     seed: int | None = None,
+    is_primary: bool = True,
 ) -> Any:
-    """One fit. ``seed`` (from the config's ``seeds``) seeds the training (head, dropout,
-    batch order) and names the output; the CV split keeps ``random_state``."""
+    """One fit. ``seed`` (from the config's ``seeds``) sets the network's initial random
+    weights via ``backend_kwargs`` and names the output; outer CV folds and the validation
+    split keep ``random_state``."""
     from coco_pipe.decoding import (
         CheckpointConfig,
         DeviceConfig,
@@ -101,7 +104,7 @@ def _build_foundation_unit(
         "model_key": model_key,
         "train_mode": train_mode,
         "seed": seed,
-        "primary": train_mode == "linear_probe",
+        "primary": is_primary,
         "segment_duration": segment_duration,
         "window_mismatch_policy": str(model_cfg["window_mismatch_policy"]),
         "cv_strategy": "stratified_group_kfold",
@@ -128,6 +131,10 @@ def _build_foundation_unit(
             "output_dir": str(output_dir),
         }
 
+    backend_kwargs = dict(model_cfg["backend_kwargs"])
+    if seed is not None:
+        backend_kwargs["seed"] = int(seed)
+
     mode_defaults = config["training_defaults"][train_mode]
     trainer = {
         **mode_defaults,
@@ -143,7 +150,7 @@ def _build_foundation_unit(
         lora=(LoRAConfig(**model_cfg["lora"]) if train_mode == "lora" else None),
         sfreq=sfreq,
         ch_names=channels,
-        backend_kwargs=model_cfg["backend_kwargs"],
+        backend_kwargs=backend_kwargs,
         class_weight=config["class_weight"],
     )
     # `grid` (per model and mode, e.g. {full: {trainer__lr: [...]}}) is searched on inner
@@ -167,7 +174,7 @@ def _build_foundation_unit(
     experiment_config = ExperimentConfig(
         task="classification",
         tag=f"{target_name}_{model_key}_{train_mode}",
-        random_state=int(config["random_state"] if seed is None else seed),
+        random_state=int(config["random_state"]),
         models={model_name: neural},
         grids={model_name: grid} if grid else None,
         tuning=tuning,
@@ -251,7 +258,7 @@ def _enumerate_foundation_scope(
                 "train_mode": train_mode,
                 "status": "skipped",
                 "reason": f"Window length mismatch for {model_key}: {window_reason}",
-                "primary": train_mode == "linear_probe",
+                "primary": train_mode == "full" or "full" not in train_modes,
             }
         return
 
@@ -290,6 +297,7 @@ def _enumerate_foundation_scope(
                 backend=model_cfg["backend"],
                 backend_kwargs=model_cfg["backend_kwargs"],
             )
+            is_primary = train_mode == "full" or "full" not in train_modes
             for seed in config.get("seeds") or [None]:
                 yield _build_foundation_unit(
                     condition=condition,
@@ -309,6 +317,7 @@ def _enumerate_foundation_scope(
                     config=config,
                     derivative_root=derivative_root,
                     seed=seed,
+                    is_primary=is_primary,
                 )
 
 
@@ -351,10 +360,10 @@ def _foundation_scope_units(
 
 
 def _foundation_primary_mask(frame: pd.DataFrame) -> pd.Series:
-    """Successful linear-probe rows — the primary foundation result."""
-    if not {"status", "train_mode"}.issubset(frame.columns):
+    """Successful primary foundation rows."""
+    if not {"status", "primary"}.issubset(frame.columns):
         return pd.Series(False, index=frame.index)
-    return (frame["status"] == "success") & (frame["train_mode"] == "linear_probe")
+    return (frame["status"] == "success") & frame["primary"].fillna(False).astype(bool)
 
 
 def _load_capability_matrix(derivative_root: Path) -> list[dict[str, Any]]:
@@ -369,15 +378,21 @@ def _load_capability_matrix(derivative_root: Path) -> list[dict[str, Any]]:
 
 
 def _selected_evals(config: dict[str, Any]) -> list[dict[str, Any]]:
-    """The cohort's evals, or only those named in the analysis config's ``targets``."""
+    """The cohort's evals named in ``targets`` (e.g. ``--targets``), else every eval but
+    those in ``exclude_targets`` (the positive controls: fine-tuning decodes the clinical
+    question)."""
     evals = require_config(config, "evals", expected_type=list)
     targets = config.get("targets")
-    if not targets:
-        return evals
-    missing = set(targets) - {spec.get("name") for spec in evals}
-    if missing:
-        raise ValueError(f"targets {sorted(missing)} are not evals of the cohort.")
-    return [spec for spec in evals if spec.get("name") in targets]
+    if targets:
+        missing = set(targets) - {spec.get("name") for spec in evals}
+        if missing:
+            raise ValueError(f"targets {sorted(missing)} are not evals of the cohort.")
+        return [spec for spec in evals if spec.get("name") in targets]
+    excluded = set(config.get("exclude_targets") or [])
+    kept = [spec for spec in evals if spec.get("name") not in excluded]
+    if not kept:
+        raise ValueError("exclude_targets leaves no eval of the cohort: pass --targets.")
+    return kept
 
 
 def _iter_foundation_unit_batches(
@@ -502,9 +517,7 @@ def run(config: dict[str, Any]) -> Path:
                 failures,
                 config=config,
                 output_root=derivative_root,
-                results_filename="foundation_results.csv",
                 primary_mask=_foundation_primary_mask,
-                leaderboard_group_fields=("condition", "target", "model_key", "train_mode"),
                 reallocate_inner_jobs=False,
                 extra_outputs=_write_capability_matrix,
                 run_metadata={
@@ -516,9 +529,11 @@ def run(config: dict[str, Any]) -> Path:
             )
 
         capability_records = _load_capability_matrix(derivative_root)
+        sweep = read_sweep(derivative_root)
         if config.get("detailed_unit_reports", False):
             coco_pipe.report.render_unit_reports(
-                records,
+                sweep,
+                report_root / "units",
                 modes=config.get("detailed_unit_report_modes", ["flat"]),
                 feature_metadata=None,
                 asset_urls=config.get("report_asset_urls", "inline"),
@@ -530,6 +545,7 @@ def run(config: dict[str, Any]) -> Path:
         generate_foundation_decoding_report(
             report_root / "dataset_summary.html",
             records,
+            sweep=sweep,
             title=f"Foundation Decoding: {config['dataset_name']}",
             config=redact_sensitive(config),
             capability_records=capability_records,

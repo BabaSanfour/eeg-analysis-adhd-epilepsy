@@ -13,7 +13,9 @@
 # are first copied to the node's $SLURM_TMPDIR by 8 threads and merged from there: on
 # Lustre, opening a thousand small files one at a time is what takes the time (LUNA,
 # 57 GB, read in place: 1 h 30, 9% CPU). Then 10b archives the per-recording files,
-# and 09 reads the all-recordings window files.
+# and 09 reads the all-recordings window files. VIEWS (default all) merges only these
+# views, e.g. VIEWS='window channel patch cov' for ST-EEGFormer, whose token files are
+# not kept (pass the same VIEWS to 10b).
 #   cluv submit fir cluster/10_submit_merge_foundation_embeddings.sh -- MODEL=cbramod
 #   cluv submit fir cluster/10_submit_merge_foundation_embeddings.sh --mem=32G --time=20:00:00 -- MODEL=reve
 
@@ -32,13 +34,14 @@ require_dir "$VENV_PATH"
 
 dra_activate
 dra_pin_threads "${SLURM_CPUS_PER_TASK:-1}"
+read -r -a views <<< "${VIEWS:-}"
 
 python -m eeg_adhd_epilepsy.analysis.merge_foundation_embeddings \
     --config "$FOUNDATION_CONFIG" \
     --bids_root "$BIDS_ROOT" \
     --source_root "$EMBEDDING_SCRATCH_ROOT" \
     --derivatives_root "$EMBEDDING_PROJECT_ROOT" \
-    --model "$MODEL" \
+    --model "$MODEL" ${views[@]+--views "${views[@]}"} \
     --stage_dir "${SLURM_TMPDIR:?}/stage" \
     --n_jobs "${SLURM_CPUS_PER_TASK:-1}"
 validate_bids "$EMBEDDING_PROJECT_ROOT/coco-pipe-$MODEL"

@@ -47,6 +47,7 @@ from eeg_adhd_epilepsy.analysis.utils.dim_reduction import (
     build_output_root,
     build_run_config_payload,
     group_fit_requests,
+    leading_components,
     scale_features,
     validate_inputs,
 )
@@ -131,15 +132,25 @@ def _collect_scope_fit_requests(
             continue
         input_signature = build_input_signature(args, unit_spec)
         container_signature = fingerprint_container(unit_container)
+        # A reducer's `pca_components` fits it on that many leading principal components.
+        reduced: dict[int, tuple[DataContainer, Any]] = {}
 
         for reducer_name, n_components in (
             (reducer, n) for reducer, dims in reducer_dims.items() for n in dims
         ):
             if n_components not in valid_components:
                 continue
+            params = dict(getattr(args, "reducer_params", {}).get(reducer_name, {}))
+            n_pcs = params.pop("pca_components", None)
+            container, signature = unit_container, container_signature
+            if n_pcs is not None:
+                if n_pcs not in reduced:
+                    pcs = leading_components(unit_container, n_pcs)
+                    reduced[n_pcs] = (pcs, fingerprint_container(pcs))
+                container, signature = reduced[n_pcs]
             requests.append(
                 build_fit_request(
-                    container=unit_container,
+                    container=container,
                     scope=scope,
                     condition=condition,
                     unit_spec=unit_spec,
@@ -149,8 +160,8 @@ def _collect_scope_fit_requests(
                     output_root=output_root,
                     overwrite=bool(args.overwrite),
                     subject_col=args.subject_col,
-                    container_signature=container_signature,
-                    reducer_params=dict(getattr(args, "reducer_params", {}).get(reducer_name, {})),
+                    container_signature=signature,
+                    reducer_params=params,
                     compute_fit_metrics=False,
                 )
             )
@@ -576,11 +587,11 @@ def _run_args_from_config(config: dict[str, Any]) -> SimpleNamespace:
         scope=config.get("scope"),
         n_jobs=config.get("n_jobs", 1),
         reducer_params={
-            **{name: dict(params) for name, params in DEFAULT_REDUCER_PARAMS.items()},
-            **{
-                str(name): dict(params)
-                for name, params in (config.get("reducer_params", {}) or {}).items()
-            },
+            name: {**DEFAULT_REDUCER_PARAMS.get(name, {}), **dict(params)}
+            for name, params in {
+                **DEFAULT_REDUCER_PARAMS,
+                **{str(k): v for k, v in (config.get("reducer_params", {}) or {}).items()},
+            }.items()
         },
         overwrite=bool(config.get("overwrite", False)),
         reports_only=bool(config.get("reports_only", False)),

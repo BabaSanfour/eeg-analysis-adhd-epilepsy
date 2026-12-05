@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from coco_pipe.decoding import Sweep, read_sweep
 from coco_pipe.descriptors import build_descriptor_feature_metadata, feature_columns_of
 from coco_pipe.io.quality import QCResult
 from coco_pipe.report import (
@@ -54,6 +55,7 @@ def generate_decoding_summary_report(
     output_path: str | Path,
     records: Sequence[Mapping[str, Any]],
     *,
+    sweep: Sweep | None = None,
     title: str,
     config: Mapping[str, Any],
     qc_results: Sequence[tuple[str, QCResult]] = (),
@@ -97,6 +99,7 @@ def generate_decoding_summary_report(
 
     make_decoding_report(
         records,
+        sweep=sweep,
         frame=frame,
         title=title,
         dataset_name=str(config.get("dataset_name", "dataset")),
@@ -146,10 +149,13 @@ def generate_decoding_summary_report(
                     analysis_modes,
                     scope_label,
                     feature_metadata,
+                    sweep=sweep,
                 ):
                     mode_section.add_element(el)
                 fs_section = feature_selection_section(
-                    scope_frame, feature_metadata=feature_metadata
+                    scope_frame,
+                    feature_metadata=feature_metadata,
+                    sweep=sweep,
                 )
                 if fs_section is not None:
                     mode_section.add_element(fs_section)
@@ -165,6 +171,7 @@ def generate_foundation_decoding_report(
     output_path: str | Path,
     records: Sequence[Mapping[str, Any]],
     *,
+    sweep: Sweep | Mapping[str, Sweep] | None = None,
     title: str,
     config: Mapping[str, Any],
     capability_records: Sequence[Mapping[str, Any]] = (),
@@ -174,6 +181,14 @@ def generate_foundation_decoding_report(
     output = Path(output_path)
     _ = figures_dir  # Retained for API compatibility; coco-pipe embeds figures.
     frame = prepare_sweep_frame(records, scope_from="condition", default_scope=None)
+    if {"model_key", "seed"}.issubset(frame.columns):
+        seeded = frame["seed"].notna()
+        if seeded.any():
+            frame = frame.copy()
+            seeds = pd.to_numeric(frame.loc[seeded, "seed"]).astype(int).astype(str)
+            frame.loc[seeded, "model_key"] = (
+                frame.loc[seeded, "model_key"].astype(str) + "_seed" + seeds
+            )
     metric_label = (
         str(frame["primary_metric_name"].iloc[0])
         if "primary_metric_name" in frame and not frame.empty
@@ -181,13 +196,15 @@ def generate_foundation_decoding_report(
     )
     make_foundation_decoding_report(
         records,
+        sweep=sweep,
         frame=frame,
         capability_records=capability_records,
         title=title,
         dataset_name=str(config.get("dataset_name", "dataset")),
         strategy_note=(
-            f"Primary metric: {metric_label}. Linear probes are treated as the "
-            "primary foundation comparison; full fine-tuning and LoRA are secondary."
+            f"Primary metric: {metric_label}. Full fine-tuning and LoRA "
+            "results are reported per model; frozen-embedding decoding lives "
+            "in the classical decoding sweeps."
         ),
         per_result_sections=config.get("foundation_report_sections", "compact"),
         config=config,
@@ -214,14 +231,18 @@ def generate_foundation_decoding_comparison(
     decoding_root = decoding_base / dataset_name
     result_frames: list[pd.DataFrame] = []
     capability_frames: list[pd.DataFrame] = []
-    for path in sorted(decoding_root.glob("foundation*/foundation_results.csv")):
-        try:
-            frame = pd.read_csv(path)
-        except pd.errors.EmptyDataError:
+    runs: dict[str, Sweep] = {}
+    for root in sorted(decoding_root.glob("foundation*")):
+        if not root.is_dir() or not (root / "runs" / "sweep_runs.json").is_file():
             continue
-        if not frame.empty:
-            frame["run_variant"] = path.parent.name
-            result_frames.append(frame)
+        sweep = read_sweep(root)
+        frame = sweep.results.copy()
+        if frame.empty or not {"model_key", "train_mode"}.issubset(frame.columns):
+            continue
+        frame["run_variant"] = root.name
+        frame["source_run"] = str(root)
+        result_frames.append(frame)
+        runs[str(root)] = sweep
     for path in sorted(decoding_root.glob("foundation*/capability_matrix.csv")):
         try:
             frame = pd.read_csv(path)
@@ -255,6 +276,7 @@ def generate_foundation_decoding_comparison(
     generate_foundation_decoding_report(
         report_path,
         results.to_dict("records"),
+        sweep=runs or None,
         title=f"Foundation Decoding Comparison: {dataset_name}",
         config={**dict(config), "dataset_name": dataset_name},
         capability_records=capabilities.to_dict("records"),
@@ -327,6 +349,7 @@ def _generate_foundation_transform_comparison(
     alignment_sections: Sequence[Section],
     alignment_diagnostics: pd.DataFrame,
     asset_urls: dict[str, str] | str | None,
+    sweeps: Mapping[str, Sweep] | None = None,
 ) -> tuple[Path, Path] | None:
     """Write the same-decoder transform/PCA comparison against raw embeddings."""
     foundation = comparison[
@@ -389,6 +412,7 @@ def _generate_foundation_transform_comparison(
     make_head_to_head_report(
         foundation,
         baseline_family="foundation_none_all_dimensions",
+        sweeps=sweeps,
         group_columns=(
             "scope",
             "target",
@@ -431,7 +455,7 @@ def generate_head_to_head_report(
     variance_diagnostics_root: str | Path | None = None,
     desc: str = "base",
 ) -> tuple[Path, Path] | None:
-    """Compare primary classical inputs and linear probes in one table.
+    """Compare primary classical descriptor and saved-embedding baselines in one table.
 
     When an exact diagnostic cohort and population are requested, every explicit
     ``embedding_model_key`` represented by saved-embedding results gets its own
@@ -441,7 +465,7 @@ def generate_head_to_head_report(
     """
     bids_root = Path(bids_root)
     # Classical and foundation runs share one decoding derivative tree; they are
-    # distinguished by their per-run result filenames, not separate roots.
+    # distinguished by their sweep record schemas, not separate roots.
     decoding_base = (
         Path(derivative_root).expanduser()
         if derivative_root is not None
@@ -451,29 +475,27 @@ def generate_head_to_head_report(
     if not decoding_root.exists():
         return None
 
+    def _comparison_family(frame: pd.DataFrame, root: Path) -> str:
+        if "input_mode" in frame and frame["input_mode"].notna().any():
+            is_foundation = str(frame["input_mode"].dropna().iloc[0]) == "foundation_embeddings"
+        else:
+            is_foundation = "foundation" in root.name
+        return "foundation_embedding_flat_baseline" if is_foundation else "descriptor_flat_baseline"
+
     comparison = collect_comparison_runs(
         [
             {
-                "paths": sorted(decoding_root.glob("*/sweep_results.csv")),
+                "roots": sorted(
+                    path
+                    for path in decoding_root.iterdir()
+                    if path.is_dir() and (path / "runs" / "sweep_runs.json").is_file()
+                ),
                 "filters": {
                     "status": "success",
                     "analysis_mode": "flat",
                     "selection_mode": "baseline",
                 },
-                "family": lambda f, p: (
-                    "foundation_embedding_flat_baseline"
-                    if (
-                        str(f["input_mode"].dropna().iloc[0]) == "foundation_embeddings"
-                        if "input_mode" in f and f["input_mode"].notna().any()
-                        else "foundation" in p.parent.name
-                    )
-                    else "descriptor_flat_baseline"
-                ),
-            },
-            {
-                "paths": sorted(decoding_root.glob("foundation*/foundation_results.csv")),
-                "filters": {"status": "success", "train_mode": "linear_probe"},
-                "family": "foundation_linear_probe",
+                "family": _comparison_family,
             },
         ]
     )
@@ -532,16 +554,24 @@ def generate_head_to_head_report(
     derivative_output.parent.mkdir(parents=True, exist_ok=True)
     normalize_head_to_head_frame(comparison).to_csv(derivative_output, index=False)
 
+    sweeps = {
+        str(run_dir): read_sweep(run_dir)
+        for run_dir in sorted({Path(p) for p in comparison["source_run"].dropna().astype(str)})
+        if (run_dir / "runs" / "sweep_runs.json").is_file()
+    }
+
     make_head_to_head_report(
         comparison,
         baseline_family="descriptor_flat_baseline",
+        sweeps=sweeps or None,
         group_columns=("scope", "target", "transform", "reduction_mode"),
         title=f"Head-to-Head Decoding: {dataset_name}",
+        table_title="Descriptors vs. Frozen Embeddings",
         intro=(
-            "Primary flat baseline results and foundation-model linear probes are "
-            "shown together. Full fine-tuning, LoRA, SFS, and feature sweeps remain "
-            "secondary or exploratory. Compare rows only when their grouped-CV and "
-            "cohort signatures match."
+            "Primary flat baseline results for EEG descriptors and frozen "
+            "foundation embeddings are shown together. Direct fine-tuning, "
+            "LoRA, SFS, and feature sweeps remain separate or exploratory. "
+            "Compare rows only when their grouped-CV and cohort signatures match."
         ),
         paired_delta_title="Paired Delta vs Descriptor Baseline",
         config={"dataset_name": dataset_name},
@@ -558,5 +588,6 @@ def generate_head_to_head_report(
             alignment_sections=alignment_sections,
             alignment_diagnostics=alignment_diagnostics_frame,
             asset_urls=asset_urls,
+            sweeps=sweeps or None,
         )
     return derivative_output, report_output
