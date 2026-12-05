@@ -618,8 +618,10 @@ def test_foundation_pooled_only_runs_only_the_pooled_scope(tmp_path, monkeypatch
     monkeypatch.setattr(fdn, "get_foundation_model_spec", lambda key: None)
     monkeypatch.setattr(fdn, "foundation_provenance", lambda *a, **k: {})
     monkeypatch.setattr(fdn, "build_dataset", lambda args, meta, cond, **k: cond)
-    monkeypatch.setattr(fdn, "container_pool_spec", lambda container: container)
-    monkeypatch.setattr(fdn, "pool_containers_streaming", lambda specs, loaders: "+".join(specs))
+    monkeypatch.setattr(fdn, "container_outline", lambda container: container)
+    monkeypatch.setattr(
+        fdn, "pool_containers_streaming", lambda outlines, loaders: "+".join(outlines)
+    )
     monkeypatch.setattr(
         fdn, "_foundation_scope_units", lambda cond, model, data, *a, **k: [(cond, data)]
     )

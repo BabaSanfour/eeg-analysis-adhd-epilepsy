@@ -52,7 +52,6 @@ from sklearn.model_selection import StratifiedKFold
 from eeg_adhd_epilepsy.analysis.dataset import (
     children_in_all,
     condition_blocks,
-    keep_subject_rows,
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc, pool_containers
@@ -91,7 +90,9 @@ def _filter_loaded(
     subject_col: str,
 ) -> tuple[DataContainer, pd.DataFrame, np.ndarray]:
     container, meta, label = loaded
-    keep = keep_subject_rows(container.coords[subject_col], subjects)
+    keep = np.flatnonzero(
+        np.isin(np.asarray(container.coords[subject_col]).astype(str), list(subjects))
+    )
     return container.isel(obs=keep), meta.iloc[keep].reset_index(drop=True), label[keep]
 
 

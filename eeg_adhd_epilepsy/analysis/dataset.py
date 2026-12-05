@@ -377,11 +377,6 @@ def match_groups(
     )
 
 
-def keep_subject_rows(values: Any, subjects: set[str]) -> np.ndarray:
-    """Row positions whose string subject id is in ``subjects``."""
-    return np.flatnonzero(np.isin(np.asarray(values).astype(str), list(subjects)))
-
-
 def children_in_all(
     containers: Sequence[DataContainer], subject_col: str = "subject"
 ) -> list[DataContainer]:
@@ -396,52 +391,8 @@ def children_in_all(
     return [c.select(**{subject_col: common}) for c in containers]
 
 
-def _subset_pool_spec(spec: dict[str, Any], keep: np.ndarray) -> dict[str, Any]:
-    """Restrict a lightweight ``container_pool_spec`` to observation positions *keep*."""
-    dims = spec["dims"]
-    obs_axis = dims.index("obs")
-    n_obs = spec["n_obs"]
-    shape = list(spec["shape"])
-    shape[obs_axis] = int(len(keep))
-    coords = {
-        key: (
-            np.asarray(values)[keep]
-            if key == "obs" or (key not in dims and np.ndim(values) == 1 and len(values) == n_obs)
-            else values
-        )
-        for key, values in spec["coords"].items()
-    }
-    return {
-        **spec,
-        "shape": tuple(shape),
-        "n_obs": int(len(keep)),
-        "coords": coords,
-        "y": np.asarray(spec["y"])[keep] if spec["y"] is not None else None,
-        "ids": np.asarray(spec["ids"])[keep] if spec["ids"] is not None else None,
-    }
-
-
-def _obs_coord_shell(spec: dict[str, Any]) -> DataContainer:
-    """Zero-payload obs-coords container from a pool spec (for matching without X)."""
-    n_obs = spec["n_obs"]
-    dims = spec["dims"]
-    coords = {
-        key: np.asarray(values)
-        for key, values in spec["coords"].items()
-        if key not in dims and np.ndim(values) == 1 and len(values) == n_obs
-    }
-    coords["feature"] = np.asarray(["_"], dtype=object)
-    return DataContainer(
-        X=np.broadcast_to(np.zeros((), dtype=np.int8), (n_obs, 1)),
-        dims=("obs", "feature"),
-        coords=coords,
-        ids=spec["ids"],
-        meta={},
-    )
-
-
 def pool_matched_containers_streaming(
-    specs: list[dict[str, Any]],
+    outlines: list[DataContainer],
     loaders: list[Callable[[], DataContainer]],
     *,
     group_filters: list[dict[str, list[Any]]],
@@ -449,28 +400,20 @@ def pool_matched_containers_streaming(
     subject_col: str = "subject",
     random_state: int = 0,
 ) -> DataContainer:
-    """Stream-pool unmatched condition containers after keeping children in every condition
-    and matching once on the pooled set (each child's conditions kept together)."""
-    if any(spec["n_obs"] == 0 for spec in specs):
+    """Stream-pool unmatched condition outlines after matching children with all
+    conditions once on the pooled set (each child's conditions kept together)."""
+    if any(outline.X.shape[0] == 0 for outline in outlines):
         raise ValueError("No children appear in all conditions for pooled matching.")
-    matched_shell = match_groups(
-        DataContainer.concat([_obs_coord_shell(spec) for spec in specs]),
+    matched = match_groups(
+        DataContainer.concat(outlines),
         group_filters,
         covariates,
         random_state=random_state,
         pooled=True,
     )
-    matched_subjects = set(np.asarray(matched_shell.coords[subject_col]).astype(str))
-    selected = sorted(matched_subjects)
-    filtered_specs = []
-    filtered_loaders = []
-    for spec, loader in zip(specs, loaders, strict=True):
-        keep = keep_subject_rows(spec["coords"][subject_col], matched_subjects)
-        filtered_specs.append(_subset_pool_spec(spec, keep))
-        filtered_loaders.append(
-            lambda ld=loader, subjects=selected, col=subject_col: ld().select(**{col: subjects})
-        )
-    return pool_containers_streaming(filtered_specs, filtered_loaders)
+    selected = sorted(set(np.asarray(matched.coords[subject_col]).astype(str)))
+    kept_outlines = [outline.select(**{subject_col: selected}) for outline in outlines]
+    return pool_containers_streaming(kept_outlines, loaders)
 
 
 def eligible_rows(

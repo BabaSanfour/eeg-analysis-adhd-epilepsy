@@ -39,7 +39,7 @@ from coco_pipe.decoding import (
     redact_sensitive,
     safe_group_n_splits,
 )
-from coco_pipe.io import DataContainer
+from coco_pipe.io import DataContainer, container_outline
 from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.analysis.dataset import (
@@ -50,7 +50,6 @@ from eeg_adhd_epilepsy.analysis.dataset import (
 )
 from eeg_adhd_epilepsy.analysis.utils.common import (
     apply_unit_qc,
-    container_pool_spec,
     pool_containers_streaming,
     require_config,
 )
@@ -654,7 +653,7 @@ def _iter_classical_unit_batches(
 
     Loads each condition's container lazily, builds that scope's units, yields
     them, then frees the container's data — pooling reloads each condition one at
-    a time (via container_pool_spec + loaders) rather than holding every condition
+    a time (via container_outline + loaders) rather than holding every condition
     plus pooled, and all their enumerated unit ``X`` copies, at once. Enumeration
     skips accumulate into both *failures* (persisted with runtime failures) and
     *enum_failures* (enumeration-only, for the skip-summary log), which are
@@ -671,14 +670,14 @@ def _iter_classical_unit_batches(
     if load_unmatched:
         effective_args.matched = False
 
-    pool_specs: list[dict[str, Any]] = []
+    pool_outlines: list[DataContainer] = []
     pool_loaders: list[Any] = []
     for condition in conditions:
         loaded = build_dataset(effective_args, metadata, condition, target_col=None)
         if loaded.meta.get("qc_result") is not None:
             qc_report_results.append((condition, loaded.meta["qc_result"]))
         if run_pooled:
-            pool_specs.append(container_pool_spec(loaded))
+            pool_outlines.append(container_outline(loaded))
             pool_loaders.append(
                 lambda args=effective_args, cond=condition: build_dataset(
                     args, metadata, cond, target_col=None
@@ -704,17 +703,17 @@ def _iter_classical_unit_batches(
         del loaded, scope_container, units
         gc.collect()
 
-    if len(pool_specs) > 1:
+    if len(pool_outlines) > 1:
         if matched and plan.input_mode != "descriptors":
             pooled = pool_matched_containers_streaming(
-                pool_specs,
+                pool_outlines,
                 pool_loaders,
                 group_filters=effective_args.group_filters,
                 covariates=effective_args.match_covariates,
                 subject_col=str(config["subject_col"]),
             )
         else:
-            pooled = pool_containers_streaming(pool_specs, pool_loaders)
+            pooled = pool_containers_streaming(pool_outlines, pool_loaders)
         n_before = len(failures)
         units = _classical_scope_units(
             plan,
@@ -729,7 +728,7 @@ def _iter_classical_unit_batches(
         yield units
         del pooled, units
 
-    del pool_specs, pool_loaders
+    del pool_outlines, pool_loaders
     gc.collect()
 
 
