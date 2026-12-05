@@ -16,6 +16,7 @@ import gc
 import logging
 from collections import Counter
 from collections.abc import Iterator, Mapping
+from copy import copy
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,12 @@ from coco_pipe.decoding import (
 from coco_pipe.io import DataContainer
 from coco_pipe.utils import slug
 
-from eeg_adhd_epilepsy.analysis.dataset import build_dataset
+from eeg_adhd_epilepsy.analysis.dataset import (
+    build_dataset,
+    filter_unit_after_qc,
+    match_groups,
+    pool_matched_containers_streaming,
+)
 from eeg_adhd_epilepsy.analysis.utils.common import (
     apply_unit_qc,
     container_pool_spec,
@@ -495,9 +501,41 @@ def _enumerate_scope(
                 continue
 
             for unit in analysis_units:
-                unit_container, keep_indices = apply_unit_qc(
+                context = {
+                    "scope": scope,
+                    "target": target_name,
+                    "analysis_mode": analysis_mode,
+                    "unit_name": unit["unit_name"],
+                    "unit_key": unit["unit_key"],
+                    "family": unit.get("family"),
+                    "subfamily": unit.get("subfamily"),
+                }
+                unit_container, qc_keep = apply_unit_qc(
                     target_container, unit["container"], config, unit.get("family")
                 )
+                if plan.input_mode == "descriptors":
+                    try:
+                        unit_container, post_keep = filter_unit_after_qc(
+                            unit_container,
+                            representation=str(config.get("representation", "recording")),
+                            min_windows_per_child=config.get("min_windows_per_child"),
+                            matched=bool(config.get("matched", False)),
+                            group_filters=config.get("group_filters"),
+                            covariates=config.get("match_covariates"),
+                            conditions=config.get("conditions", ()),
+                            subject_col=subject_col,
+                            pooled=(scope == "pooled"),
+                        )
+                    except ValueError as exc:
+                        yield {
+                            **context,
+                            "status": "skipped",
+                            "reason": f"{type(exc).__name__}: {exc}",
+                        }
+                        continue
+                    keep_indices = qc_keep[post_keep]
+                else:
+                    keep_indices = qc_keep
                 unit["container"] = unit_container
                 unit_y = pd.Series(y).iloc[keep_indices].reset_index(drop=True)
                 unit_groups = pd.Series(groups).iloc[keep_indices].reset_index(drop=True)
@@ -512,15 +550,6 @@ def _enumerate_scope(
                     str(value)
                     for value in unit_container.coords.get("feature", np.arange(X.shape[1]))
                 ]
-                context = {
-                    "scope": scope,
-                    "target": target_name,
-                    "analysis_mode": analysis_mode,
-                    "unit_name": unit["unit_name"],
-                    "unit_key": unit["unit_key"],
-                    "family": unit.get("family"),
-                    "subfamily": unit.get("subfamily"),
-                }
                 nonfinite_diagnostic = _nonfinite_unit_diagnostic(
                     X,
                     feature_names=feature_names,
@@ -630,36 +659,59 @@ def _iter_classical_unit_batches(
     this generator is exhausted.
     """
     run_pooled = bool(config["run_pooled"]) and len(conditions) > 1
+    matched = bool(config.get("matched", False))
+    # Matched descriptors load unmatched and match per unit after QC + min_windows_per_child.
+    # Other matched inputs with pooled load unmatched once per condition, match each condition
+    # for its scope, and match children with both conditions once for pooled.
+    load_unmatched = matched and (plan.input_mode == "descriptors" or run_pooled)
+    effective_args = copy(loader_args)
+    if load_unmatched:
+        effective_args.matched = False
+
     pool_specs: list[dict[str, Any]] = []
     pool_loaders: list[Any] = []
     for condition in conditions:
-        container = build_dataset(loader_args, metadata, condition, target_col=None)
-        if container.meta.get("qc_result") is not None:
-            qc_report_results.append((condition, container.meta["qc_result"]))
+        loaded = build_dataset(effective_args, metadata, condition, target_col=None)
+        if loaded.meta.get("qc_result") is not None:
+            qc_report_results.append((condition, loaded.meta["qc_result"]))
+        if run_pooled:
+            pool_specs.append(container_pool_spec(loaded))
+            pool_loaders.append(
+                lambda args=effective_args, cond=condition: build_dataset(
+                    args, metadata, cond, target_col=None
+                )
+            )
+        scope_container = (
+            match_groups(loaded, effective_args.group_filters, effective_args.match_covariates)
+            if matched and plan.input_mode != "descriptors" and load_unmatched
+            else loaded
+        )
         n_before = len(failures)
         units = _classical_scope_units(
             plan,
             condition,
-            container,
+            scope_container,
             config=config,
             derivative_root=derivative_root,
             failures=failures,
         )
         enum_failures.extend(failures[n_before:])
         stats["units"] += len(units)
-        if run_pooled:
-            pool_specs.append(container_pool_spec(container))
-            pool_loaders.append(
-                lambda args=loader_args, cond=condition: build_dataset(
-                    args, metadata, cond, target_col=None
-                )
-            )
         yield units
-        del container, units
+        del loaded, scope_container, units
         gc.collect()
 
     if len(pool_specs) > 1:
-        pooled = pool_containers_streaming(pool_specs, pool_loaders)
+        if matched and plan.input_mode != "descriptors":
+            pooled = pool_matched_containers_streaming(
+                pool_specs,
+                pool_loaders,
+                group_filters=effective_args.group_filters,
+                covariates=effective_args.match_covariates,
+                subject_col=str(config["subject_col"]),
+            )
+        else:
+            pooled = pool_containers_streaming(pool_specs, pool_loaders)
         n_before = len(failures)
         units = _classical_scope_units(
             plan,

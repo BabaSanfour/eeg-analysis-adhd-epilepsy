@@ -184,15 +184,18 @@ def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp
         "descriptor_table_path": "table.parquet",
         "evals": [
             {
-                "name": "med_adhd_vs_ctrl",
+                "name": "ldx_vs_mph",
                 "target_col": "combined_diagnosis",
                 "group_col": "patient_group_id",
                 "label_map": {"Control": "0", "ADHD": "1"},
                 "positive_class": "1",
-            }
+            },
+            {"name": "sex_separation", "target_col": "sex", "positive_class": "M"},
         ],
     }
-    labels, windows, sources = child_level.load_inputs(config, build_child_level_plan(config))
+    plan = build_child_level_plan(config)
+    assert plan.target["name"] == "ldx_vs_mph"
+    labels, windows, sources = child_level.load_inputs(config, plan)
     assert labels.to_dict() == {c: i % 2 for i, c in enumerate(children)}
     X, child, condition = windows["m"]
     assert X.shape == (36, 4) and set(condition) == set(CONDITIONS)  # 3 windows x 6 x 2
