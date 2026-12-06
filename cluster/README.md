@@ -57,8 +57,7 @@ from coco_pipe.decoding import get_foundation_model_spec
 from huggingface_hub import snapshot_download
 for key in 'cbramod labram reve luna steegformer_large steegformer_largev2'.split():
     spec = get_foundation_model_spec(key)
-    snapshot_download(spec.hub_repo, revision=spec.checkpoint_revision)
-snapshot_download('brain-bzh/reve-positions')"
+    snapshot_download(spec.hub_repo, revision=spec.checkpoint_revision)"
 COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets \
     .venv/bin/python -c "from coco_pipe.report._assets import vendor_assets; vendor_assets()"
 ```

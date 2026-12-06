@@ -70,7 +70,7 @@ def test_cross_fitted_leace_erases_each_subject_with_directions_learned_without_
         ids=np.arange(len(subject)).astype(str),
     )
 
-    erased, ranks = vd.cross_fitted_leace(container, {"eta2": 0.5, "condition_column": "condition"})
+    erased, ranks = vd.cross_fitted_leace(container, {"eta2": 0.5})
 
     assert len(ranks) == 5 and set(ranks) == {3}
     before = crossed_ss_fractions(x, subject, condition)["subject_frac"]
