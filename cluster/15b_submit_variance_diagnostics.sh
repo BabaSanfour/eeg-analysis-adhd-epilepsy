@@ -18,7 +18,7 @@ source "$PROJECT_ROOT/cluster/env.sh"
 dra_epochs_variant
 
 COHORT_CONFIG=${COHORT_CONFIG:-$PROJECT_ROOT/configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml}
-ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/foundation_embeddings.yaml}
+FOUNDATION_ANALYSIS_CONFIG=${FOUNDATION_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/foundation_embeddings.yaml}
 
 read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2}"
 
@@ -26,7 +26,7 @@ require_dir "$BIDS_ROOT"
 require_dir "$EMBEDDING_PROJECT_ROOT"
 require_file "$METADATA_PATH"
 require_file "$COHORT_CONFIG"
-require_file "$ANALYSIS_CONFIG"
+require_file "$FOUNDATION_ANALYSIS_CONFIG"
 
 MODEL_COUNT=${#BASE_MODELS[@]}
 TASK_ID=${SLURM_ARRAY_TASK_ID:-1}
@@ -45,7 +45,7 @@ dra_pin_threads "${SLURM_CPUS_PER_TASK:-8}"
 echo "================================================================================"
 echo "VARIANCE DIAGNOSTICS ARRAY TASK $TASK_ID / $MODEL_COUNT"
 echo "Cohort:         $COHORT_CONFIG"
-echo "Analysis:       $ANALYSIS_CONFIG"
+echo "Analysis:       $FOUNDATION_ANALYSIS_CONFIG"
 echo "Model:          $model"
 echo "Epoch variant:  $EPOCHS_DESC"
 echo "Embedding root: $EMBEDDING_PROJECT_ROOT"
@@ -53,7 +53,7 @@ echo "Output root:    $VARIANCE_DIAGNOSTICS_ROOT"
 
 common_args=(
     --cohort_config "$COHORT_CONFIG" "${MATCHED_ARGS[@]}"
-    --analysis_config "$ANALYSIS_CONFIG"
+    --analysis_config "$FOUNDATION_ANALYSIS_CONFIG"
     --bids_root "$BIDS_ROOT"
     --metadata "$METADATA_PATH"
     --embedding_derivative_root "$EMBEDDING_PROJECT_ROOT"
