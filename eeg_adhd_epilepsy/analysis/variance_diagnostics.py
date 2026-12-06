@@ -147,11 +147,14 @@ def build_diagnostic_tasks(
         "transform_training_population": [("transform_fit_all", indexed)],
         "clinical_task_subset": clinical_scopes,
     }
+    populations = config.get("diagnostic_populations") or [
+        config.get("alignment_diagnostics_population", "clinical_task_subset")
+    ]
     tasks: list[DiagnosticTask] = []
     for eval_spec in config["evals"]:
         target_col = str(eval_spec["target_col"])
         eval_name = str(eval_spec.get("name", target_col))
-        for population in config["diagnostic_populations"]:
+        for population in populations:
             for scope, scoped_container in scopes_by_population[population]:
                 if eval_name == "condition_separation" and scope not in {
                     "pooled",
@@ -268,7 +271,7 @@ def score_variance_diagnostics(
             diagnostic_container,
             subject="diagnostic_subject",
             label="diagnostic_label",
-            n_null_permutations=int(config["n_null_permutations"]),
+            n_null_permutations=int(config.get("n_null_permutations", 20)),
             rng=np.random.default_rng(int(config["random_state"])),
             probe_blocks=task.blocks,
             probe_n_splits=2,
@@ -285,11 +288,19 @@ def cross_fitted_leace(
     on the subjects of the other folds with their conditions; and each fold's rank."""
     x = np.asarray(container.X, dtype=np.float64)
     subjects = np.asarray(container.coords["subject"]).astype(str)
-    conditions = np.asarray(container.coords["condition"]).astype(str)
+    leace_params = dict(params)
+    condition_col = leace_params.pop("condition_column", "condition")
+    conditions = (
+        np.asarray(container.coords[condition_col]).astype(str)
+        if condition_col is not None
+        else None
+    )
     erased, ranks = np.empty_like(x), []
     for train, test in GroupKFold(n_splits=n_splits).split(x, groups=subjects):
-        eraser = LeaceEraser(**params).fit(
-            x[train], groups=subjects[train], condition=conditions[train]
+        eraser = LeaceEraser(**leace_params).fit(
+            x[train],
+            groups=subjects[train],
+            condition=conditions[train] if conditions is not None else None,
         )
         erased[test] = eraser.transform(x[test])
         ranks.append(eraser.rank_)

@@ -29,7 +29,7 @@ def test_run_scores_a_space_from_the_project_files_per_epoch_variant(bids_root, 
         "desc": "base",
         "diagnostic_transform": "none",
         "metadata": str(bids_root / "participants.tsv"),
-        "diagnostic_populations": ["clinical_task_subset"],
+        "alignment_diagnostics_population": "clinical_task_subset",
         "evals": [
             {
                 "name": "condition_separation",
@@ -38,7 +38,6 @@ def test_run_scores_a_space_from_the_project_files_per_epoch_variant(bids_root, 
                 "group_col": "subject",
             }
         ],
-        "n_null_permutations": 2,
         "random_state": 3,
     }
 
@@ -70,7 +69,7 @@ def test_cross_fitted_leace_erases_each_subject_with_directions_learned_without_
         ids=np.arange(len(subject)).astype(str),
     )
 
-    erased, ranks = vd.cross_fitted_leace(container, {"eta2": 0.5})
+    erased, ranks = vd.cross_fitted_leace(container, {"eta2": 0.5, "condition_column": "condition"})
 
     assert len(ranks) == 5 and set(ranks) == {3}
     before = crossed_ss_fractions(x, subject, condition)["subject_frac"]

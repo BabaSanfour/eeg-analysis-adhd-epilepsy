@@ -6,9 +6,10 @@
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 
-# Run once after the complete stage-15 array. It reads every completed descriptor
-# and saved-foundation decoding result for the cohort, then writes the shared
-# head-to-head and foundation-transform comparison reports.
+# Run once after both stage 15 and stage 15b finish (--dependency=afterok:<15>:<15b>).
+# It reads every completed descriptor and saved-foundation decoding result plus the
+# stage-15b variance diagnostics for the cohort, then writes the shared head-to-head
+# and foundation-transform comparison reports.
 
 set -euo pipefail
 PROJECT_ROOT=${PROJECT_ROOT:-$PWD}
