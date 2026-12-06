@@ -21,11 +21,9 @@ observations.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import logging
 import os
-import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -149,14 +147,11 @@ def build_diagnostic_tasks(
         "transform_training_population": [("transform_fit_all", indexed)],
         "clinical_task_subset": clinical_scopes,
     }
-    populations = config.get("diagnostic_populations") or [
-        config.get("alignment_diagnostics_population", "clinical_task_subset")
-    ]
     tasks: list[DiagnosticTask] = []
     for eval_spec in config["evals"]:
         target_col = str(eval_spec["target_col"])
         eval_name = str(eval_spec.get("name", target_col))
-        for population in populations:
+        for population in config["diagnostic_populations"]:
             for scope, scoped_container in scopes_by_population[population]:
                 if eval_name == "condition_separation" and scope not in {
                     "pooled",
@@ -273,7 +268,7 @@ def score_variance_diagnostics(
             diagnostic_container,
             subject="diagnostic_subject",
             label="diagnostic_label",
-            n_null_permutations=int(config.get("n_null_permutations", 20)),
+            n_null_permutations=int(config["n_null_permutations"]),
             rng=np.random.default_rng(int(config["random_state"])),
             probe_blocks=task.blocks,
             probe_n_splits=2,
@@ -292,17 +287,11 @@ def cross_fitted_leace(
     subjects = np.asarray(container.coords["subject"]).astype(str)
     leace_params = dict(params)
     condition_col = leace_params.pop("condition_column", "condition")
-    conditions = (
-        np.asarray(container.coords[condition_col]).astype(str)
-        if condition_col is not None
-        else None
-    )
+    conditions = np.asarray(container.coords[condition_col]).astype(str)
     erased, ranks = np.empty_like(x), []
     for train, test in GroupKFold(n_splits=n_splits).split(x, groups=subjects):
         eraser = LeaceEraser(**leace_params).fit(
-            x[train],
-            groups=subjects[train],
-            condition=conditions[train] if conditions is not None else None,
+            x[train], groups=subjects[train], condition=conditions[train]
         )
         erased[test] = eraser.transform(x[test])
         ranks.append(eraser.rank_)
@@ -357,47 +346,20 @@ def write_variance_diagnostics(
     """Replace the diagnostic assessment cells present in ``rows``."""
     diagnostics_root.mkdir(parents=True, exist_ok=True)
     output_path = diagnostics_root / "variance_diagnostics.csv"
-    lock_path = diagnostics_root / ".variance_diagnostics.lock"
     incoming = pd.DataFrame(rows)
-    with lock_path.open("a+") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        try:
-            if output_path.exists():
-                existing = pd.read_csv(output_path)
-                incoming_assessments = pd.MultiIndex.from_frame(
-                    incoming.loc[:, _ASSESSMENT_KEY_COLUMNS]
-                )
-                existing_assessments = pd.MultiIndex.from_frame(
-                    existing.loc[:, _ASSESSMENT_KEY_COLUMNS]
-                )
-                existing = existing[~existing_assessments.isin(incoming_assessments)]
-                incoming = pd.concat(
-                    [frame.dropna(axis=1, how="all") for frame in (existing, incoming)],
-                    ignore_index=True,
-                )
+    if output_path.exists():
+        existing = pd.read_csv(output_path)
+        incoming_assessments = pd.MultiIndex.from_frame(incoming.loc[:, _ASSESSMENT_KEY_COLUMNS])
+        existing_assessments = pd.MultiIndex.from_frame(existing.loc[:, _ASSESSMENT_KEY_COLUMNS])
+        existing = existing[~existing_assessments.isin(incoming_assessments)]
+        incoming = pd.concat(
+            [frame.dropna(axis=1, how="all") for frame in (existing, incoming)],
+            ignore_index=True,
+        )
 
-            temporary_path: Path | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    newline="",
-                    dir=diagnostics_root,
-                    prefix=".variance_diagnostics.",
-                    suffix=".tmp",
-                    delete=False,
-                ) as tmp_file:
-                    temporary_path = Path(tmp_file.name)
-                    incoming.to_csv(tmp_file, index=False)
-                    tmp_file.flush()
-                    os.fsync(tmp_file.fileno())
-                os.replace(temporary_path, output_path)
-            except BaseException:
-                if temporary_path is not None:
-                    temporary_path.unlink(missing_ok=True)
-                raise
-        finally:
-            fcntl.flock(lock_file, fcntl.LOCK_UN)
+    temporary_path = output_path.with_suffix(".tmp")
+    incoming.to_csv(temporary_path, index=False)
+    os.replace(temporary_path, output_path)
     return output_path
 
 

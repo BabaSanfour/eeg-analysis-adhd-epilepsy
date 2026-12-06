@@ -29,7 +29,7 @@ def test_run_scores_a_space_from_the_project_files_per_epoch_variant(bids_root, 
         "desc": "base",
         "diagnostic_transform": "none",
         "metadata": str(bids_root / "participants.tsv"),
-        "alignment_diagnostics_population": "clinical_task_subset",
+        "diagnostic_populations": ["clinical_task_subset"],
         "evals": [
             {
                 "name": "condition_separation",
@@ -38,6 +38,7 @@ def test_run_scores_a_space_from_the_project_files_per_epoch_variant(bids_root, 
                 "group_col": "subject",
             }
         ],
+        "n_null_permutations": 2,
         "random_state": 3,
     }
 

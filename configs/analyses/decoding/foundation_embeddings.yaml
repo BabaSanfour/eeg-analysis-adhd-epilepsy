@@ -2,6 +2,9 @@
 input_mode: foundation_embeddings
 representation: epoch
 alignment_diagnostics_population: clinical_task_subset
+diagnostic_populations:
+  - clinical_task_subset
+n_null_permutations: 20
 
 analysis_modes:
   - flat
