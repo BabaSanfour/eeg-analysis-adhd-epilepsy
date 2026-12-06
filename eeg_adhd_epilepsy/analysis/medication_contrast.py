@@ -37,7 +37,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import yaml
-from coco_pipe.decoding import CVConfig, Experiment, redact_sensitive
+from coco_pipe.decoding import CVConfig, Experiment, redact_sensitive, write_run_status
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -505,6 +505,7 @@ def run(config: dict[str, Any]) -> Path:
     summary, draws = contrasts(blocks, meta, plan, n_jobs=int(config["n_jobs"]))
     draws.to_csv(derivative_root / "draws.csv", index=False)
     (derivative_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    write_run_status(derivative_root, "SUCCESS")
     logger.info("Medication contrasts written to %s", derivative_root)
     return derivative_root
 

@@ -57,8 +57,7 @@ from coco_pipe.decoding import get_foundation_model_spec
 from huggingface_hub import snapshot_download
 for key in 'cbramod labram reve luna steegformer_large steegformer_largev2'.split():
     spec = get_foundation_model_spec(key)
-    snapshot_download(spec.hub_repo, revision=spec.checkpoint_revision)
-snapshot_download('brain-bzh/reve-positions')"
+    snapshot_download(spec.hub_repo, revision=spec.checkpoint_revision)"
 COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets \
     .venv/bin/python -c "from coco_pipe.report._assets import vendor_assets; vendor_assets()"
 ```
@@ -86,7 +85,8 @@ COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets 
 | 14b | `14b_submit_archive_dim_reduction.sh` | finished dim-reduction (`RUNS=dim_reduction`, pruning `artifacts/`) or decoding (`RUNS=decoding`, keeping scratch tables) run folders → one `.tar.zst` each on the project | single (after each 11-13 reports job, or 16/18) |
 | 14c | `14c_move_archives.sh` | archives 14b staged on scratch (trillium) → the project; their `artifacts/` deleted | login node, `bash`, not submitted |
 | 15 | `15_submit_classical_decode.sh` | descriptor + saved-foundation classical decoding | array (descriptor + models × representations) |
-| 16 | `16_submit_compare_classical_decode.sh` | aggregate stage-15 decoding results | single (run after stage 15) |
+| 15b | `15b_submit_variance_diagnostics.sh` | subject/label variance diagnostics of the saved foundation embeddings (raw and cross-fitted LEACE) | array (per model; after stage 10, before stage 16) |
+| 16 | `16_submit_compare_classical_decode.sh` | aggregate stage-15 decoding results | single (run after stages 15 and 15b) |
 | 17 | `17_submit_foundation_decode.sh` | direct foundation decoding | array (per model, GPU) |
 | 18 | `18_submit_compare_foundation_decode.sh` | aggregate stage-17 decoding results | single (run after stage 17) |
 | 19 | `19_submit_child_level.sh` | child-level decoding (mean / attention pooling, descriptor fusion, stacking; each model a resumable unit) | single (after stages 08 and 06) |

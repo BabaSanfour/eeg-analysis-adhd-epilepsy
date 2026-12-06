@@ -91,6 +91,7 @@ def test_run_finds_that_medication_brings_children_towards_controls(tmp_path, mo
         ],
     )
     root = medication_contrast.run(config)
+    assert (root / "_SUCCESS").is_file()
     summary = json.loads((root / "summary.json").read_text())
     draws = pd.read_csv(root / "draws.csv")
     # the cohort as run: every ADHD child

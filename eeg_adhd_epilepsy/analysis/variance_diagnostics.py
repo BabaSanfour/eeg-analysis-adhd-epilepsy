@@ -285,10 +285,12 @@ def cross_fitted_leace(
     on the subjects of the other folds with their conditions; and each fold's rank."""
     x = np.asarray(container.X, dtype=np.float64)
     subjects = np.asarray(container.coords["subject"]).astype(str)
-    conditions = np.asarray(container.coords["condition"]).astype(str)
+    leace_params = dict(params)
+    condition_col = leace_params.pop("condition_column", "condition")
+    conditions = np.asarray(container.coords[condition_col]).astype(str)
     erased, ranks = np.empty_like(x), []
     for train, test in GroupKFold(n_splits=n_splits).split(x, groups=subjects):
-        eraser = LeaceEraser(**params).fit(
+        eraser = LeaceEraser(**leace_params).fit(
             x[train], groups=subjects[train], condition=conditions[train]
         )
         erased[test] = eraser.transform(x[test])
