@@ -414,7 +414,7 @@ def test_decoding_summary_is_grouped_by_scope_and_analysis_plan(tmp_path):
                 }
             )
     output = generate_decoding_summary_report(
-        tmp_path / "summary.html",
+        tmp_path / "dataset_summary.html",
         records,
         title="Summary",
         config={
@@ -422,6 +422,7 @@ def test_decoding_summary_is_grouped_by_scope_and_analysis_plan(tmp_path):
             "report_asset_urls": _asset_urls(),
         },
     )
+    assert [path.name for path in tmp_path.glob("*.html")] == ["dataset_summary.html"]
     html = output.read_text(encoding="utf-8")
     assert "Scientific Overview" in html
     assert "Primary Leaderboard" in html
@@ -562,7 +563,7 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
     )
     records, sweep = _run_sweep(tmp_path / "sweep", specs, metrics=("accuracy",))
     output = generate_decoding_summary_report(
-        tmp_path / "summary.html",
+        tmp_path / "dataset_summary.html",
         records,
         sweep=sweep,
         title="Summary",
@@ -575,54 +576,31 @@ def test_classical_decoding_summary_uses_coco_pipe_comparisons(tmp_path):
     )
 
     assert not list(figures_dir.glob("*.png"))
+    assert [path.name for path in tmp_path.glob("*.html")] == ["dataset_summary.html"]
     html = output.read_text(encoding="utf-8")
     assert "Scientific Overview" in html
     assert "Primary Leaderboard" in html
-    assert "Model Heatmap" in html
-    assert "Score Spread" in html
+    assert "Full Analysis: All Sensors x All Features" in html
+    assert "Sensor-wise Analyses" in html
+    assert "Subfamily Analyses: All Sensors" in html
+    assert "Sensor x Subfamily Analyses" in html
+    assert "Single Descriptor (all stats): All Sensors" in html
+    assert "Single Descriptor (all stats) x Single Sensor" in html
     assert "Feature-Selection Diagnostics" in html
-    assert "Sensor-wise Accuracy: EO_baseline" in html
-    assert "Subfamily Accuracy: EO_baseline" in html
-    assert "Sensor x Subfamily Accuracy: EO_baseline" in html
-    assert "Single-Descriptor Accuracy: EO_baseline" in html
-    assert "Single Descriptor x Sensor Accuracy: EO_baseline" in html
-
-
-def test_classical_decoding_summary_uses_full_result_artifacts(tmp_path):
-    records, sweep = _run_sweep(
-        tmp_path / "sweep",
-        [
-            {
-                "stem": "full_result",
-                "model": "logreg",
-                "context": {
-                    "scope": "EO_baseline",
-                    "target": "adhd",
-                    "analysis_mode": "flat",
-                    "unit_name": "all",
-                    "selection_mode": "baseline",
-                },
-            }
-        ],
-    )
-
-    report_path = generate_decoding_summary_report(
-        tmp_path / "summary.html",
-        records,
-        sweep=sweep,
-        title="Summary",
-        config={
-            "conditions": ["EO_baseline"],
-            "run_pooled": False,
-            "report_asset_urls": _asset_urls(),
-        },
-    )
-
-    html = report_path.read_text(encoding="utf-8")
-    assert "Performance" in html
-    assert "Cross-Validation" in html
-    assert "Features" in html
-    assert "Download Fold Scores CSV" in html
+    assert "Model Heatmap" not in html
+    assert "Score Spread" not in html
+    assert "Comparison Data" not in html
+    assert "Sensor-wise Accuracy: EO_baseline" not in html
+    assert "Subfamily Accuracy: EO_baseline" not in html
+    assert "Sensor x Subfamily Accuracy: EO_baseline" not in html
+    assert "Single-Descriptor Accuracy: EO_baseline" not in html
+    assert "Single Descriptor x Sensor Accuracy: EO_baseline" not in html
+    assert "Per-Result Diagnostics" not in html
+    assert "Top Diagnostics" not in html
+    assert "Show top selected-feature diagnostics" not in html
+    assert "Cross-Validation" not in html
+    assert "Download Fold Scores CSV" not in html
+    assert "Hyperparameter Tuning" not in html
 
 
 def test_decoding_summary_keeps_configured_scope_with_no_rows(tmp_path):
@@ -725,7 +703,7 @@ def test_decoding_summary_renders_family_scoped_qc(tmp_path):
 
     html = output.read_text(encoding="utf-8")
     assert "Data Quality (QC): EO_baseline" in html
-    assert "Conditional Drops by measure" in html
+    assert "Conditional Drops by measure" not in html
     assert "Per-Group Retention" in html
     assert "log_abs_alpha" in html
     # The misleading combined "Dropped Subjects" table must NOT appear.
@@ -762,7 +740,8 @@ def test_decoding_summary_paginates_long_qc_tables(tmp_path):
     )
 
     html = output.read_text(encoding="utf-8")
-    assert html.count('class="interactive-table"') == 2
+    assert html.count('class="interactive-table"') == 1
+    assert "Conditional Drops by measure" not in html
     assert "&quot;selector_columns&quot;: [&quot;Group (measure)&quot;]" in html
     assert "&quot;page_size&quot;: 10" in html
 
