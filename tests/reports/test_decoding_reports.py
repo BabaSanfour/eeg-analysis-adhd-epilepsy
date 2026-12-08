@@ -806,6 +806,7 @@ def test_head_to_head_report_includes_grouped_cv_signature(tmp_path):
     decoding_base = tmp_path / "scratch" / "derivatives" / "decoding"
     result_root = decoding_base / "dataset" / "descriptors"
     (result_root / "runs").mkdir(parents=True)
+    (result_root / "config_used.yaml").write_text("representation: epoch\n", encoding="utf-8")
     (result_root / "runs" / "sweep_runs.json").write_text(
         json.dumps(
             [
@@ -846,6 +847,7 @@ def test_head_to_head_report_includes_grouped_cv_signature(tmp_path):
     pd.DataFrame({"fit": []}).to_parquet(result_root / "folds.parquet")
     embedding_root = decoding_base / "dataset" / "foundation_embeddings"
     (embedding_root / "runs").mkdir(parents=True)
+    (embedding_root / "config_used.yaml").write_text("representation: epoch\n", encoding="utf-8")
     (embedding_root / "runs" / "sweep_runs.json").write_text(
         json.dumps(
             [
