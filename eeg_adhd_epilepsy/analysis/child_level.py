@@ -77,11 +77,11 @@ Saved = dict[str, tuple[Path, pd.DataFrame]]  # unit name -> output_dir, row met
 
 
 def _add_labels(labels: dict, children, label) -> None:
-    """Add children's labels, refusing a child whose label differs between sources (their
-    ids would then name different children)."""
+    """Add children's labels; a child seen with two labels (two recordings on either side of
+    the target, e.g. one on and one off psychostimulants) gets None."""
     for child, value in zip(children, label, strict=True):
         if labels.setdefault(child, value) != value:
-            raise ValueError(f"Child {child} has two labels: its ids differ between inputs.")
+            labels[child] = None
 
 
 def _filter_loaded(
@@ -98,10 +98,10 @@ def _filter_loaded(
 
 def load_inputs(
     config: Mapping[str, Any], plan: ChildLevelPlan
-) -> tuple[pd.Series, dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], Sources]:
-    """Labels per child, each model's windows (X, child, condition) and every source's
+) -> tuple[pd.Series, dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], Sources, list[str]]:
+    """Labels per child, each model's windows (X, child, condition), every source's
     condition blocks (each model's embeddings; with a descriptor table, the descriptors
-    summarised over sensors and whole)."""
+    summarised over sensors and whole) and the children left out for having two labels."""
     matched = bool(config.get("matched", False))
     subject_col = str(config["subject_col"])
     load_base = {**config, "matched": False} if matched else config
@@ -184,7 +184,24 @@ def load_inputs(
             summary.to_numpy(), child, condition, plan.conditions
         )
         sources["desc-pca"] = condition_blocks(flat.to_numpy(), child, condition, plan.conditions)
-    return pd.Series(labels, name="y").sort_index().astype(int), windows, sources
+    # a child with two labels has no child-level label: left out of every unit
+    two_labels = sorted(child for child, value in labels.items() if value is None)
+    if two_labels:
+        logger.warning("%d children with two labels left out: %s", len(two_labels), two_labels)
+        labels = {child: value for child, value in labels.items() if value is not None}
+        windows = {
+            model: tuple(a[~np.isin(child, two_labels)] for a in (X, child, condition))
+            for model, (X, child, condition) in windows.items()
+        }
+        sources = {
+            source: {
+                block: frame.drop(index=two_labels, errors="ignore")
+                for block, frame in blocks.items()
+            }
+            for source, blocks in sources.items()
+        }
+    labels = pd.Series(labels, name="y").sort_index().astype(int)
+    return labels, windows, sources, two_labels
 
 
 def child_folds(labels: pd.Series, plan: ChildLevelPlan) -> pd.Series:
@@ -608,7 +625,7 @@ def run(config: dict[str, Any]) -> Path:
     _, derivative_root, _, _, config_hash, _, _ = resolve_decoding_paths(
         config, input_mode="child_level"
     )
-    labels, windows, sources = load_inputs(config, plan)
+    labels, windows, sources, two_labels = load_inputs(config, plan)
     for source, frames in sources.items():
         logger.info("%s children: %s", source, {c: len(f) for c, f in frames.items()})
     logger.info("%d children (%.2f positive)", len(labels), labels.mean())
@@ -630,6 +647,8 @@ def run(config: dict[str, Any]) -> Path:
     )
     sweep = read_sweep(derivative_root)
     scores, left_out, fit_ids = {}, {}, {}
+    if two_labels:
+        left_out["children with two labels"] = f"{len(two_labels)}: {', '.join(two_labels)}"
     for name, (output_dir, _) in saved.items():
         fit_id = _fit_id(sweep, output_dir)
         if fit_id is None:

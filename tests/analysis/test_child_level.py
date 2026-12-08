@@ -53,7 +53,9 @@ def child_run(tmp_path, monkeypatch):
         ),
     }
     monkeypatch.setattr(
-        child_level, "load_inputs", lambda config, plan: (y, {"m": (X, child, condition)}, sources)
+        child_level,
+        "load_inputs",
+        lambda config, plan: (y, {"m": (X, child, condition)}, sources, []),
     )
     config = load_yaml_config("configs/analyses/decoding/child_level.yaml")
     config |= {
@@ -96,11 +98,13 @@ def test_run_scores_each_method_on_every_child_with_its_inputs(child_run):
 
 
 def test_a_failed_model_is_left_out_and_the_run_finishes(child_run, monkeypatch):
-    labels, windows, sources = child_level.load_inputs(child_run, None)
+    labels, windows, sources, _ = child_level.load_inputs(child_run, None)
     # a source whose features hold NaN: its logistic regressions fail inside the fit
     bad = {c: frame.assign(nan=np.nan) for c, frame in sources["m"].items()}
     monkeypatch.setattr(
-        child_level, "load_inputs", lambda config, plan: (labels, windows, sources | {"bad": bad})
+        child_level,
+        "load_inputs",
+        lambda config, plan: (labels, windows, sources | {"bad": bad}, []),
     )
     child_run["attention"] |= {"max_epochs": 5}
     root = child_level.run(child_run)
@@ -195,7 +199,7 @@ def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp
     }
     plan = build_child_level_plan(config)
     assert plan.target["name"] == "ldx_vs_mph"
-    labels, windows, sources = child_level.load_inputs(config, plan)
+    labels, windows, sources, _ = child_level.load_inputs(config, plan)
     assert labels.to_dict() == {c: i % 2 for i, c in enumerate(children)}
     X, child, condition = windows["m"]
     assert X.shape == (36, 4) and set(condition) == set(CONDITIONS)  # 3 windows x 6 x 2

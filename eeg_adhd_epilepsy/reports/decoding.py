@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import yaml
 from coco_pipe.decoding import Sweep, read_sweep
 from coco_pipe.descriptors import build_descriptor_feature_metadata, feature_columns_of
 from coco_pipe.io.quality import QCResult
@@ -290,6 +291,13 @@ def _build_requested_alignment_diagnostics_sections(
     )
 
 
+def _run_representation(run_dir: str) -> str:
+    """The representation (epoch or recording) a decoding run folder was fitted at (the
+    loader's default, recording, when its config names none)."""
+    config = yaml.safe_load((Path(run_dir) / "config_used.yaml").read_text(encoding="utf-8"))
+    return str(config.get("representation", "recording"))
+
+
 def _generate_foundation_transform_comparison(
     comparison: pd.DataFrame,
     *,
@@ -338,21 +346,21 @@ def _generate_foundation_transform_comparison(
     coverage_section = build_alignment_coverage_section(alignment_diagnostics)
     if coverage_section is not None:
         diagnostic_sections.append(coverage_section)
-    tradeoff_section = build_alignment_tradeoff_section(
-        performance.loc[
-            :,
-            ["model", "decoder", "transform", "scope", "target", "performance"],
-        ],
-        alignment_diagnostics,
-    )
-    if tradeoff_section is not None:
-        diagnostic_sections.append(tradeoff_section)
+    for representation, rows in performance.groupby("representation"):
+        tradeoff_section = build_alignment_tradeoff_section(
+            rows.loc[:, ["model", "decoder", "transform", "scope", "target", "performance"]],
+            alignment_diagnostics,
+            title=f"Performance-Alignment Trade-off: {representation} level",
+        )
+        if tradeoff_section is not None:
+            diagnostic_sections.append(tradeoff_section)
     foundation = enrich_head_to_head_frame(foundation)
     foundation_csv = decoding_root / "foundation_transform_comparison.csv"
     normalize_head_to_head_frame(
         foundation,
         display_columns=(
             "embedding_model_key",
+            "representation",
             *HEAD_TO_HEAD_DISPLAY_COLUMNS,
             "transform",
             "reduction_mode",
@@ -366,6 +374,7 @@ def _generate_foundation_transform_comparison(
         group_columns=(
             "scope",
             "target",
+            "representation",
             "embedding_model_key",
             "decoder_model",
         ),
@@ -380,6 +389,7 @@ def _generate_foundation_transform_comparison(
         paired_delta_title="Paired Delta vs Raw Foundation Embeddings",
         display_columns=(
             "embedding_model_key",
+            "representation",
             *HEAD_TO_HEAD_DISPLAY_COLUMNS,
             "transform",
             "reduction_mode",
@@ -459,6 +469,9 @@ def generate_head_to_head_report(
     )
     comparison = enrich_head_to_head_frame(comparison)
     comparison = _apply_legacy_head_to_head_migration_policy(comparison)
+    # a run folder is fitted at one representation (epoch or recording): every comparison
+    # pairs rows of the same representation
+    comparison["representation"] = comparison["source_run"].map(_run_representation)
 
     alignment_diagnostics: list[AlignmentDiagnosticsSpec] = []
     if (
@@ -502,7 +515,9 @@ def generate_head_to_head_report(
     ) = _build_requested_alignment_diagnostics_sections(alignment_diagnostics)
     derivative_output = decoding_root / "head_to_head_comparison.csv"
     derivative_output.parent.mkdir(parents=True, exist_ok=True)
-    normalize_head_to_head_frame(comparison).to_csv(derivative_output, index=False)
+    normalize_head_to_head_frame(
+        comparison, display_columns=("representation", *HEAD_TO_HEAD_DISPLAY_COLUMNS)
+    ).to_csv(derivative_output, index=False)
 
     sweeps = {
         str(run_dir): read_sweep(run_dir)
@@ -514,7 +529,8 @@ def generate_head_to_head_report(
         comparison,
         baseline_family="descriptor_flat_baseline",
         sweeps=sweeps or None,
-        group_columns=("scope", "target", "transform", "reduction_mode"),
+        group_columns=("scope", "target", "representation", "transform", "reduction_mode"),
+        display_columns=("representation", *HEAD_TO_HEAD_DISPLAY_COLUMNS),
         title=f"Head-to-Head Decoding: {dataset_name}",
         table_title="Descriptors vs. Frozen Embeddings",
         intro=(
