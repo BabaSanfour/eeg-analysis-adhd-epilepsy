@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -155,20 +156,23 @@ def foundation_embedding_file(
 ) -> Path:
     """The all-recordings file of one embedding space, in its model's dataset under ``root``.
 
-    ``space`` names the space as the analyses do: the model key (``cbramod``), followed by
-    ``_pool-attention`` for REVE's attention read-out and ``_align-leace`` for the window
-    vectors with subject identity erased. ``desc`` is the epoch variant (``base`` or
-    ``baserejected``).
+    ``space`` names the space as the analyses do: the model key (``cbramod``), optionally
+    followed by ``_seed-<n>`` for random-weight embeddings, ``_pool-attention`` for REVE's
+    attention read-out, and ``_align-leace`` for the window vectors with subject identity
+    erased. ``desc`` is the epoch variant (``base`` or ``baserejected``).
     """
     # Model keys hold underscores (steegformer_large): peel the known suffixes off the end.
-    model, parts = space, set()
+    model, parts, seed = space, set(), None
     for suffix in ("align-leace", "pool-attention"):
         if model.endswith(f"_{suffix}"):
             model, parts = model.removesuffix(f"_{suffix}"), parts | {suffix}
-    if "_pool-" in model or "_align-" in model:
+    if match := re.search(r"_seed-(\d+)$", model):
+        model, seed = model[: match.start()], int(match.group(1))
+    if not model or "_pool-" in model or "_align-" in model or "_seed-" in model:
         raise ValueError(f"Unknown embedding space suffix in {space!r}.")
     label = embedding_label(
         desc,
+        seed=seed,
         pooling="attention" if "pool-attention" in parts else "mean",
         transform="Leace" if "align-leace" in parts else None,
     )

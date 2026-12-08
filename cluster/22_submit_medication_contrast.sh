@@ -46,6 +46,12 @@ THREADS=${SLURM_CPUS_PER_TASK:-16}
 dra_pin_threads 1
 echo "Cohort: $COHORT_CONFIG  Match: $SCHEME"
 
+MODEL_ARGS=()
+if [[ -n ${BASE_MODELS:-} ]]; then
+    read -r -a _base_models <<< "$BASE_MODELS"
+    MODEL_ARGS=(--embedding_models "${_base_models[@]}")
+fi
+
 python -m eeg_adhd_epilepsy.analysis.medication_contrast \
     --cohort_config "$COHORT_CONFIG" \
     --analysis_config "$ANALYSIS_CONFIG" \
@@ -53,6 +59,7 @@ python -m eeg_adhd_epilepsy.analysis.medication_contrast \
     --metadata "$METADATA_PATH" \
     --desc "$EPOCHS_DESC" \
     --embedding_derivative_root "$EMBEDDING_PROJECT_ROOT" \
+    "${MODEL_ARGS[@]}" \
     --derivative_root "$DECODING_ROOT" \
     --n_draws "${N_DRAWS:-100}" \
     --match "$SCHEME" \

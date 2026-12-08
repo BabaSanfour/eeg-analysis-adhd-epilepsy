@@ -523,6 +523,12 @@ def main() -> None:
     parser.add_argument("--desc", default="base", choices=["base", "baserejected"])
     parser.add_argument("--target", default=None, help="Override the config's target eval.")
     parser.add_argument("--embedding_derivative_root", required=True)
+    parser.add_argument(
+        "--embedding_models",
+        nargs="+",
+        default=None,
+        help="Override the config's embedding_models list (e.g. cbramod_seed-0 ...).",
+    )
     parser.add_argument("--derivative_root", default=None, help="Decoding output root.")
     parser.add_argument("--n_draws", type=int, default=None)
     parser.add_argument("--n_jobs", type=int, default=None)
@@ -544,6 +550,7 @@ def main() -> None:
             desc=args.desc,
             target=args.target,
             embedding_derivative_root=args.embedding_derivative_root,
+            embedding_models=args.embedding_models,
             derivative_root=args.derivative_root,
             n_draws=args.n_draws,
             n_jobs=args.n_jobs,
