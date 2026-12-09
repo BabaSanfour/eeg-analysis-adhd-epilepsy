@@ -24,8 +24,9 @@ if [[ -z ${COHORT_CONFIG:-} && -z ${SLURM_ARRAY_TASK_ID:-} ]]; then
 fi
 [[ -n ${COHORT_CONFIG:-} ]] && CONFIGS=("$COHORT_CONFIG")
 # epilepsy first in each scheme: an unfillable cell drops the last covariates first
-SCHEMES=(none epilepsy autism age_group sex age_group,sex epilepsy,age_group,sex
-    autism,age_group,sex epilepsy,autism,age_group,sex)
+SCHEMES=(none epilepsy,asm_resistant autism age_group sex age_group,sex
+    epilepsy,asm_resistant,age_group,sex autism,age_group,sex
+    epilepsy,asm_resistant,autism,age_group,sex)
 [[ -n ${MATCH:-} ]] && SCHEMES=("$MATCH")
 TASK_ID=${SLURM_ARRAY_TASK_ID:-1}
 if (( TASK_ID > ${#CONFIGS[@]} * ${#SCHEMES[@]} )); then

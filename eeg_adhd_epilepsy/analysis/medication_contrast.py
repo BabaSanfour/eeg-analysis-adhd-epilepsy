@@ -41,12 +41,7 @@ from coco_pipe.decoding import CVConfig, Experiment, redact_sensitive, write_run
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
-from eeg_adhd_epilepsy.analysis.dataset import (
-    matched_draw,
-    normalize_covariate_series,
-    rows_matching,
-    warn_missing_asm_resistant,
-)
+from eeg_adhd_epilepsy.analysis.dataset import matched_draw, rows_matching
 from eeg_adhd_epilepsy.analysis.utils.decoding import (
     MedicationContrastPlan,
     build_medication_contrast_plan,
@@ -137,18 +132,7 @@ def contrast_scores(
 
 def covariate_block(meta: pd.DataFrame, plan: MedicationContrastPlan) -> pd.DataFrame:
     """The covariates as one-hot columns, the floor every contrast is set against."""
-    if "asm_resistant" in plan.covariates:
-        warn_missing_asm_resistant(meta, ids=meta.index)
-    parts = []
-    for col in plan.covariates:
-        clean = normalize_covariate_series(meta[col])
-        dummies = pd.get_dummies(clean, prefix=col).astype(float)
-        if dummies.empty:
-            dummies = pd.DataFrame({col: np.nan}, index=meta.index, dtype=float)
-        elif clean.isna().any():
-            dummies = dummies.mask(clean.isna())
-        parts.append(dummies)
-    return pd.concat(parts, axis=1)
+    return pd.get_dummies(meta[plan.covariates].astype(str)).astype(float)
 
 
 def auc(y: pd.Series, score: pd.Series) -> float:
@@ -220,7 +204,6 @@ def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
     covariates alone."""
     _check_size(plan, reference, pool, control)
     seed, match, ratio = plan.random_state, plan.match, plan.control_ratio
-    floor = {"covariates": covariate_block(meta, plan)}
 
     def one(draw):
         rng = np.random.default_rng(seed + 1000 + draw)
@@ -228,6 +211,7 @@ def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
         controls = matched_draw(meta.loc[control], ref, rng, match, ratio=ratio)
         chosen = matched_draw(meta.loc[pool], ref, rng, match)
         y_ref, y_pool = _labels(reference, controls), _labels(chosen, controls)
+        floor = {"covariates": covariate_block(meta, plan)}
         return (
             auc(y_ref, contrast_scores(blocks, y_ref, plan)),
             auc(y_pool, contrast_scores(blocks, y_pool, plan)),
@@ -252,7 +236,6 @@ def _direct(blocks, meta, positive, pool, plan, n_jobs):
     """Matched draws of ``pool`` (label 0) vs ``positive`` (label 1): AUC per draw, and
     of the covariates alone."""
     _check_size(plan, positive, pool)
-    floor = {"covariates": covariate_block(meta, plan)}
 
     def one(draw):
         rng = np.random.default_rng(plan.random_state + 2000 + draw)
@@ -260,7 +243,7 @@ def _direct(blocks, meta, positive, pool, plan, n_jobs):
         y = pd.Series(1, index=positive).combine_first(pd.Series(0, index=chosen)).astype(int)
         return (
             auc(y, contrast_scores(blocks, y, plan)),
-            auc(y, contrast_scores(floor, y, plan)),
+            auc(y, contrast_scores({"covariates": covariate_block(meta, plan)}, y, plan)),
         )
 
     draws = np.array(Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws)))
@@ -361,18 +344,6 @@ def contrasts(
     n_jobs: int = 1,
 ) -> tuple[dict, pd.DataFrame]:
     """Every contrast, its draws matched on ``plan.match`` (none: random draws)."""
-    if plan.match:
-        if "asm_resistant" in plan.match:
-            warn_missing_asm_resistant(meta, ids=meta.index)
-        complete = (
-            pd.DataFrame(
-                {col: normalize_covariate_series(meta[col]) for col in plan.match},
-                index=meta.index,
-            )
-            .notna()
-            .all(axis=1)
-        )
-        meta = meta.loc[complete]
     members = child_groups(meta, plan)
     control, unmedicated, medicated = (members[g] for g in ("control", "unmedicated", "medicated"))
     ref_name, other_name = plan.drugs  # the reference drug is the smaller group
@@ -514,18 +485,11 @@ def load_children(
             )
             rows.append(
                 pd.DataFrame(
-                    {
-                        c: normalize_covariate_series(container.coords[c], index=child)
-                        for c in columns
-                    },
-                    index=child,
+                    {c: np.asarray(container.coords[c]).astype(str) for c in columns}, index=child
                 )
             )
     meta = pd.concat(rows)
-    meta = meta[~meta.index.duplicated()]
-    if "asm_resistant" in columns:
-        warn_missing_asm_resistant(meta, ids=meta.index)
-    return blocks, meta
+    return blocks, meta[~meta.index.duplicated()]
 
 
 def run(config: dict[str, Any]) -> Path:
