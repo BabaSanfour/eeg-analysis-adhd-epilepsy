@@ -27,9 +27,8 @@ from eeg_adhd_epilepsy.analysis.dataset import (
 from eeg_adhd_epilepsy.analysis.prepare_ubm_epochs import run as prepare_ubm_run
 from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
     UNIVERSAL_BRAIN_BACKEND,
-    UNIVERSAL_BRAIN_EMBEDDING_DIM,
-    UNIVERSAL_BRAIN_MODEL_KEY,
-    UNIVERSAL_BRAIN_REVISION,
+    UNIVERSAL_BRAIN_MODEL_KEYS,
+    UNIVERSAL_BRAIN_SIZES,
     UniversalBrainBackend,
     build_ubm_recording_epochs,
     compute_mni305_channel_positions,
@@ -88,7 +87,7 @@ class _FakeTitanBlock(nn.Module):
 class _FakeUniversalBrainEncoder(nn.Module):
     """Deterministic lightweight double of PretrainedEncoder for CPU unit tests."""
 
-    def __init__(self, hidden_dim: int = UNIVERSAL_BRAIN_EMBEDDING_DIM) -> None:
+    def __init__(self, hidden_dim: int = 768) -> None:
         super().__init__()
         self.patch_proj = nn.Linear(100, 32)
         self.pos_proj = nn.Linear(3, 32)
@@ -202,15 +201,56 @@ def test_match_10s_ubm_epochs_align_one_to_one_with_preproc_epochs(tmp_path: Pat
 
 def test_registration_extraction_and_finetune_full_and_lora(tmp_path: Path):
     register_universal_brain()
-    spec = get_foundation_model_spec(UNIVERSAL_BRAIN_MODEL_KEY)
-    assert spec.checkpoint_revision == UNIVERSAL_BRAIN_REVISION
     assert UNIVERSAL_BRAIN_BACKEND in _BACKEND_MAP
-    assert foundation_embedding_file(tmp_path, "universal_brain", "base").name == (
-        "task-clinical_desc-base_windowembeddings.nc"
-    )
-    assert foundation_embedding_file(tmp_path, "universal_brain_align-leace", "base").name == (
-        "task-clinical_desc-baseLeace_windowembeddings.nc"
-    )
+    expected_sizes = {
+        "universal_brain_xtiny": (
+            "xtiny",
+            "facebook/universal-brain-xtiny",
+            "7efc94d6b562e96b2ac4f0c1746153bc999e8488",
+            128,
+            6,
+            2,
+        ),
+        "universal_brain_tiny": (
+            "tiny",
+            "facebook/universal-brain-tiny",
+            "ff11aae548ba58e318f041e2aed581ee69f85383",
+            192,
+            12,
+            3,
+        ),
+        "universal_brain_small": (
+            "small",
+            "facebook/universal-brain-small",
+            "06466d9424becca14997151837f888865ccfa0f7",
+            384,
+            12,
+            6,
+        ),
+        "universal_brain_base": (
+            "base",
+            "facebook/universal-brain-base",
+            "dacd78fe5461a94a094c3fbba84858eff74de3a7",
+            768,
+            12,
+            12,
+        ),
+    }
+    assert tuple(expected_sizes) == UNIVERSAL_BRAIN_MODEL_KEYS
+    for key, (size, hub_repo, revision, dim, n_layers, n_heads) in expected_sizes.items():
+        spec = get_foundation_model_spec(key)
+        assert spec.hub_repo == hub_repo
+        assert spec.checkpoint_revision == revision
+        assert spec.embedding_dim == dim
+        assert size in spec.display_name
+        assert f"{n_layers} layers" in spec.model_notes
+        assert f"{n_heads} heads" in spec.model_notes
+        emb_file = foundation_embedding_file(tmp_path, key, "base")
+        assert emb_file.parent.name == f"coco-pipe-{key}"
+        assert emb_file.name == "task-clinical_desc-base_windowembeddings.nc"
+        assert foundation_embedding_file(tmp_path, f"{key}_align-leace", "base").name == (
+            "task-clinical_desc-baseLeace_windowembeddings.nc"
+        )
 
     rng = np.random.default_rng(0)
     X = rng.standard_normal((16, 19, 1600)).astype(np.float32)
@@ -218,10 +258,12 @@ def test_registration_extraction_and_finetune_full_and_lora(tmp_path: Path):
     groups = np.repeat(np.arange(8), 2)
 
     # Frozen embedding extraction via coco-pipe FoundationEmbeddingExtractor
-    fake_encoder = _FakeUniversalBrainEncoder()
+    base_key = "universal_brain_base"
+    base_dim = UNIVERSAL_BRAIN_SIZES[base_key].embedding_dim
+    fake_encoder = _FakeUniversalBrainEncoder(hidden_dim=base_dim)
     with mock.patch.object(UniversalBrainBackend, "is_available", classmethod(lambda cls: True)):
         extractor = FoundationEmbeddingExtractor(
-            UNIVERSAL_BRAIN_MODEL_KEY,
+            base_key,
             device="cpu",
             store_tokens=False,
             batch_size=8,
@@ -233,11 +275,11 @@ def test_registration_extraction_and_finetune_full_and_lora(tmp_path: Path):
         res = extractor.extract(
             X, signal_metadata=SignalMetadata(sfreq=200.0, ch_names=CHANNELS_19)
         )
-        assert res.window_embeddings.shape == (16, UNIVERSAL_BRAIN_EMBEDDING_DIM)
+        assert res.window_embeddings.shape == (16, base_dim)
         assert res.channel_embeddings is not None
-        assert res.channel_embeddings.shape == (16, 19, UNIVERSAL_BRAIN_EMBEDDING_DIM)
+        assert res.channel_embeddings.shape == (16, 19, base_dim)
         assert res.patch_embeddings is not None
-        assert res.patch_embeddings.shape == (16, 16, UNIVERSAL_BRAIN_EMBEDDING_DIM)
+        assert res.patch_embeddings.shape == (16, 16, base_dim)
         assert res.token_embeddings is None
         assert np.all(np.isfinite(res.window_embeddings))
         assert fake_encoder.last_positions_shape == (8, 19, 3)
@@ -245,7 +287,7 @@ def test_registration_extraction_and_finetune_full_and_lora(tmp_path: Path):
         # Full and LoRA fine-tuning via FoundationClassifier with save_checkpoints disabled
         for train_mode in ("full", "lora"):
             clf = FoundationClassifier(
-                model_key=UNIVERSAL_BRAIN_MODEL_KEY,
+                model_key=base_key,
                 backend=UNIVERSAL_BRAIN_BACKEND,
                 train_mode=train_mode,
                 device="cpu",
@@ -270,7 +312,7 @@ def test_registration_extraction_and_finetune_full_and_lora(tmp_path: Path):
                 ),
                 backend_kwargs={
                     "already_preprocessed": True,
-                    "_encoder_override": _FakeUniversalBrainEncoder(),
+                    "_encoder_override": _FakeUniversalBrainEncoder(hidden_dim=base_dim),
                 },
                 checkpoints={"output_dir": None},
                 class_weight=None,
@@ -278,7 +320,7 @@ def test_registration_extraction_and_finetune_full_and_lora(tmp_path: Path):
             )
             clf.fit(X, y, groups=groups)
             summary = clf.backend_.parameter_summary()
-            assert summary["head_trainable"] == (UNIVERSAL_BRAIN_EMBEDDING_DIM * 2 + 2)
+            assert summary["head_trainable"] == (base_dim * 2 + 2)
             if train_mode == "full":
                 assert summary["trainable"] == summary["total"]
             else:
@@ -294,7 +336,7 @@ def test_registration_extraction_and_finetune_full_and_lora(tmp_path: Path):
 
 
 def test_non_scientific_keys_preserve_hash_portability():
-    base = {"dataset_name": "cohort", "model_key": "universal_brain"}
+    base = {"dataset_name": "cohort", "model_key": "universal_brain_base"}
     a = {**base, "save_checkpoints": False, "ubm_epochs_root": "/scratch/a/ubm_epochs"}
     b = {**base, "save_checkpoints": True, "ubm_epochs_root": "/scratch/b/ubm_epochs"}
     assert scientific_config(a) == scientific_config(b) == scientific_config(base)
@@ -302,7 +344,7 @@ def test_non_scientific_keys_preserve_hash_portability():
 
 def test_backend_rejects_unknown_model_key():
     register_universal_brain()
-    spec = get_foundation_model_spec(UNIVERSAL_BRAIN_MODEL_KEY)
+    spec = get_foundation_model_spec("universal_brain_base")
     with pytest.raises(ValueError, match="only supports"):
         UniversalBrainBackend.load(
             "other_model",
@@ -317,11 +359,11 @@ def test_backend_rejects_unknown_model_key():
 
 def test_ubm_rejects_unpreprocessed_inputs_and_permuted_channel_order():
     register_universal_brain()
-    spec = get_foundation_model_spec(UNIVERSAL_BRAIN_MODEL_KEY)
+    spec = get_foundation_model_spec("universal_brain_base")
 
     with pytest.raises(ValueError, match="already_preprocessed=True"):
         UniversalBrainBackend.load(
-            UNIVERSAL_BRAIN_MODEL_KEY,
+            "universal_brain_base",
             spec,
             n_outputs=2,
             device="cpu",
@@ -370,7 +412,7 @@ def test_ubm_rejects_unpreprocessed_inputs_and_permuted_channel_order():
 
     # Backend transform strictly enforces channel order against MNI305 electrode_names
     backend = UniversalBrainBackend.load(
-        UNIVERSAL_BRAIN_MODEL_KEY,
+        "universal_brain_base",
         spec,
         n_outputs=None,
         device="cpu",
@@ -390,6 +432,14 @@ def test_ubm_configs_match_foundation_policy_and_provenance():
     ubm_cfg = load_yaml_config(repo_root / "configs/analyses/decoding/universal_brain.yaml")
     extract_cfg = load_yaml_config(repo_root / "configs/foundation_extraction.yaml")
 
+    assert [m["model_key"] for m in ubm_cfg["models"]] == list(UNIVERSAL_BRAIN_MODEL_KEYS)
+    first_lora = ubm_cfg["models"][0]["lora"]
+    first_trainer = ubm_cfg["models"][0]["trainer"]
+    for model_entry in ubm_cfg["models"]:
+        assert model_entry["lora"] == first_lora
+        assert model_entry["trainer"] == first_trainer
+        assert model_entry["segment_duration"] == 8.0
+
     assert ubm_cfg["training_defaults"] == foundation_cfg["training_defaults"]
     assert ubm_cfg["cv"] == foundation_cfg["cv"]
     assert ubm_cfg["chance_method"] == foundation_cfg["chance_method"]
@@ -405,7 +455,8 @@ def test_ubm_configs_match_foundation_policy_and_provenance():
         assert "lr_warmup_epochs" not in ubm_cfg["training_defaults"][mode]
         assert "probe_epochs" not in ubm_cfg["training_defaults"][mode]
 
-    assert extract_cfg["models"]["universal_brain"]["random_seeds"] == []
+    for key in UNIVERSAL_BRAIN_MODEL_KEYS:
+        assert extract_cfg["models"][key]["random_seeds"] == []
 
     prov = ubm_upstream_provenance()
     assert "CAR" in prov["upstream_reference"]

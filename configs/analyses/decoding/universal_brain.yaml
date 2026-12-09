@@ -1,28 +1,31 @@
-# Meta FAIR Universal Brain Model (base, EEG device layer), fine-tuned from its pinned
-# pretrained weights (facebook/universal-brain-base @ dacd78fe5461a94a094c3fbba84858eff74de3a7)
-# in full and LoRA modes.
+# Meta FAIR Universal Brain Model (xtiny, tiny, small, base; EEG device layer), fine-tuned
+# from pinned pretrained weights (facebook/universal-brain-<size>) in full and LoRA modes.
 # Uses pre-adapted 8 s windows (200 Hz, 0.1-75 Hz, notch 50/60 Hz, continuous per-recording
 # RobustScaler clipped at +/-20, 19-channel MNI305 coordinates in metres).
 # No linear probe here: the frozen embeddings are decoded with foundation_embeddings.yaml.
 
+x-universal-brain: &universal_brain
+  segment_duration: 8.0
+  overlap: 0.0
+  use_derivatives: true
+  window_mismatch_policy: raise
+  backend: universal_brain
+  backend_kwargs:
+    already_preprocessed: true
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.0
+    target_modules: [wq, wk, wv, wo, w1, w2, w3]
+  trainer:
+    full: {}
+    lora: {}
+
 models:
-  - model_key: universal_brain
-    segment_duration: 8.0
-    overlap: 0.0
-    use_derivatives: true
-    window_mismatch_policy: raise
-    backend: universal_brain
-    backend_kwargs:
-      already_preprocessed: true
-      revision: dacd78fe5461a94a094c3fbba84858eff74de3a7
-    lora:
-      r: 16
-      alpha: 32
-      dropout: 0.0
-      target_modules: [wq, wk, wv, wo, w1, w2, w3]
-    trainer:
-      full: {}
-      lora: {}
+  - {<<: *universal_brain, model_key: universal_brain_xtiny}
+  - {<<: *universal_brain, model_key: universal_brain_tiny}
+  - {<<: *universal_brain, model_key: universal_brain_small}
+  - {<<: *universal_brain, model_key: universal_brain_base}
 
 # Window-level fits keep the children with at least this many windows in a condition.
 min_windows_per_child: 3

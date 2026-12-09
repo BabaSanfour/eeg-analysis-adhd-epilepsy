@@ -1,8 +1,8 @@
 """Universal Brain Model (Meta FAIR) backend and EEG input adaptation.
 
-Integrates ``facebook/universal-brain-base`` (pinned revision
-``dacd78fe5461a94a094c3fbba84858eff74de3a7``) with ``coco-pipe``'s foundation
-model registry and backend API so both frozen-embedding extraction and end-to-end
+Integrates all four released ``facebook/universal-brain-{xtiny,tiny,small,base}``
+checkpoints (pinned Hugging Face revisions) with ``coco-pipe``'s foundation model
+registry and backend API so both frozen-embedding extraction and end-to-end
 (full / LoRA) fine-tuning run through the study's standard pipeline.
 """
 
@@ -12,6 +12,7 @@ import contextlib
 import functools
 import importlib.util
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -32,12 +33,22 @@ from sklearn.preprocessing import RobustScaler
 
 from eeg_adhd_epilepsy.preproc.epochs import make_epochs_from_preproc_raw
 
-UNIVERSAL_BRAIN_MODEL_KEY = "universal_brain"
+
+@dataclass(frozen=True)
+class UniversalBrainSizeSpec:
+    """Published Universal Brain Model size configuration."""
+
+    size: str
+    model_key: str
+    hub_repo: str
+    revision: str
+    embedding_dim: int
+    n_layers: int
+    n_heads: int
+
+
 UNIVERSAL_BRAIN_BACKEND = "universal_brain"
-UNIVERSAL_BRAIN_HUB_REPO = "facebook/universal-brain-base"
-UNIVERSAL_BRAIN_REVISION = "dacd78fe5461a94a094c3fbba84858eff74de3a7"
 UNIVERSAL_BRAIN_PACKAGE_VERSION = "0.1.1"
-UNIVERSAL_BRAIN_EMBEDDING_DIM = 768
 UNIVERSAL_BRAIN_SFREQ = 200.0
 UNIVERSAL_BRAIN_SEGMENT_DURATION = 8.0
 UNIVERSAL_BRAIN_PASSBAND: tuple[float, float] = (0.1, 75.0)
@@ -53,6 +64,61 @@ UNIVERSAL_BRAIN_LORA_TARGET_MODULES: tuple[str, ...] = (
     "w2",
     "w3",
 )
+UNIVERSAL_BRAIN_SIZES: dict[str, UniversalBrainSizeSpec] = {
+    "universal_brain_xtiny": UniversalBrainSizeSpec(
+        size="xtiny",
+        model_key="universal_brain_xtiny",
+        hub_repo="facebook/universal-brain-xtiny",
+        revision="7efc94d6b562e96b2ac4f0c1746153bc999e8488",
+        embedding_dim=128,
+        n_layers=6,
+        n_heads=2,
+    ),
+    "universal_brain_tiny": UniversalBrainSizeSpec(
+        size="tiny",
+        model_key="universal_brain_tiny",
+        hub_repo="facebook/universal-brain-tiny",
+        revision="ff11aae548ba58e318f041e2aed581ee69f85383",
+        embedding_dim=192,
+        n_layers=12,
+        n_heads=3,
+    ),
+    "universal_brain_small": UniversalBrainSizeSpec(
+        size="small",
+        model_key="universal_brain_small",
+        hub_repo="facebook/universal-brain-small",
+        revision="06466d9424becca14997151837f888865ccfa0f7",
+        embedding_dim=384,
+        n_layers=12,
+        n_heads=6,
+    ),
+    "universal_brain_base": UniversalBrainSizeSpec(
+        size="base",
+        model_key="universal_brain_base",
+        hub_repo="facebook/universal-brain-base",
+        revision="dacd78fe5461a94a094c3fbba84858eff74de3a7",
+        embedding_dim=768,
+        n_layers=12,
+        n_heads=12,
+    ),
+}
+UNIVERSAL_BRAIN_MODEL_KEYS: tuple[str, ...] = tuple(UNIVERSAL_BRAIN_SIZES)
+_SIZE_TO_MODEL_KEY: dict[str, str] = {cfg.size: key for key, cfg in UNIVERSAL_BRAIN_SIZES.items()}
+
+
+def is_universal_brain_model(model_key: str | None) -> bool:
+    """Return True when ``model_key`` is one of the registered Universal Brain sizes."""
+    return model_key in UNIVERSAL_BRAIN_SIZES
+
+
+def _resolve_size_spec(size_or_key: str) -> UniversalBrainSizeSpec:
+    key = _SIZE_TO_MODEL_KEY.get(size_or_key, size_or_key)
+    if key not in UNIVERSAL_BRAIN_SIZES:
+        allowed = ", ".join(UNIVERSAL_BRAIN_MODEL_KEYS)
+        raise ValueError(
+            f"Unknown Universal Brain model {size_or_key!r}; expected one of: {allowed}."
+        )
+    return UNIVERSAL_BRAIN_SIZES[key]
 
 
 def ubm_upstream_provenance() -> dict[str, Any]:
@@ -330,6 +396,7 @@ def build_ubm_recording_epochs(
 
 def _load_ubm_encoder(
     *,
+    size: str,
     hub_repo: str,
     revision: str,
     pretrained: bool,
@@ -360,7 +427,7 @@ def _load_ubm_encoder(
         return load_encoder(Path(checkpoint_path), device="eeg", progress=False)
 
     if pretrained:
-        return load_encoder("base", device="eeg", revision=revision, progress=False)
+        return load_encoder(size, device="eeg", revision=revision, progress=False)
 
     hub_ref = f"hf://{hub_repo}@{revision}"
     loaded = nt_encoder.load_encoder(
@@ -432,11 +499,12 @@ class UniversalBrainBackend(BackendBase):
         import torch
         import torch.nn as nn
 
-        if model_key != UNIVERSAL_BRAIN_MODEL_KEY:
+        if not is_universal_brain_model(model_key):
             raise ValueError(
-                f"UniversalBrainBackend only supports {UNIVERSAL_BRAIN_MODEL_KEY!r}, "
+                f"UniversalBrainBackend only supports {UNIVERSAL_BRAIN_MODEL_KEYS}, "
                 f"got {model_key!r}."
             )
+        size_spec = UNIVERSAL_BRAIN_SIZES[model_key]
         check_weights(pretrained, seed)
         if train_mode not in metadata.supported_train_modes:
             raise ValueError(
@@ -518,6 +586,7 @@ class UniversalBrainBackend(BackendBase):
                 encoder = encoder_override
             else:
                 encoder = _load_ubm_encoder(
+                    size=size_spec.size,
                     hub_repo=str(metadata.hub_repo),
                     revision=revision,
                     pretrained=pretrained,
@@ -728,10 +797,11 @@ class UniversalBrainBackend(BackendBase):
         return self._metadata
 
 
-def universal_brain_spec() -> FoundationModelSpec:
-    """Build the ``FoundationModelSpec`` for ``facebook/universal-brain-base``."""
+def universal_brain_spec(size: str) -> FoundationModelSpec:
+    """Build the ``FoundationModelSpec`` for one Universal Brain Model size."""
+    cfg = _resolve_size_spec(size)
     return FoundationModelSpec(
-        name=UNIVERSAL_BRAIN_MODEL_KEY,
+        name=cfg.model_key,
         import_path="eeg_adhd_epilepsy.analysis.universal_brain_backend:UniversalBrainBackend",
         family="foundation",
         task=("classification", "regression"),
@@ -739,10 +809,10 @@ def universal_brain_spec() -> FoundationModelSpec:
         supports_calibration=False,
         fit_smoke_required=False,
         feature_selection=("disabled",),
-        display_name="Universal Brain Model (base)",
-        hub_repo=UNIVERSAL_BRAIN_HUB_REPO,
-        checkpoint_revision=UNIVERSAL_BRAIN_REVISION,
-        embedding_dim=UNIVERSAL_BRAIN_EMBEDDING_DIM,
+        display_name=f"Universal Brain Model ({cfg.size})",
+        hub_repo=cfg.hub_repo,
+        checkpoint_revision=cfg.revision,
+        embedding_dim=cfg.embedding_dim,
         pretrained_sfreq=UNIVERSAL_BRAIN_SFREQ,
         preferred_backend=UNIVERSAL_BRAIN_BACKEND,
         dependency_extra="torch",
@@ -754,8 +824,9 @@ def universal_brain_spec() -> FoundationModelSpec:
         supported_train_modes=("frozen", "full", "lora"),
         paper_url="https://github.com/facebookresearch/universal-brain",
         model_notes=(
-            "Meta FAIR Universal Brain Model (base, 12 layers, width 768, EEG device layer). "
-            "Weights CC BY-NC 4.0 pinned at revision dacd78fe5461a94a094c3fbba84858eff74de3a7. "
+            f"Meta FAIR Universal Brain Model ({cfg.size}, {cfg.n_layers} layers, "
+            f"{cfg.n_heads} heads, width {cfg.embedding_dim}, EEG device layer). "
+            f"Weights CC BY-NC 4.0 pinned at revision {cfg.revision}. "
             "Expects 200 Hz EEG, band-pass 0.1-75 Hz, notch 50/60 Hz, per-channel RobustScaler "
             "clipped at +/-20, 8 s windows (16 patches of 0.5 s), and 3D MNI305 coordinates in "
             "metres."
@@ -764,8 +835,9 @@ def universal_brain_spec() -> FoundationModelSpec:
 
 
 def register_universal_brain() -> None:
-    """Idempotently register the Universal Brain spec and backend with ``coco-pipe``."""
-    if UNIVERSAL_BRAIN_MODEL_KEY not in ESTIMATOR_SPECS:
-        register_estimator_spec(universal_brain_spec())
+    """Idempotently register all Universal Brain size specs and backend with ``coco-pipe``."""
+    for model_key in UNIVERSAL_BRAIN_MODEL_KEYS:
+        if model_key not in ESTIMATOR_SPECS:
+            register_estimator_spec(universal_brain_spec(model_key))
     if UNIVERSAL_BRAIN_BACKEND not in _BACKEND_MAP:
         register_backend(UNIVERSAL_BRAIN_BACKEND, UniversalBrainBackend)

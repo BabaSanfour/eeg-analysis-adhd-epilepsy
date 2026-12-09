@@ -46,8 +46,8 @@ from eeg_adhd_epilepsy.analysis.dataset import (
 )
 from eeg_adhd_epilepsy.analysis.prepare_ubm_epochs import stack_recording_payloads
 from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
-    UNIVERSAL_BRAIN_MODEL_KEY,
     build_ubm_recording_epochs,
+    is_universal_brain_model,
     register_universal_brain,
     validate_ubm_container,
 )
@@ -194,7 +194,7 @@ def load_recordings(
     None when no recording of theirs has one. A recording that cannot be read
     raises: it is not a recording without epochs (audit C4).
     """
-    if model_key == UNIVERSAL_BRAIN_MODEL_KEY:
+    if is_universal_brain_model(model_key):
         return _load_ubm_recordings(config, model_cfg, subjects, n_jobs=n_jobs)
     segment_duration = float(model_cfg["segment_duration"])
     try:
@@ -259,7 +259,7 @@ def embed_recording(
     if not todo:
         return records
 
-    if any(extractors[seed].model_key == UNIVERSAL_BRAIN_MODEL_KEY for seed in todo):
+    if any(is_universal_brain_model(extractors[seed].model_key) for seed in todo):
         ch_names = validate_ubm_container(recording)
         normalized = normalize_channel_names(ch_names)
         for seed in todo:

@@ -4,7 +4,7 @@
 
 # target defaults to the cohort's first comparison (--target overrides).
 
-embedding_models: [cbramod, labram, reve, luna, steegformer_large, steegformer_largev2, universal_brain]
+embedding_models: [cbramod, labram, reve, luna, steegformer_large, steegformer_largev2, universal_brain_xtiny, universal_brain_tiny, universal_brain_small, universal_brain_base]
 
 # How each input is loaded (merged over this config for its scopes).
 embeddings:

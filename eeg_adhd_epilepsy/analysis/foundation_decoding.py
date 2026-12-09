@@ -36,7 +36,7 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     pool_matched_containers_streaming,
 )
 from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
-    UNIVERSAL_BRAIN_MODEL_KEY,
+    is_universal_brain_model,
     register_universal_brain,
     validate_ubm_container,
 )
@@ -146,7 +146,7 @@ def _build_foundation_unit(
         }
 
     backend_kwargs = dict(model_cfg["backend_kwargs"])
-    if str(model_cfg["model_key"]) == UNIVERSAL_BRAIN_MODEL_KEY:
+    if is_universal_brain_model(str(model_cfg["model_key"])):
         validate_ubm_container(target_container, expected_channels=channels)
     if seed is not None:
         backend_kwargs["seed"] = int(seed)
@@ -283,7 +283,7 @@ def _enumerate_foundation_scope(
         return
 
     channels = [str(value) for value in container.coords["channel"]]
-    if model_key == UNIVERSAL_BRAIN_MODEL_KEY:
+    if is_universal_brain_model(model_key):
         validate_ubm_container(container, expected_channels=channels)
     for eval_spec in evals:
         target_name = eval_spec.get("name", eval_spec["target_col"])
