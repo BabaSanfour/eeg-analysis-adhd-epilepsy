@@ -1,0 +1,90 @@
+# Meta FAIR Universal Brain Model (base, EEG device layer), fine-tuned from its pinned
+# pretrained weights (facebook/universal-brain-base @ dacd78fe5461a94a094c3fbba84858eff74de3a7)
+# in full and LoRA modes on each cohort's clinical question.
+# Uses pre-adapted 8 s windows (200 Hz, 0.1-75 Hz, notch 50/60 Hz, continuous per-recording
+# RobustScaler clipped at +/-20, 19-channel MNI305 coordinates in metres).
+# No linear probe here: the frozen embeddings are decoded with foundation_embeddings.yaml.
+
+models:
+  - model_key: universal_brain
+    segment_duration: 8.0
+    overlap: 0.0
+    use_derivatives: true
+    window_mismatch_policy: raise
+    backend: universal_brain
+    backend_kwargs:
+      already_preprocessed: true
+      revision: dacd78fe5461a94a094c3fbba84858eff74de3a7
+    lora:
+      r: 16
+      alpha: 32
+      dropout: 0.0
+      target_modules: [wq, wk, wv, wo, w1, w2, w3]
+    trainer:
+      full: {}
+      lora: {}
+
+train_modes: [full, lora]
+training_defaults:
+  full:
+    max_epochs: 15
+    lr: 0.00002
+    weight_decay: 0.01
+    batch_size: 32
+    precision: bf16
+    early_stopping_patience: 5
+    validation_fraction: 0.2
+    lr_warmup_epochs: 1
+    probe_epochs: 2
+  lora:
+    max_epochs: 20
+    lr: 0.0002
+    weight_decay: 0.01
+    batch_size: 32
+    precision: bf16
+    early_stopping_patience: 6
+    validation_fraction: 0.2
+    lr_warmup_epochs: 1
+    probe_epochs: 2
+
+# Fine-tuning decodes each cohort's clinical question; the positive controls are left out (one
+# cohort decodes them all as a check: cluster/17 with TARGETS=<its evals>).
+exclude_targets: [sex_separation, age_separation, condition_separation]
+
+# Window-level fits keep the children with at least this many windows in a condition.
+min_windows_per_child: 3
+
+cv:
+  n_splits: 5
+
+chance_method: binomial
+n_permutations: 1
+store_null_distribution: false
+
+metrics:
+  - accuracy
+  - balanced_accuracy
+  - roc_auc
+
+device: auto
+on_unsupported: skip
+# Pre-adapted UBM epochs are dimensionless RobustScaler-normalized values (no volt rescaling).
+units: V
+# Do not persist fold .pt checkpoints to disk (early stopping restores best weights in RAM).
+save_checkpoints: false
+
+session_col: session
+subject_col: subject
+
+random_state: 42
+verbose: true
+overwrite: false
+n_jobs: 1
+# Each child counts once within its class in every training fold, however many windows it
+# has (coco-pipe's sample_weight="group"); the weights balance the classes, so no class_weight.
+sample_weight: group
+class_weight: null
+run_pooled: true
+
+detailed_unit_reports: false
+report_asset_urls: inline

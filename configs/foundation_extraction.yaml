@@ -35,6 +35,17 @@ models:
     segment_duration: 10.0
     batch_size: 16
     random_seeds: []
+  # Meta FAIR Universal Brain Model (base, EEG device layer, pinned HF revision).
+  # Uses 8 s windows (200 Hz, 0.1-75 Hz, notch 50/60 Hz, per-recording RobustScaler
+  # clipped at +/-20, MNI305 channel positions in metres).
+  universal_brain:
+    segment_duration: 8.0
+    batch_size: 32
+    store_tokens: false
+    backend_kwargs:
+      already_preprocessed: true
+      revision: dacd78fe5461a94a094c3fbba84858eff74de3a7
+    random_seeds: *seeds
 
 # align_subject_embeddings: each weight set's window vectors with subject identity erased
 # by LEACE, fitted on every window of the label, one file holding every recording, on the

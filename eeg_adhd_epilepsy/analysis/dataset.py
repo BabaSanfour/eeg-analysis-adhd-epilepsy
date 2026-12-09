@@ -103,6 +103,37 @@ def consolidated_epochs_path(
     return root / f"task-{task}_desc-{desc}_cond-{condition}_epo.joblib"
 
 
+def ubm_consolidated_epochs_path(
+    ubm_epochs_root: Path, desc: str, condition: str, task: str = "clinical"
+) -> Path:
+    """The file holding one condition's pre-adapted 8 s Universal Brain epochs."""
+    return Path(ubm_epochs_root) / f"task-{task}_desc-{desc}_cond-{condition}_ubm8s_epo.joblib"
+
+
+def read_ubm_consolidated_epochs(
+    path: Path,
+    participants_root: Path,
+    subjects: Sequence[str] | None = None,
+    target_col: str | None = None,
+) -> DataContainer:
+    """Load pre-adapted 8 s Universal Brain epochs without volt rescaling."""
+    container = DataContainer.load(path)
+    if subjects is not None:
+        wanted = {normalize_subject_value(s) for s in subjects}
+        obs_subjects = np.asarray([normalize_subject_value(s) for s in container.coords["subject"]])
+        keep = np.flatnonzero(np.isin(obs_subjects, list(wanted)))
+        container = container.isel(obs=keep)
+    array = container.to_xarray()
+    participants = load_participants_tsv(participants_root)
+    table = pd.DataFrame(
+        [participants.get(normalize_subject_value(s), {}) for s in array["subject"].values]
+    )
+    array = array.assign_coords({name: ("obs", table[name].to_numpy()) for name in table})
+    if target_col is not None:
+        array = array.assign_coords(y=("obs", array[target_col].values))
+    return DataContainer(array)
+
+
 def write_consolidated_epochs(container: DataContainer, path: Path) -> None:
     """Save the epochs :func:`build_container` loaded, without their ``participants.tsv`` columns.
 
@@ -683,31 +714,44 @@ def build_dataset(
         representation if representation is not None else getattr(args, "representation", "")
     )
     if effective_input_mode == "raw":
-        epochs_file = consolidated_epochs_path(
-            Path(args.bids_root), args.desc, condition, args.task
-        )
-        # The consolidated file holds volts; read_consolidated_epochs scales it to args.units.
-        if args.use_derivatives and epochs_file.exists():
-            logger.info(f"Loading saved epochs from {epochs_file}")
-            container = read_consolidated_epochs(
-                epochs_file, subjects, target_col=target_col, units=args.units
+        ubm_root = getattr(args, "ubm_epochs_root", None)
+        if ubm_root:
+            epochs_file = ubm_consolidated_epochs_path(
+                Path(ubm_root), args.desc, condition, args.task
+            )
+            logger.info(f"Loading UBM 8 s epochs from {epochs_file}")
+            container = read_ubm_consolidated_epochs(
+                epochs_file,
+                participants_root=Path(args.bids_root),
+                subjects=subjects,
+                target_col=target_col,
             )
         else:
-            container = build_container(
-                bids_root=Path(args.bids_root),
-                use_derivatives=args.use_derivatives,
-                subjects=list(subjects) if subjects is not None else None,
-                task=args.task,
-                segment_duration=args.segment_duration,
-                overlap=args.overlap,
-                metadata_df=meta_df,
-                subject_col=args.subject_col,
-                target_col=target_col,
-                desc=args.desc,
-                condition=condition,
-                units=args.units,
-                n_jobs=resolve_n_jobs(args.n_jobs),
+            epochs_file = consolidated_epochs_path(
+                Path(args.bids_root), args.desc, condition, args.task
             )
+            # The consolidated file holds volts; read_consolidated_epochs scales it to args.units.
+            if args.use_derivatives and epochs_file.exists():
+                logger.info(f"Loading saved epochs from {epochs_file}")
+                container = read_consolidated_epochs(
+                    epochs_file, subjects, target_col=target_col, units=args.units
+                )
+            else:
+                container = build_container(
+                    bids_root=Path(args.bids_root),
+                    use_derivatives=args.use_derivatives,
+                    subjects=list(subjects) if subjects is not None else None,
+                    task=args.task,
+                    segment_duration=args.segment_duration,
+                    overlap=args.overlap,
+                    metadata_df=meta_df,
+                    subject_col=args.subject_col,
+                    target_col=target_col,
+                    desc=args.desc,
+                    condition=condition,
+                    units=args.units,
+                    n_jobs=resolve_n_jobs(args.n_jobs),
+                )
     elif effective_input_mode == "descriptors":
         qc_config = args.qc or {}
         column_prune = qc_config.get("column_prune", {})

@@ -3,9 +3,9 @@
 #SBATCH --time=12:00:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-# array = scopes x cohorts x spaces x representations, 3 x 110 x 13 x 2
-# (6 models x {none, leace} + reve_pool-attention; REPORTS_ONLY=1: 2860)
-#SBATCH --array=1-8580
+# array = scopes x cohorts x spaces x representations, 3 x 110 x 15 x 2
+# (7 models x {none, leace} + reve_pool-attention; REPORTS_ONLY=1: 3300)
+#SBATCH --array=1-9900
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 
@@ -20,7 +20,7 @@ ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/dim_reduction/
 
 # Each base model contributes its raw space plus every materialized alignment.
 # Pooling variants without their own aligned derivatives are raw-only spaces.
-read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2}"
+read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2 universal_brain}"
 read -r -a ALIGNMENT_TRANSFORMS <<< "${ALIGNMENT_TRANSFORMS:-none leace}"
 read -r -a RAW_ONLY_MODELS <<< "${RAW_ONLY_MODELS-reve_pool-attention}"
 
