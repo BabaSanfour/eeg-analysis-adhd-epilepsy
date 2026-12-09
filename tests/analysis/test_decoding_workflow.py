@@ -1137,3 +1137,85 @@ def test_matched_pooled_unit_uses_same_children_in_eo_and_ec(tmp_path, monkeypat
     assert eo_children == ec_children
     assert {"c0", "c1", "c5", "c6"}.isdisjoint(eo_children)
     assert preds.drop_duplicates("Group")["y_true"].value_counts().to_dict() == {0: 3, 1: 3}
+
+
+def test_matched_descriptor_skips_unit_when_class_order_class_is_dropped(tmp_path, monkeypatch):
+    """A categorical target with class_order is skipped if matching drops a class."""
+    from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container
+
+    rng = np.random.default_rng(37)
+    # "5-8" has Controls only (no ADHD match at age 7), while "9-12" and "13-18" have
+    # matched pairs — so per-unit matching drops the entire "5-8" class.
+    specs = [
+        ("c0", 0, "M", 7.1, "5-8"),
+        ("c1", 0, "M", 7.4, "5-8"),
+        ("c2", 0, "M", 10.2, "9-12"),
+        ("c3", 0, "M", 10.6, "9-12"),
+        ("a0", 1, "M", 10.3, "9-12"),
+        ("a1", 1, "M", 10.7, "9-12"),
+        ("c4", 0, "M", 15.1, "13-18"),
+        ("c5", 0, "M", 15.5, "13-18"),
+        ("a2", 1, "M", 15.2, "13-18"),
+        ("a3", 1, "M", 15.6, "13-18"),
+    ]
+
+    def build(args, metadata, condition, target_col=None):
+        n = len(specs)
+        container = DataContainer(
+            X=rng.normal(size=(n, 2)),
+            dims=("obs", "feature"),
+            coords={
+                "feature": ["band_alpha_ch-Fz", "band_alpha_ch-Cz"],
+                "feature_family": ["band", "band"],
+                "feature_channel": ["Fz", "Cz"],
+                "feature_measure": ["alpha", "alpha"],
+                "feature_subfamily": ["alpha", "alpha"],
+                "feature_descriptor": ["alpha", "alpha"],
+                "adhd": np.asarray([s[1] for s in specs]),
+                "sex": np.asarray([s[2] for s in specs], dtype=object),
+                "age": np.asarray([s[3] for s in specs]),
+                "age_group": np.asarray([s[4] for s in specs], dtype=object),
+                "patient_group_id": np.asarray([s[0] for s in specs], dtype=object),
+                "subject": np.asarray([s[0] for s in specs], dtype=object),
+                "session": np.asarray(["01"] * n, dtype=object),
+                "condition": np.asarray([condition] * n, dtype=object),
+            },
+            ids=np.asarray([f"{s[0]}_{condition}" for s in specs], dtype=object),
+        )
+        return filter_cohort_container(
+            container,
+            group_filters=args.group_filters,
+            filter_col=[],
+            filter_val=[],
+            matched=bool(args.matched),
+            covariates=args.match_covariates,
+        )
+
+    monkeypatch.setattr(decoding, "build_dataset", build)
+    base_config = _compact_config(tmp_path, input_mode="descriptors", analysis_modes=["flat"]) | {
+        "group_filters": [{"adhd": [0]}, {"adhd": [1]}],
+        "evals": [
+            {
+                "name": "age_separation",
+                "target_col": "age_group",
+                "group_col": "patient_group_id",
+                "class_order": ["5-8", "9-12", "13-18"],
+            }
+        ],
+        "write_shared_comparison_report": False,
+    }
+
+    output = decoding.run({**base_config, "matched": True})
+    assert read_sweep(output).results.empty
+    summary = json.loads((output / "runs" / "run_summary.json").read_text())
+    skipped = summary["skipped"]
+    assert len(skipped) == 1
+    assert skipped[0]["status"] == "skipped"
+    assert skipped[0]["target"] == "age_separation"
+    reason = skipped[0]["reason"]
+    assert "age_separation" in reason
+    assert "class_order" in reason
+    assert "5-8" in reason
+
+    unmatched = decoding.run({**base_config, "matched": False})
+    assert set(read_sweep(unmatched).predictions()["y_true"]) == {0, 1, 2}
