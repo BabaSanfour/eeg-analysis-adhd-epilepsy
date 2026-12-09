@@ -15,7 +15,7 @@ import argparse
 import gc
 import logging
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from copy import copy
 from pathlib import Path
 from typing import Any
@@ -121,11 +121,18 @@ def _validate_unit_data(
     target_name: str,
     requested_splits: int,
     is_classifier: bool = True,
+    *,
+    class_order: Sequence[Any] | None = None,
 ) -> int:
     """Validate data dimensions and class counts; return safe CV fold count."""
     if X.shape[0] == 0:
         raise ValueError(f"No valid observations for {target_name}.")
     if is_classifier:
+        if class_order and y.nunique() != len(class_order):
+            raise ValueError(
+                f"Target '{target_name}' has {y.nunique()} of {len(class_order)} classes "
+                f"(class_order={list(class_order)})."
+            )
         counts = y.value_counts()
         if len(counts) < 2:
             raise ValueError(
@@ -569,6 +576,7 @@ def _enumerate_scope(
                         unit_groups,
                         target_name,
                         requested_splits,
+                        class_order=eval_spec.get("class_order"),
                     )
                 except ValueError as exc:
                     yield {

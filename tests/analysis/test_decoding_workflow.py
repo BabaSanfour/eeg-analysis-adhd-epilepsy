@@ -1137,3 +1137,40 @@ def test_matched_pooled_unit_uses_same_children_in_eo_and_ec(tmp_path, monkeypat
     assert eo_children == ec_children
     assert {"c0", "c1", "c5", "c6"}.isdisjoint(eo_children)
     assert preds.drop_duplicates("Group")["y_true"].value_counts().to_dict() == {0: 3, 1: 3}
+
+
+def test_matched_descriptor_skips_unit_when_class_order_class_is_dropped(tmp_path, monkeypatch):
+    groups, labels, coords = _observation_coords()
+    ages = np.repeat([7.1, 7.4, 10.2, 15.1, 10.3, 10.7, 15.2, 15.6], 2)
+    age_groups = np.repeat(["5-8", "5-8", "9-12", "13-18", "9-12", "9-12", "13-18", "13-18"], 2)
+    container = DataContainer(
+        X=np.random.default_rng(37).normal(size=(len(groups), 2)),
+        dims=("obs", "feature"),
+        coords={
+            **coords,
+            "feature": ["band_alpha_ch-Fz", "band_alpha_ch-Cz"],
+            "adhd": (labels == "ADHD").astype(int),
+            "sex": np.full(len(groups), "M", dtype=object),
+            "age": ages,
+            "age_group": age_groups,
+        },
+        ids=np.asarray([f"r{i:03d}" for i in range(len(groups))], dtype=object),
+    )
+    monkeypatch.setattr(decoding, "build_dataset", lambda *args, **kwargs: container)
+    config = _compact_config(tmp_path, input_mode="descriptors", analysis_modes=["flat"]) | {
+        "matched": True,
+        "group_filters": [{"adhd": [0]}, {"adhd": [1]}],
+        "evals": [
+            {
+                "name": "age_separation",
+                "target_col": "age_group",
+                "class_order": ["5-8", "9-12", "13-18"],
+            }
+        ],
+        "write_shared_comparison_report": False,
+    }
+    output = decoding.run(config)
+    assert read_sweep(output).results.empty
+    skipped = json.loads((output / "runs" / "run_summary.json").read_text())["skipped"]
+    assert len(skipped) == 1
+    assert "age_separation" in skipped[0]["reason"] and "2 of 3 classes" in skipped[0]["reason"]
