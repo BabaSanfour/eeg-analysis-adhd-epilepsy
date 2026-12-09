@@ -5,10 +5,27 @@ target: med_adhd_vs_ctrl
 
 embedding_models: [cbramod, labram, reve, luna, steegformer_large, steegformer_largev2]
 
-# How the embeddings are loaded: one recording per child and condition.
+# How each input is loaded (merged over this config for its scopes).
 embeddings:
   input_mode: foundation_embeddings
   representation: recording
+descriptors: # used when --descriptor_table_path is given
+  input_mode: descriptors
+  representation: recording
+  location_statistic: mean
+  qc:
+    column_prune:
+      enabled: true
+      max_missing_rate: 0.2
+      drop_constant: true
+      max_row_drop_rate: 0.01
+    outlier:
+      z_threshold: 5.0
+      group_by: measure
+      epoch_outlier_fraction: 0.3
+      subject_outlier_fraction: 0.2
+      unit_outlier_group_fraction: 0.2
+    min_obs: 3
 
 # The cohort's ADHD group widened to every ADHD child, medicated or not: these columns are
 # dropped from each group filter that matches `where`.
@@ -44,7 +61,7 @@ min_group: 20 # a contrast with a smaller group is skipped
 n_draws: 100
 n_repeats: 3 # repeated 5-fold splits per draw
 
-# Fold-local PCA size of each embedding block (a narrower block enters whole).
+# Fold-local PCA size of each block (a narrower block enters whole).
 reducer:
   n_components: 10
 
