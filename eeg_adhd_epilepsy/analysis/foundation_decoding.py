@@ -24,11 +24,13 @@ from coco_pipe.decoding import (
     load_sweep_records,
     read_sweep,
     redact_sensitive,
+    safe_group_n_splits,
 )
 from coco_pipe.io import DataContainer, container_outline
 from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.analysis.dataset import (
+    MATCH_PAIR_COL,
     build_dataset,
     match_groups,
     pool_matched_containers_streaming,
@@ -78,6 +80,7 @@ def _build_foundation_unit(
     derivative_root: Path,
     seed: int | None = None,
     is_primary: bool = True,
+    cv_group_key: str = "group_id",
 ) -> Any:
     """One fit. ``seed`` (from the config's ``seeds``) sets the network's initial random
     weights via ``backend_kwargs`` and names the output; outer CV folds and the validation
@@ -172,7 +175,7 @@ def _build_foundation_unit(
                 n_splits=min(int(tuning_cfg.get("n_splits", 3)), n_splits),
                 shuffle=True,
                 random_state=int(config["random_state"]),
-                group_key="group_id",
+                group_key=cv_group_key,
             ),
         )
     model_name = f"{model_key}_{train_mode}"
@@ -188,7 +191,7 @@ def _build_foundation_unit(
             n_splits=n_splits,
             shuffle=True,
             random_state=int(config["random_state"]),
-            group_key="group_id",
+            group_key=cv_group_key,
             score_by="recording",
         ),
         statistical_assessment=grouped_chance_assessment(
@@ -217,7 +220,7 @@ def _build_foundation_unit(
         feature_names=channels,
         sample_ids=sample_metadata["sample_id"].astype(str),
         sample_metadata=sample_metadata,
-        inferential_unit="group",
+        inferential_unit=("Group_id" if cv_group_key == MATCH_PAIR_COL else "group"),
         overwrite=bool(config["overwrite"]),
         include_p_values=True,
     )
@@ -282,6 +285,16 @@ def _enumerate_foundation_scope(
                 subject_col=config["subject_col"],
                 requested_splits=int(config["cv"]["n_splits"]),
             )
+            if target_container is not None and MATCH_PAIR_COL in target_container.coords:
+                cv_group_key = MATCH_PAIR_COL
+                cv_groups = np.asarray(target_container.coords[MATCH_PAIR_COL]).astype(str)
+                sample_metadata = sample_metadata.assign(**{MATCH_PAIR_COL: cv_groups})
+                n_splits = safe_group_n_splits(
+                    y, cv_groups, requested=int(config["cv"]["n_splits"])
+                )
+            else:
+                cv_group_key = "group_id"
+                cv_groups = groups
         except Exception as exc:
             yield {
                 "condition": condition,
@@ -314,7 +327,7 @@ def _enumerate_foundation_scope(
                     channels=channels,
                     target_container=target_container,
                     y=y,
-                    groups=groups,
+                    groups=cv_groups,
                     sample_metadata=sample_metadata,
                     n_splits=n_splits,
                     provenance=provenance,
@@ -323,6 +336,7 @@ def _enumerate_foundation_scope(
                     derivative_root=derivative_root,
                     seed=seed,
                     is_primary=is_primary,
+                    cv_group_key=cv_group_key,
                 )
 
 
