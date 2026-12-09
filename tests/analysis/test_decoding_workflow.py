@@ -1235,3 +1235,55 @@ def test_matched_covariate_only_cv_is_near_chance_under_pair_grouping(tmp_path, 
         assert preds.groupby("match_pair")["Fold"].nunique().eq(1).all()
         aucs.append(roc_auc_score(preds["y_true"], preds["y_proba_1"]))
     assert abs(float(np.mean(aucs)) - 0.5) < 0.06
+
+
+def test_pooled_drops_two_label_children_leaving_per_condition_untouched(tmp_path, monkeypatch):
+    rng = np.random.default_rng(19)
+    children = [f"p{i:02d}" for i in range(6)]
+
+    def build(args, metadata, condition, target_col=None):
+        labels = ["Control", "Control", "Control", "ADHD", "ADHD", "ADHD"]
+        if condition == "EC_baseline":
+            labels[0] = "ADHD"
+        return DataContainer(
+            X=rng.normal(size=(len(children), 3)),
+            dims=("obs", "feature"),
+            coords={
+                "feature": ["f0", "f1", "f2"],
+                "combined_diagnosis": np.asarray(labels, dtype=object),
+                "patient_group_id": np.asarray(children, dtype=object),
+                "subject": np.asarray([f"{c}_{condition}" for c in children], dtype=object),
+                "session": np.asarray(["01"] * len(children), dtype=object),
+                "condition": np.asarray([condition] * len(children), dtype=object),
+            },
+            ids=np.asarray([f"{c}_{condition}" for c in children], dtype=object),
+        )
+
+    monkeypatch.setattr(decoding, "build_dataset", build)
+    config = _compact_config(tmp_path, input_mode="descriptors", analysis_modes=["flat"])
+    config |= {
+        "conditions": ["EO_baseline", "EC_baseline"],
+        "run_pooled": True,
+        "write_shared_comparison_report": False,
+        "evals": [
+            *config["evals"],
+            {
+                "name": "condition_separation",
+                "target_col": "condition",
+                "positive_class": "EC_baseline",
+            },
+        ],
+    }
+    output = decoding.run(config)
+    sweep = read_sweep(output)
+    preds, fits = sweep.predictions(), sweep.results.set_index(["scope", "target"])["fit"]
+
+    def groups_for(scope, target):
+        return set(preds.loc[preds["fit"] == fits[(scope, target)], "Group"])
+
+    assert groups_for("EO_baseline", "adhd") == set(children)
+    assert groups_for("EC_baseline", "adhd") == set(children)
+    assert groups_for("pooled", "adhd") == set(children) - {"p00"}
+    assert groups_for("pooled", "condition_separation") == set(children)
+    summary = json.loads((output / "runs" / "run_summary.json").read_text())
+    assert summary["pooled_two_label_children_dropped"] == {"adhd": 1}

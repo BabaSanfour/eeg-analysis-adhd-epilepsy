@@ -59,6 +59,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     load_condition_scope,
     oof_predictions,
     resolve_decoding_paths,
+    two_label_children,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import late_fusion
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
@@ -703,15 +704,15 @@ def load_children(
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
     """Mean embedding per child, model and condition (and optional QC'd descriptors), with
     each child's group and covariate columns."""
-    columns = list(
+    label_columns = list(
         dict.fromkeys(
             [
                 *(c for filters in plan.groups.values() for c in filters),
                 *(c for filters in plan.drugs.values() for c in filters),
-                *plan.covariates,
             ]
         )
     )
+    columns = list(dict.fromkeys([*label_columns, *plan.covariates]))
     blocks, rows = {}, []
 
     def record_meta(container, child):
@@ -760,7 +761,18 @@ def load_children(
             )
 
     meta = pd.concat(rows)
-    return blocks, meta[~meta.index.duplicated()]
+    two_labels = two_label_children(
+        meta.index, meta[label_columns].itertuples(index=False, name=None)
+    )
+    if two_labels:
+        logger.warning("%d children with two labels left out: %s", len(two_labels), two_labels)
+        blocks = {
+            name: frame.drop(index=two_labels, errors="ignore") for name, frame in blocks.items()
+        }
+        meta = meta.drop(index=two_labels)
+    deduped = meta[~meta.index.duplicated()].copy()
+    deduped.attrs["n_children_two_labels"] = len(two_labels)
+    return blocks, deduped
 
 
 def run(config: dict[str, Any]) -> Path:
@@ -774,6 +786,7 @@ def run(config: dict[str, Any]) -> Path:
     )
     blocks, meta = load_children(config, plan)
     summary, draws = contrasts(blocks, meta, plan, n_jobs=int(config["n_jobs"]))
+    summary["n_children_two_labels"] = int(meta.attrs.get("n_children_two_labels", 0))
     draws.to_csv(derivative_root / "draws.csv", index=False)
     (derivative_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     write_run_status(derivative_root, "SUCCESS")

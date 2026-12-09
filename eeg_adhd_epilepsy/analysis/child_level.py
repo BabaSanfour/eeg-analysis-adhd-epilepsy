@@ -65,6 +65,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     resolve_decoding_paths,
     saved_result,
     scientific_config,
+    two_label_children,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, evaluate, late_fusion
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
@@ -76,14 +77,6 @@ Saved = dict[str, tuple[Path, pd.DataFrame]]  # unit name -> output_dir, row met
 
 
 # ---------------------------------------------------------------- data
-
-
-def _add_labels(labels: dict, children, label) -> None:
-    """Add children's labels; a child seen with two labels (two recordings on either side of
-    the target, e.g. one on and one off psychostimulants) gets None."""
-    for child, value in zip(children, label, strict=True):
-        if labels.setdefault(child, value) != value:
-            labels[child] = None
 
 
 def _filter_loaded(
@@ -167,12 +160,13 @@ def load_inputs(
             for cond, c, m, y in desc_loaded
         ]
 
-    labels, windows, sources = {}, {}, {}
+    label_children, label_values, windows, sources = [], [], {}, {}
     for model, items in emb_loaded.items():
         parts = []
         for condition, container, meta, label in items:
             child = meta["group_id"].astype(str).to_numpy()
-            _add_labels(labels, child, label)
+            label_children.append(child)
+            label_values.append(label)
             X = np.asarray(container.X, dtype=np.float32).reshape(len(child), -1)
             parts.append((X, child, np.full(len(child), condition)))
             logger.info(
@@ -189,7 +183,8 @@ def load_inputs(
             columns = container.coords["feature"]
             frames.append(pd.DataFrame(container.X, columns=columns))
             measure.update(zip(columns, container.coords["feature_measure"], strict=True))
-            _add_labels(labels, ids, label)
+            label_children.append(ids)
+            label_values.append(label)
             child.append(ids)
             condition.append(np.full(len(ids), cond))
         flat = pd.concat(frames, ignore_index=True)
@@ -202,10 +197,13 @@ def load_inputs(
         )
         sources["desc-pca"] = condition_blocks(flat.to_numpy(), child, condition, plan.conditions)
     # a child with two labels has no child-level label: left out of every unit
-    two_labels = sorted(child for child, value in labels.items() if value is None)
+    all_children = np.concatenate(label_children) if label_children else np.empty(0, dtype=str)
+    all_labels = np.concatenate(label_values) if label_values else np.empty(0, dtype=int)
+    two_labels = two_label_children(all_children, all_labels)
+    excluded = set(two_labels)
+    labels = {c: v for c, v in zip(all_children, all_labels, strict=True) if c not in excluded}
     if two_labels:
         logger.warning("%d children with two labels left out: %s", len(two_labels), two_labels)
-        labels = {child: value for child, value in labels.items() if value is not None}
         windows = {
             model: tuple(a[~np.isin(child, two_labels)] for a in (X, child, condition))
             for model, (X, child, condition) in windows.items()
