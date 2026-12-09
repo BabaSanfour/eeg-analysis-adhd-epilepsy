@@ -534,6 +534,49 @@ def build_medication_contrast_plan(config: Mapping[str, Any]) -> MedicationContr
     )
 
 
+@dataclass
+class DescriptorEffectsPlan:
+    """Validated plan of a descriptor-effects run (see ``descriptor_effects.py``)."""
+
+    target: dict[str, Any]
+    conditions: list[str]
+    n_resamples: int
+    ci: float
+    equivalence_bound: float
+    covariates: list[str]
+    random_state: int
+
+
+def build_descriptor_effects_plan(config: Mapping[str, Any]) -> DescriptorEffectsPlan:
+    """Validate config into a :class:`DescriptorEffectsPlan` (raises on bad input)."""
+    conditions = require_config(dict(config), "conditions", expected_type=list, cast_str=True)
+    n_resamples = int(config.get("n_resamples", 2000))
+    if n_resamples < 1:
+        raise ValueError(f"n_resamples must be >= 1; got {n_resamples}.")
+    ci = float(config.get("ci", 0.95))
+    if not 0.0 < ci < 1.0:
+        raise ValueError(f"ci must lie strictly in (0, 1); got {ci}.")
+    equivalence_bound = float(config.get("equivalence_bound", 0.3))
+    if not np.isfinite(equivalence_bound) or equivalence_bound <= 0.0:
+        raise ValueError(f"equivalence_bound must be positive; got {equivalence_bound}.")
+    raw_covariates = config.get("covariates")
+    if raw_covariates is None:
+        covariates = []
+    elif isinstance(raw_covariates, str):
+        covariates = [raw_covariates]
+    else:
+        covariates = [str(c) for c in raw_covariates]
+    return DescriptorEffectsPlan(
+        target=_eval_spec(config),
+        conditions=conditions,
+        n_resamples=n_resamples,
+        ci=ci,
+        equivalence_bound=equivalence_bound,
+        covariates=covariates,
+        random_state=int(config.get("random_state", 42)),
+    )
+
+
 def build_loader_args(
     config: Mapping[str, Any],
     *,
@@ -599,9 +642,11 @@ def build_loader_args(
 __all__ = [
     "ChildLevelPlan",
     "ClassicalPlan",
+    "DescriptorEffectsPlan",
     "MedicationContrastPlan",
     "build_child_level_plan",
     "build_classical_plan",
+    "build_descriptor_effects_plan",
     "build_loader_args",
     "build_medication_contrast_plan",
     "linear_experiment_config",
