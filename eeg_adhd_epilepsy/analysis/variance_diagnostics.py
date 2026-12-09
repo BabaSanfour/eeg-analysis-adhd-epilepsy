@@ -344,7 +344,7 @@ def skipped_variance_diagnostics(
     n_features: int,
     extra: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return report-visible status rows for a transform that was not materialized."""
+    """Report-visible status rows for diagnostics that were not scored."""
     return [
         {
             **(extra or {}),
@@ -360,7 +360,7 @@ def skipped_variance_diagnostics(
             "value": None,
             "n_observations": len(task.indices),
             "n_features": int(n_features),
-            "n_constant_features": int(n_features),
+            "n_constant_features": None,
             "n_subjects": len(np.unique(task.subjects)),
             "n_labels": len(np.unique(task.labels)),
             "design": "not_applicable",
