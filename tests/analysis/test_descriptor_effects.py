@@ -81,6 +81,7 @@ def test_planted_shift_and_tbr_equivalence(tmp_path, monkeypatch):
     root = descriptor_effects.run(_cfg(tmp_path))
     assert (root / "_SUCCESS").is_file()
     eff = pd.read_csv(root / "effects.csv")
+    assert (eff["positive_group"] == "med_adhd").all() and (eff["negative_group"] == "ctrl").all()
     alpha = eff.query("descriptor == 'mean_log_abs_alpha' and sensor == 'mean'")
     assert (alpha["hedges_g"] > 1.0).all() and (alpha["ci95_low"] > 0.0).all()
     tbr = eff.query("descriptor == 'agg_ratio_theta_beta' and sensor in ['mean', 'Fz', 'Cz']")
@@ -93,6 +94,7 @@ def test_planted_age_interaction_and_single_age_skip(tmp_path, monkeypatch):
     r_male = descriptor_effects.run(_cfg(tmp_path / "m", "male.yaml"))
     age_df = pd.read_csv(r_male / "age_interaction.csv")
     assert (age_df["coef_group_age"] < -0.15).all() and (age_df["ci95_high"] < 0.0).all()
+    assert (age_df["p_bootstrap"] < 0.05).all() and (age_df["positive_group"] == "med_adhd").all()
     monkeypatch.setattr(dataset, "build_dataset", _mock(20, single_age=True))
     r_age = descriptor_effects.run(_cfg(tmp_path / "a", "age_9-12.yaml"))
     assert not (r_age / "age_interaction.csv").exists()
@@ -107,11 +109,9 @@ def test_nans_are_counted_not_imputed(tmp_path, monkeypatch):
     pz = eo.query("descriptor == 'agg_ratio_theta_beta' and sensor == 'Pz'").iloc[0]
     assert pd.isna(pz["p_value"]) and pd.isna(pz["q_value"])
     assert eo.drop(pz.name)["q_value"].notna().all()
-    exp_fz = (
-        pd.read_csv(root / "age_interaction.csv")
-        .query("condition == 'EO_baseline' and sensor == 'Fz'")
-        .iloc[0]
-    )
+    age_eo = pd.read_csv(root / "age_interaction.csv").query("condition == 'EO_baseline'")
+    exp_fz = age_eo.query("sensor == 'Fz'").iloc[0]
     assert (exp_fz["n"], exp_fz["n_missing"]) == (49, 1)
     summary = json.loads((root / "summary.json").read_text())
-    assert summary["n_children"]["total"] == {"pos": 25, "neg": 25}
+    assert summary["n_children"]["EO_baseline"] == {"pos": 25, "neg": 25}
+    assert (summary["positive_group"], summary["negative_group"]) == ("med_adhd", "ctrl")
