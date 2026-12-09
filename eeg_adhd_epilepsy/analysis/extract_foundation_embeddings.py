@@ -263,7 +263,7 @@ def embed_recording(
         ch_names = validate_ubm_container(recording)
         normalized = normalize_channel_names(ch_names)
         for seed in todo:
-            loaded_model = getattr(extractors[seed], "_model", None)
+            loaded_model = getattr(extractors[seed], "model", None)
             if loaded_model is not None and hasattr(loaded_model, "electrode_names"):
                 expected = list(loaded_model.electrode_names)
                 if normalized != expected:
