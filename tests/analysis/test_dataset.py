@@ -198,8 +198,8 @@ def test_children_in_all_intersects_subjects_and_rejects_empty():
 
 
 def test_foundation_embedding_file_reads_model_keys_with_underscores(tmp_path):
-    def dataset_and_name(space):
-        path = foundation_embedding_file(tmp_path, space, "base")
+    def dataset_and_name(space, desc="base"):
+        path = foundation_embedding_file(tmp_path, space, desc)
         return path.relative_to(tmp_path).parts[0], path.name
 
     large, large_name = dataset_and_name("steegformer_large")
@@ -209,8 +209,25 @@ def test_foundation_embedding_file_reads_model_keys_with_underscores(tmp_path):
     assert dataset_and_name("steegformer_largev2")[0] == "coco-pipe-steegformer_largev2"
     attention = dataset_and_name("reve_pool-attention")
     assert attention[0] == "coco-pipe-reve" and "Attention" in attention[1]
-    with pytest.raises(ValueError, match="Unknown embedding space suffix"):
-        foundation_embedding_file(tmp_path, "reve_pool-max", "base")
+    assert dataset_and_name("cbramod_seed-3") == (
+        "coco-pipe-cbramod",
+        "task-clinical_desc-baseRandom3_windowembeddings.nc",
+    )
+    assert dataset_and_name("cbramod_seed-3_align-leace") == (
+        "coco-pipe-cbramod",
+        "task-clinical_desc-baseRandom3Leace_windowembeddings.nc",
+    )
+    assert dataset_and_name("steegformer_large_seed-0_align-leace", desc="baserejected") == (
+        "coco-pipe-steegformer_large",
+        "task-clinical_desc-baserejectedRandom0Leace_windowembeddings.nc",
+    )
+    assert dataset_and_name("reve_seed-2_pool-attention") == (
+        "coco-pipe-reve",
+        "task-clinical_desc-baseRandom2Attention_windowembeddings.nc",
+    )
+    for bad in ("reve_pool-max", "cbramod_seed-abc", "cbramod_seed--1", "_seed-0"):
+        with pytest.raises(ValueError, match="Unknown embedding space suffix"):
+            foundation_embedding_file(tmp_path, bad, "base")
 
 
 def test_filter_cohort_container_drops_children_with_few_windows():

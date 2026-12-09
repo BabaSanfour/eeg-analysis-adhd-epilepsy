@@ -31,6 +31,12 @@ THREADS=${SLURM_CPUS_PER_TASK:-16}
 dra_pin_threads 1
 echo "Cohort: $COHORT_CONFIG  Analysis: $ANALYSIS_CONFIG"
 
+MODEL_ARGS=()
+if [[ -n ${BASE_MODELS:-} ]]; then
+    read -r -a _base_models <<< "$BASE_MODELS"
+    MODEL_ARGS=(--embedding_models "${_base_models[@]}")
+fi
+
 python -m eeg_adhd_epilepsy.analysis.child_level \
     --cohort_config "$COHORT_CONFIG" "${MATCHED_ARGS[@]}" "${OVERWRITE_ARGS[@]}" \
     --analysis_config "$ANALYSIS_CONFIG" \
@@ -38,6 +44,7 @@ python -m eeg_adhd_epilepsy.analysis.child_level \
     --metadata "$METADATA_PATH" \
     --desc "$EPOCHS_DESC" \
     --embedding_derivative_root "$EMBEDDING_PROJECT_ROOT" \
+    "${MODEL_ARGS[@]}" \
     --descriptor_table_path "$TABLE" \
     --derivative_root "$DECODING_ROOT" \
     --n_jobs "$THREADS"

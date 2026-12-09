@@ -22,7 +22,7 @@ ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/dim_reduction/
 # Pooling variants without their own aligned derivatives are raw-only spaces.
 read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2}"
 read -r -a ALIGNMENT_TRANSFORMS <<< "${ALIGNMENT_TRANSFORMS:-none leace}"
-read -r -a RAW_ONLY_MODELS <<< "${RAW_ONLY_MODELS:-reve_pool-attention}"
+read -r -a RAW_ONLY_MODELS <<< "${RAW_ONLY_MODELS-reve_pool-attention}"
 
 # Representations reduced, each as its own run: epoch (1 row per epoch) and recording
 # (1 row per recording, so per child).
@@ -53,7 +53,7 @@ for base_model in "${BASE_MODELS[@]}"; do
         fi
     done
 done
-for raw_model in "${RAW_ONLY_MODELS[@]}"; do
+for raw_model in ${RAW_ONLY_MODELS[@]+"${RAW_ONLY_MODELS[@]}"}; do
     SPACE_MODELS+=("$raw_model")
     SPACE_TRANSFORMS+=("none")
     SPACE_KEYS+=("$raw_model")

@@ -706,6 +706,12 @@ def main() -> None:
     parser.add_argument("--target", default=None, help="Override the config's target eval.")
     parser.add_argument("--embedding_derivative_root", required=True)
     parser.add_argument(
+        "--embedding_models",
+        nargs="+",
+        default=None,
+        help="Override the config's embedding_models list (e.g. cbramod_seed-0 ...).",
+    )
+    parser.add_argument(
         "--descriptor_table_path", default=None, help="sensor_recording_features.parquet"
     )
     parser.add_argument("--derivative_root", default=None, help="Decoding output root.")
@@ -723,6 +729,7 @@ def main() -> None:
             desc=args.desc,
             target=args.target,
             embedding_derivative_root=args.embedding_derivative_root,
+            embedding_models=args.embedding_models,
             descriptor_table_path=args.descriptor_table_path,
             derivative_root=args.derivative_root,
             n_jobs=args.n_jobs,
