@@ -383,3 +383,32 @@ def test_load_children_drops_two_label_children(monkeypatch):
     assert list(meta.index) == ["p1", "p2"]
     assert all(list(frame.index) == ["p1", "p2"] for frame in blocks.values())
     assert meta.attrs["n_children_two_labels"] == 1
+
+
+def test_scorer_hook_reproduces_default_path():
+    blocks, meta = _children()
+    plan = _plan(n_draws=2, n_repeats=1)
+    plan.config["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
+    expected_summary, expected_draws = contrasts(blocks, meta, plan, n_jobs=1)
+
+    default = medication_contrast._linear_scorer(blocks, plan, plan.random_state)
+    seen_keys = []
+
+    def stub(y, groups, outside, key):
+        seen_keys.append((key, outside is not None))
+        return default(y, groups, outside, key)
+
+    got_summary, got_draws = contrasts(blocks, meta, plan, n_jobs=1, scorer=stub)
+    assert json.dumps(got_summary, sort_keys=True) == json.dumps(expected_summary, sort_keys=True)
+    pd.testing.assert_frame_equal(got_draws, expected_draws)
+    assert any(has_extra for _, has_extra in seen_keys)
+    assert any(not has_extra for _, has_extra in seen_keys)
+    assert {fit for (_, fit, _), _ in seen_keys} >= {
+        "unmedicated_vs_control_ref",
+        "unmedicated_vs_control_drawn",
+        "medicated_vs_unmedicated",
+        "axis",
+        "transfer",
+        "drug_transfer_ref",
+        "drug_transfer_other",
+    }

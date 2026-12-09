@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
 """Fine-tuned EEG foundation-model medication contrasts (Stage 22 on GPU).
 
-Runs the six core medication contrasts from ``medication_contrast.py`` using end-to-end
-fine-tuned foundation models (full fine-tuning or LoRA) on raw 10 s EEG epochs:
+Runs the five core medication contrasts from ``medication_contrast.py``
+(``unmedicated_vs_control`` paired with ``medicated_vs_control``,
+``medicated_vs_unmedicated``, ``axis``, ``transfer``, and ``drug_transfer``) using
+end-to-end fine-tuned foundation models (full fine-tuning or LoRA) on raw 10 s EEG
+epochs (7 distinct 5-fold fine-tunes per draw x condition, with ``axis`` using its own
+Stage 22 draw).
 
-1. ``unmedicated_vs_control`` paired per draw with
-2. ``medicated_vs_control`` (against the same matched controls, plus CPU covariate floor),
-3. ``axis`` (normalisation index: unmedicated-vs-control model scoring drawn medicated via
-   ``X_extra``),
-4. ``transfer`` (ADHD index: balanced 2:2 medicated-vs-control model scoring unmedicated
-   via ``X_extra``),
-5. ``drug_transfer`` (lisdexamfetamine vs controls scoring methylphenidate and vice versa
-   via ``X_extra``),
-6. ``medicated_vs_unmedicated`` (direct contrast, plus CPU covariate floor).
-
+Draws, labels, covariate floors, indices, summaries, and ``draws.csv`` are delegated to
+:func:`eeg_adhd_epilepsy.analysis.medication_contrast.contrasts` via its ``scorer`` hook.
 Each completed ``(draw, fit, condition)`` persists its compact child-score table under
-``.parts/`` so interrupted or split-draw GPU jobs resume cleanly and write Stage 22
-compatible ``summary.json``, ``draws.csv``, and ``_SUCCESS`` once all draws are present.
+``.parts/`` so interrupted or split-draw GPU jobs resume cleanly.
 """
 
 from __future__ import annotations
@@ -27,7 +22,7 @@ import json
 import logging
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -54,39 +49,49 @@ from coco_pipe.decoding.foundation_models import (
 from coco_pipe.utils import balanced_sample_weights
 from filelock import FileLock
 
-from eeg_adhd_epilepsy.analysis.dataset import build_dataset, matched_draw
+from eeg_adhd_epilepsy.analysis.dataset import build_dataset
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
-    auc,
-    check_size,
-    child_groups,
-    contrast_scores,
-    covariate_block,
-    interval,
-    labels,
-    match_key,
-    matched_groups,
-    normalisation_index,
-    share,
+    Scorer,
+    contrasts,
     widen_group_filters,
 )
 from eeg_adhd_epilepsy.analysis.utils.common import require_config
 from eeg_adhd_epilepsy.analysis.utils.decoding import (
     MedicationContrastPlan,
-    _eval_spec,
-    _two_conditions,
     build_loader_args,
-    linear_experiment_config,
+    build_medication_contrast_plan,
     oof_predictions,
     prepare_decoding_scope,
     resolve_decoding_paths,
     two_label_children,
 )
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, late_fusion
+from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores
+from eeg_adhd_epilepsy.utils.artifacts import write_text_atomic
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 logger = logging.getLogger(__name__)
 
 _PART_COLUMNS = ["child", "role", "score"]
+CORE_CONTRASTS = (
+    "unmedicated_vs_control",
+    "medicated_vs_unmedicated",
+    "axis",
+    "transfer",
+    "drug_transfer",
+)
+_FIT_OFFSETS = {
+    "unmedicated_vs_control_ref": 1000,
+    "unmedicated_vs_control_drawn": 1500,
+    "medicated_vs_unmedicated": 2000,
+    "axis": 3000,
+    "transfer": 4000,
+    "drug_transfer_ref": 5000,
+    "drug_transfer_other": 5500,
+}
+
+
+class _MissingPart(Exception):
+    """Raised by the cache-only scorer when a split-draw part has not been written yet."""
 
 
 @dataclass
@@ -100,101 +105,40 @@ class ConditionWindows:
 
 
 @dataclass
-class FinetuneMedicationContrastPlan:
-    """Validated plan for one ``(cohort, desc, model, train_mode)`` run."""
+class FinetuneMedicationContrastPlan(MedicationContrastPlan):
+    """Stage 22 plan extended with the single fine-tuned foundation model and mode."""
 
-    config: dict[str, Any]
-    target: dict[str, Any]
-    conditions: list[str]
-    model_cfg: dict[str, Any]
-    model_name: str
-    train_mode: str
-    groups: dict[str, dict[str, list[Any]]]
-    drugs: dict[str, dict[str, list[Any]]]
-    covariates: list[str]
-    match: list[str]
-    control_ratio: int
-    min_group: int
-    n_draws: int
-    n_splits: int
-    random_state: int
-    floor_plan: MedicationContrastPlan
+    model_cfg: dict[str, Any] = field(default_factory=dict)
+    model_name: str = ""
+    train_mode: str = ""
+    n_splits: int = 5
+    finetune_config: dict[str, Any] = field(default_factory=dict)
 
 
-def build_plan(config: Mapping[str, Any]) -> FinetuneMedicationContrastPlan:
-    """Validate ``config`` for one model and one training mode."""
+def _extend_plan(config: Mapping[str, Any]) -> FinetuneMedicationContrastPlan:
     models = require_config(dict(config), "models", expected_type=list)
     if len(models) != 1:
         raise ValueError(f"Expected exactly one model in config['models']; got {len(models)}.")
-    model_cfg = dict(models[0])
-    model_name = str(model_cfg.get("name", model_cfg["model_key"]))
-
     train_modes = require_config(dict(config), "train_modes", expected_type=list, cast_str=True)
     if len(train_modes) != 1:
         raise ValueError(
             f"Expected exactly one train_mode in config['train_modes']; got {train_modes}."
         )
-    train_mode = train_modes[0]
-
-    groups = dict(require_config(dict(config), "groups", expected_type=dict))
-    if missing := {"control", "unmedicated", "medicated"} - set(groups):
-        raise ValueError(f"groups must define {sorted(missing)}.")
-    drugs = dict(require_config(dict(config), "drugs", expected_type=dict))
-    if len(drugs) != 2:
-        raise ValueError(f"drugs must define two drugs; got {sorted(drugs)}.")
-
-    covariates = [str(c) for c in require_config(dict(config), "covariates", expected_type=list)]
-    match = [str(c) for c in config.get("match", covariates) or []]
-    if unknown := set(match) - set(covariates):
-        raise ValueError(f"match names covariates {sorted(unknown)} not in covariates.")
-
-    seed = int(config["random_state"])
     floor_cfg = {
+        **config,
         "models": dict(require_config(dict(config), "covariate_model", expected_type=dict)),
         "tuning": dict(config.get("covariate_tuning") or {}),
-        "random_state": seed,
-        "metrics": ["accuracy"],
+        "n_repeats": 1,
     }
-    linear_experiment_config(floor_cfg, None)
-    target = _eval_spec(config)
-    conditions = _two_conditions(config)
-    control_ratio = int(config.get("control_ratio", 2))
-    min_group = int(config.get("min_group", 20))
-    n_draws = int(config.get("n_draws", 5))
-
-    floor_plan = MedicationContrastPlan(
-        config=floor_cfg,
-        target=target,
-        conditions=conditions,
-        embedding_models=[],
-        groups=groups,
-        drugs=drugs,
-        covariates=covariates,
-        match=match,
-        control_ratio=control_ratio,
-        min_group=min_group,
-        n_draws=n_draws,
-        n_repeats=1,
-        n_components=None,
-        random_state=seed,
-    )
+    base = build_medication_contrast_plan(floor_cfg, require_embedding_models=False)
+    model_cfg = dict(models[0])
     return FinetuneMedicationContrastPlan(
-        config=dict(config),
-        target=target,
-        conditions=conditions,
+        **vars(base),
         model_cfg=model_cfg,
-        model_name=model_name,
-        train_mode=train_mode,
-        groups=groups,
-        drugs=drugs,
-        covariates=covariates,
-        match=match,
-        control_ratio=control_ratio,
-        min_group=min_group,
-        n_draws=n_draws,
+        model_name=str(model_cfg.get("name", model_cfg["model_key"])),
+        train_mode=train_modes[0],
         n_splits=int((config.get("cv") or {}).get("n_splits", 5)),
-        random_state=seed,
-        floor_plan=floor_plan,
+        finetune_config=dict(config),
     )
 
 
@@ -316,9 +260,10 @@ def _fit_condition(
     child_fit = cond_data.child_id[train_mask]
     y_fit = ys_child.reindex(child_fit).to_numpy(dtype=int)
     g_fit = gs_child.reindex(child_fit).to_numpy()
+    ft_cfg = plan.finetune_config
     sw_fit = (
         balanced_sample_weights(y_fit, child_fit)
-        if plan.config.get("sample_weight") == "group"
+        if ft_cfg.get("sample_weight") == "group"
         else None
     )
 
@@ -332,7 +277,7 @@ def _fit_condition(
 
     model_cfg = plan.model_cfg
     trainer = {
-        **plan.config["training_defaults"][plan.train_mode],
+        **ft_cfg["training_defaults"][plan.train_mode],
         **model_cfg["trainer"][plan.train_mode],
     }
     neural = NeuralFineTuneConfig(
@@ -340,13 +285,13 @@ def _fit_condition(
         backend=model_cfg["backend"],
         train_mode=plan.train_mode,
         trainer=TrainerConfig(**trainer),
-        device=DeviceConfig(device=model_cfg.get("device", plan.config["device"])),
+        device=DeviceConfig(device=model_cfg.get("device", ft_cfg["device"])),
         checkpoints=CheckpointConfig(output_dir=None),
         lora=(LoRAConfig(**model_cfg["lora"]) if plan.train_mode == "lora" else None),
         sfreq=cond_data.sfreq,
         ch_names=cond_data.ch_names,
         backend_kwargs=dict(model_cfg["backend_kwargs"]),
-        class_weight=plan.config.get("class_weight"),
+        class_weight=ft_cfg.get("class_weight"),
     )
     group_key = "match_pair" if groups_children is not None else "group_id"
     exp_cfg = ExperimentConfig(
@@ -366,7 +311,7 @@ def _fit_condition(
         sample_weight=None,
         return_estimator=False,
         n_jobs=1,
-        verbose=bool(plan.config.get("verbose", False)),
+        verbose=bool(ft_cfg.get("verbose", False)),
     )
     sample_metadata = pd.DataFrame(
         {
@@ -414,367 +359,46 @@ def _write_part(path: Path, frame: pd.DataFrame) -> None:
     os.replace(tmp, path)
 
 
-def _write_text_atomic(path: Path, text: str) -> None:
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+def _unpack_part(frame: pd.DataFrame) -> tuple[pd.Series, pd.Series | None]:
+    oof_df = frame[frame["role"] == "oof"]
+    oof = pd.Series(oof_df["score"].to_numpy(dtype=float), index=oof_df["child"].astype(str))
+    extra_df = frame[frame["role"] == "extra"]
+    extra = (
+        pd.Series(extra_df["score"].to_numpy(dtype=float), index=extra_df["child"].astype(str))
+        if not extra_df.empty
+        else None
+    )
+    return oof, extra
 
 
-def _fuse_conditions(
-    parts: Mapping[str, pd.DataFrame],
-    index: pd.Index,
-    *,
-    role: str | None = None,
-) -> pd.Series:
-    per_cond: dict[str, pd.Series] = {}
-    for cond, frame in parts.items():
-        sub = frame if role is None else frame[frame["role"] == role]
-        if not sub.empty:
-            per_cond[cond] = pd.Series(
-                sub["score"].to_numpy(dtype=float), index=sub["child"].astype(str)
-            )
-    if not per_cond:
-        return pd.Series(np.nan, index=index, dtype=float)
-    return late_fusion(per_cond).reindex(index)
-
-
-def _match_shares(used: Sequence[str]) -> dict[str, float]:
-    return pd.Series(list(used), dtype=object).value_counts(normalize=True).to_dict()
-
-
-def _build_contrast_draws(
-    meta: pd.DataFrame, plan: FinetuneMedicationContrastPlan
-) -> tuple[dict[str, pd.Index], dict[str, dict[str, Any]]]:
-    """Deterministically build matched draws and per-draw fit definitions for all contrasts."""
-    members = child_groups(meta, plan)
-    control, unmedicated, medicated = (members[g] for g in ("control", "unmedicated", "medicated"))
-    ref_name, other_name = plan.drugs
-    ref_drug, other_drug = members[ref_name], members[other_name]
-    seed, match, ratio = plan.random_state, plan.match, plan.control_ratio
-
-    specs: dict[str, dict[str, Any]] = {}
-
-    # 1 + 2 + 3: unmedicated_vs_control, medicated_vs_control, and axis (shared draw)
-    try:
-        check_size(plan, unmedicated, medicated, control)
-        draws = []
-        ref = meta.loc[unmedicated]
-        for d in range(plan.n_draws):
-            rng = np.random.default_rng(seed + 1000 + d)
-            controls, ctrl_sets, controls_used = matched_draw(
-                meta.loc[control], ref, rng, match, ratio=ratio
-            )
-            chosen_med, chosen_sets, drawn_used = matched_draw(meta.loc[medicated], ref, rng, match)
-            y_ref = labels(unmedicated, controls)
-            y_med = labels(chosen_med, controls)
-            g_ref = matched_groups(unmedicated, ctrl_sets)
-            g_med = matched_groups(chosen_sets, ctrl_sets)
-            draws.append(
-                {
-                    "controls": controls,
-                    "chosen_med": chosen_med,
-                    "y_ref": y_ref,
-                    "y_med": y_med,
-                    "g_ref": g_ref,
-                    "g_med": g_med,
-                    "controls_used": match_key(controls_used),
-                    "drawn_used": match_key(drawn_used),
-                    "fits": {
-                        "unmed_vs_ctrl": (y_ref, g_ref, chosen_med, seed + 1000 + d),
-                        "med_vs_ctrl": (y_med, g_med, None, seed + 1500 + d),
-                    },
-                }
-            )
-        specs["unmed_med"] = {"draws": draws}
-    except ValueError as err:
-        specs["unmed_med"] = {"skipped": str(err)}
-
-    # 6: direct medicated_vs_unmedicated
-    try:
-        check_size(plan, unmedicated, medicated)
-        draws = []
-        ref = meta.loc[unmedicated]
-        for d in range(plan.n_draws):
-            rng = np.random.default_rng(seed + 2000 + d)
-            chosen, chosen_sets, used = matched_draw(meta.loc[medicated], ref, rng, match)
-            y = labels(unmedicated, chosen)
-            g = matched_groups(unmedicated, chosen_sets)
-            draws.append(
-                {
-                    "y": y,
-                    "g": g,
-                    "used": match_key(used),
-                    "fits": {"med_vs_unmed": (y, g, None, seed + 2000 + d)},
-                }
-            )
-        specs["med_vs_unmed"] = {"draws": draws}
-    except ValueError as err:
-        specs["med_vs_unmed"] = {"skipped": str(err)}
-
-    # 4: transfer (balanced 2:2 medicated vs controls scoring unmedicated)
-    try:
-        check_size(plan, unmedicated, medicated, control)
-        draws = []
-        ref = meta.loc[unmedicated]
-        for d in range(plan.n_draws):
-            rng = np.random.default_rng(seed + 4000 + d)
-            controls, ctrl_sets, controls_used = matched_draw(
-                meta.loc[control], ref, rng, match, ratio=ratio
-            )
-            chosen, chosen_sets, drawn_used = matched_draw(
-                meta.loc[medicated], ref, rng, match, ratio=ratio
-            )
-            y_med = labels(chosen, controls)
-            y_unmed = labels(unmedicated, controls)
-            g = matched_groups(chosen_sets, ctrl_sets)
-            draws.append(
-                {
-                    "controls": controls,
-                    "chosen": chosen,
-                    "y_med": y_med,
-                    "y_unmed": y_unmed,
-                    "controls_used": match_key(controls_used),
-                    "drawn_used": match_key(drawn_used),
-                    "fits": {"transfer": (y_med, g, unmedicated, seed + 4000 + d)},
-                }
-            )
-        specs["transfer"] = {"draws": draws}
-    except ValueError as err:
-        specs["transfer"] = {"skipped": str(err)}
-
-    # 5: drug_transfer (lisdexamfetamine <-> methylphenidate via controls)
-    try:
-        check_size(plan, ref_drug, other_drug, control)
-        draws = []
-        ref = meta.loc[ref_drug]
-        for d in range(plan.n_draws):
-            rng = np.random.default_rng(seed + 5000 + d)
-            controls, ctrl_sets, controls_used = matched_draw(
-                meta.loc[control], ref, rng, match, ratio=ratio
-            )
-            chosen, chosen_sets, drawn_used = matched_draw(meta.loc[other_drug], ref, rng, match)
-            y_ref = labels(ref_drug, controls)
-            y_other = labels(chosen, controls)
-            g_ref = matched_groups(ref_drug, ctrl_sets)
-            g_other = matched_groups(chosen_sets, ctrl_sets)
-            draws.append(
-                {
-                    "controls": controls,
-                    "chosen": chosen,
-                    "y_ref": y_ref,
-                    "y_other": y_other,
-                    "controls_used": match_key(controls_used),
-                    "drawn_used": match_key(drawn_used),
-                    "fits": {
-                        "ref_drug_vs_ctrl": (y_ref, g_ref, chosen, seed + 5000 + d),
-                        "other_drug_vs_ctrl": (y_other, g_other, ref_drug, seed + 5500 + d),
-                    },
-                }
-            )
-        specs["drug_transfer"] = {"draws": draws}
-    except ValueError as err:
-        specs["drug_transfer"] = {"skipped": str(err)}
-
-    return members, specs
-
-
-def _expected_part_paths(
-    parts_dir: Path,
-    specs: Mapping[str, Mapping[str, Any]],
-    cond_names: Sequence[str],
-    n_draws: int,
-) -> list[Path]:
-    paths: list[Path] = []
-    for entry in specs.values():
-        if "skipped" in entry:
-            continue
-        for d in range(n_draws):
-            for fit_name in entry["draws"][d]["fits"]:
-                for cond in cond_names:
-                    paths.append(parts_dir / f"draw{d}_{fit_name}_{cond}.parquet")
-    return paths
-
-
-def _summarize(
-    parts_dir: Path,
-    meta: pd.DataFrame,
-    members: Mapping[str, pd.Index],
-    specs: Mapping[str, Mapping[str, Any]],
-    cond_names: Sequence[str],
+def _make_scorer(
+    windows: Mapping[str, ConditionWindows],
     plan: FinetuneMedicationContrastPlan,
-) -> tuple[dict[str, Any], pd.DataFrame]:
-    """Assemble Stage 22 compatible ``summary.json`` and ``draws.csv`` from ``.parts/``."""
-    floor = {"covariates": covariate_block(meta, plan.floor_plan)}
-    unmedicated = members["unmedicated"]
-    ref_name, other_name = plan.drugs
-    ref_drug = members[ref_name]
-    summary: dict[str, Any] = {}
-    draws_df: dict[str, Any] = {}
-    all_matched: list[str] = []
+    parts_dir: Path,
+    *,
+    overwrite: bool = False,
+    cache_only: bool = False,
+) -> Scorer:
+    """Build the ``(y, groups, outside, (draw, fit, cond))`` scorer with ``.parts/`` caching."""
 
-    def load_fit(d: int, fit_name: str) -> dict[str, pd.DataFrame]:
-        return {
-            cond: pd.read_parquet(parts_dir / f"draw{d}_{fit_name}_{cond}.parquet")
-            for cond in cond_names
-        }
+    def score(
+        y: pd.Series,
+        groups: pd.Series | None,
+        outside: pd.Index | None,
+        key: tuple[int, str, str],
+    ) -> tuple[pd.Series, pd.Series | None]:
+        draw, fit, cond = key
+        part_path = parts_dir / f"draw{draw}_{fit}_{cond}.parquet"
+        if part_path.is_file() and (cache_only or not overwrite):
+            return _unpack_part(pd.read_parquet(part_path))
+        if cache_only:
+            raise _MissingPart(f"missing {part_path.name}")
+        fit_seed = plan.random_state + _FIT_OFFSETS.get(fit, 6000) + draw
+        frame = _fit_condition(windows[cond], y, groups, outside, plan, fit_seed)
+        _write_part(part_path, frame)
+        return _unpack_part(frame)
 
-    # 1 + 2 + 3: unmedicated_vs_control, medicated_vs_control, and axis
-    um = specs["unmed_med"]
-    if "skipped" in um:
-        summary["unmedicated_vs_control"] = {"skipped": um["skipped"]}
-        summary["axis"] = {"skipped": um["skipped"]}
-    else:
-        ref_aucs, med_aucs, floor_aucs = [], [], []
-        norm_idx, axis_unmed_aucs, axis_med_aucs = [], [], []
-        ctrl_used, drawn_used = [], []
-        for d, row in enumerate(um["draws"]):
-            unmed_parts = load_fit(d, "unmed_vs_ctrl")
-            med_parts = load_fit(d, "med_vs_ctrl")
-            score_ref_only = _fuse_conditions(unmed_parts, row["y_ref"].index, role="oof")
-            score_med_only = _fuse_conditions(med_parts, row["y_med"].index, role="oof")
-            score_axis = _fuse_conditions(unmed_parts, row["y_ref"].index.union(row["chosen_med"]))
-            ref_aucs.append(auc(row["y_ref"], score_ref_only))
-            med_aucs.append(auc(row["y_med"], score_med_only))
-            floor_aucs.append(
-                auc(
-                    row["y_ref"],
-                    contrast_scores(floor, row["y_ref"], plan.floor_plan, groups=row["g_ref"]),
-                )
-            )
-            norm_idx.append(
-                normalisation_index(score_axis, row["controls"], unmedicated, row["chosen_med"])
-            )
-            axis_unmed_aucs.append(auc(row["y_ref"], score_axis))
-            axis_med_aucs.append(auc(row["y_med"], score_axis))
-            ctrl_used.append(row["controls_used"])
-            drawn_used.append(row["drawn_used"])
-        diff = np.asarray(ref_aucs, dtype=float) - np.asarray(med_aucs, dtype=float)
-        shares = {"controls": _match_shares(ctrl_used), "drawn": _match_shares(drawn_used)}
-        summary["unmedicated_vs_control"] = {
-            "reference_auc": interval(ref_aucs),
-            "drawn_auc": interval(med_aucs),
-            "difference": interval(diff),
-            "share_of_draws_reference_higher": share(diff, 0.0),
-            "covariates_auc": interval(floor_aucs),
-            "n_reference": int(len(unmedicated)),
-            "n_controls": int(plan.control_ratio * len(unmedicated)),
-            "n_draws": int(len(ref_aucs)),
-            "realised_match_shares": shares,
-        }
-        summary["axis"] = {
-            "normalisation_index": interval(norm_idx),
-            "unmedicated_vs_control_auc": interval(axis_unmed_aucs),
-            "medicated_vs_control_auc": interval(axis_med_aucs),
-            "realised_match_shares": shares,
-        }
-        draws_df["unmedicated_vs_control"] = ref_aucs
-        draws_df["medicated_vs_control"] = med_aucs
-        draws_df["unmedicated_vs_control_controls_matched_on"] = ctrl_used
-        draws_df["unmedicated_vs_control_drawn_matched_on"] = drawn_used
-        draws_df["normalisation_index"] = norm_idx
-        draws_df["axis_controls_matched_on"] = ctrl_used
-        draws_df["axis_drawn_matched_on"] = drawn_used
-        all_matched.extend(ctrl_used + drawn_used)
-
-    # 6: medicated_vs_unmedicated
-    direct = specs["med_vs_unmed"]
-    if "skipped" in direct:
-        summary["medicated_vs_unmedicated"] = {"skipped": direct["skipped"]}
-    else:
-        aucs, floor_aucs, used = [], [], []
-        for d, row in enumerate(direct["draws"]):
-            parts = load_fit(d, "med_vs_unmed")
-            score = _fuse_conditions(parts, row["y"].index, role="oof")
-            aucs.append(auc(row["y"], score))
-            floor_aucs.append(
-                auc(row["y"], contrast_scores(floor, row["y"], plan.floor_plan, groups=row["g"]))
-            )
-            used.append(row["used"])
-        auc_interval = interval(aucs)
-        summary["medicated_vs_unmedicated"] = {
-            "auc_median": auc_interval["median"],
-            "auc_95": auc_interval["95"],
-            "share_of_draws_above_chance": share(aucs, 0.5),
-            "covariates_auc_median": interval(floor_aucs)["median"],
-            "n_positive": int(len(unmedicated)),
-            "n_draws": int(len(aucs)),
-            "realised_match_shares": _match_shares(used),
-        }
-        draws_df["medicated_vs_unmedicated"] = aucs
-        draws_df["medicated_vs_unmedicated_matched_on"] = used
-        all_matched.extend(used)
-
-    # 4: transfer (ADHD index)
-    tr = specs["transfer"]
-    if "skipped" in tr:
-        summary["transfer"] = {"skipped": tr["skipped"]}
-    else:
-        adhd_idx, med_aucs, unmed_aucs, ctrl_used, drawn_used = [], [], [], [], []
-        for d, row in enumerate(tr["draws"]):
-            parts = load_fit(d, "transfer")
-            score = _fuse_conditions(parts, row["y_med"].index.union(unmedicated))
-            adhd_idx.append(normalisation_index(score, row["controls"], row["chosen"], unmedicated))
-            med_aucs.append(auc(row["y_med"], score))
-            unmed_aucs.append(auc(row["y_unmed"], score))
-            ctrl_used.append(row["controls_used"])
-            drawn_used.append(row["drawn_used"])
-        shares = {"controls": _match_shares(ctrl_used), "drawn": _match_shares(drawn_used)}
-        summary["transfer"] = {
-            "adhd_index": interval(adhd_idx),
-            "medicated_vs_control_auc": interval(med_aucs),
-            "unmedicated_vs_control_auc": interval(unmed_aucs),
-            "realised_match_shares": shares,
-        }
-        draws_df["adhd_index"] = adhd_idx
-        draws_df["transfer_controls_matched_on"] = ctrl_used
-        draws_df["transfer_drawn_matched_on"] = drawn_used
-        all_matched.extend(ctrl_used + drawn_used)
-
-    # 5: drug_transfer
-    dt = specs["drug_transfer"]
-    if "skipped" in dt:
-        summary["drug_transfer"] = {"skipped": dt["skipped"]}
-    else:
-        other_on_ref, ref_on_other, ref_aucs, other_aucs = [], [], [], []
-        ctrl_used, drawn_used = [], []
-        for d, row in enumerate(dt["draws"]):
-            on_ref = _fuse_conditions(
-                load_fit(d, "ref_drug_vs_ctrl"), row["y_ref"].index.union(row["chosen"])
-            )
-            on_other = _fuse_conditions(
-                load_fit(d, "other_drug_vs_ctrl"), row["y_other"].index.union(ref_drug)
-            )
-            other_on_ref.append(
-                normalisation_index(on_ref, row["controls"], ref_drug, row["chosen"])
-            )
-            ref_on_other.append(
-                normalisation_index(on_other, row["controls"], row["chosen"], ref_drug)
-            )
-            ref_aucs.append(auc(row["y_ref"], on_ref))
-            other_aucs.append(auc(row["y_other"], on_other))
-            ctrl_used.append(row["controls_used"])
-            drawn_used.append(row["drawn_used"])
-        shares = {"controls": _match_shares(ctrl_used), "drawn": _match_shares(drawn_used)}
-        summary["drug_transfer"] = {
-            f"{other_name}_on_{ref_name}_axis_index": interval(other_on_ref),
-            f"{ref_name}_on_{other_name}_axis_index": interval(ref_on_other),
-            f"{ref_name}_vs_control_auc": interval(ref_aucs),
-            f"{other_name}_vs_control_auc": interval(other_aucs),
-            "realised_match_shares": shares,
-        }
-        draws_df[f"{other_name}_on_{ref_name}_axis"] = other_on_ref
-        draws_df[f"{ref_name}_on_{other_name}_axis"] = ref_on_other
-        draws_df["drug_transfer_controls_matched_on"] = ctrl_used
-        draws_df["drug_transfer_drawn_matched_on"] = drawn_used
-        all_matched.extend(ctrl_used + drawn_used)
-
-    summary["matched_on"] = list(plan.match)
-    summary["realised_match_shares"] = _match_shares(all_matched)
-    summary["n_children"] = {name: int(len(idx)) for name, idx in members.items()}
-    summary["n_children_two_labels"] = int(meta.attrs.get("n_children_two_labels", 0))
-    summary["model_key"] = plan.model_name
-    summary["train_mode"] = plan.train_mode
-    return summary, pd.DataFrame(draws_df)
+    return score
 
 
 def run(
@@ -785,24 +409,31 @@ def run(
 ) -> Path:
     """Execute fine-tuned medication contrasts for one ``(cohort, desc, model, train_mode)``."""
     config = widen_group_filters({"session_col": "session", "n_jobs": 1, **config})
-    plan = build_plan(config)
+    plan = _extend_plan(config)
     _, derivative_root, _, metadata, *_ = resolve_decoding_paths(
         config, input_mode="finetune_medication_contrast"
     )
     derivative_root.mkdir(parents=True, exist_ok=True)
     parts_dir = derivative_root / ".parts"
     parts_dir.mkdir(parents=True, exist_ok=True)
-    _write_text_atomic(
+    write_text_atomic(
         derivative_root / "config_used.yaml",
         yaml.safe_dump(redact_sensitive(config), sort_keys=False),
     )
 
     windows, meta = load_condition_windows(config, plan, metadata=metadata)
-    cond_names = list(windows)
-    members, specs = _build_contrast_draws(meta, plan)
+    active_draws: list[int] | None = None
+    if draws is not None:
+        active_draws = [int(d) for d in draws]
+        bad_draws = [d for d in active_draws if d < 0 or d >= plan.n_draws]
+        if bad_draws:
+            raise ValueError(f"Requested draws {bad_draws} outside 0..{plan.n_draws - 1}.")
+
+    summary: dict[str, Any] | None = None
+    draws_frame: pd.DataFrame | None = None
 
     if not summarize_only:
-        sample_cw = windows[cond_names[0]]
+        sample_cw = next(iter(windows.values()))
         capability = check_capability(
             str(plan.model_cfg["model_key"]),
             train_mode=plan.train_mode,
@@ -813,48 +444,35 @@ def run(
         )
         if capability.status != "available":
             raise RuntimeError(capability.reason)
+        scorer = _make_scorer(
+            windows, plan, parts_dir, overwrite=bool(config.get("overwrite", False))
+        )
+        run_summary, run_draws = contrasts(
+            {}, meta, plan, n_jobs=1, scorer=scorer, include=CORE_CONTRASTS, draws=active_draws
+        )
+        if active_draws is None or active_draws == list(range(plan.n_draws)):
+            summary, draws_frame = run_summary, run_draws
 
-        active_draws = list(range(plan.n_draws)) if draws is None else [int(d) for d in draws]
-        bad_draws = [d for d in active_draws if d < 0 or d >= plan.n_draws]
-        if bad_draws:
-            raise ValueError(f"Requested draws {bad_draws} outside 0..{plan.n_draws - 1}.")
-        overwrite = bool(config.get("overwrite", False))
-
-        for entry in specs.values():
-            if "skipped" in entry:
-                continue
-            for d in active_draws:
-                for fit_name, (y_ch, g_ch, extra_ch, fit_seed) in entry["draws"][d]["fits"].items():
-                    for cond in cond_names:
-                        part_path = parts_dir / f"draw{d}_{fit_name}_{cond}.parquet"
-                        if part_path.is_file() and not overwrite:
-                            continue
-                        frame = _fit_condition(windows[cond], y_ch, g_ch, extra_ch, plan, fit_seed)
-                        _write_part(part_path, frame)
-
-    expected = _expected_part_paths(parts_dir, specs, cond_names, plan.n_draws)
     with FileLock(str(derivative_root / ".summarize.lock")):
-        missing = [p.name for p in expected if not p.is_file()]
-        if missing:
-            if summarize_only:
-                raise FileNotFoundError(
-                    f"Cannot summarize {derivative_root}: {len(missing)} parts missing "
-                    f"(e.g. {missing[:3]})."
+        if summary is None or draws_frame is None:
+            cache_scorer = _make_scorer(windows, plan, parts_dir, cache_only=True)
+            try:
+                summary, draws_frame = contrasts(
+                    {}, meta, plan, n_jobs=1, scorer=cache_scorer, include=CORE_CONTRASTS
                 )
-            logger.info(
-                "Saved partial draws under %s (%d/%d parts complete).",
-                derivative_root,
-                len(expected) - len(missing),
-                len(expected),
-            )
-            return derivative_root
+            except _MissingPart as missing:
+                if summarize_only:
+                    raise FileNotFoundError(
+                        f"Cannot summarize {derivative_root}: {missing}."
+                    ) from None
+                logger.info("Saved partial draws under %s (%s).", derivative_root, missing)
+                return derivative_root
 
-        summary, draws_frame = _summarize(parts_dir, meta, members, specs, cond_names, plan)
-        draws_csv = derivative_root / "draws.csv"
-        tmp_csv = draws_csv.with_name(f".draws.csv.tmp.{os.getpid()}")
-        draws_frame.to_csv(tmp_csv, index=False)
-        os.replace(tmp_csv, draws_csv)
-        _write_text_atomic(derivative_root / "summary.json", json.dumps(summary, indent=2) + "\n")
+        summary["n_children_two_labels"] = int(meta.attrs.get("n_children_two_labels", 0))
+        summary["model_key"] = plan.model_name
+        summary["train_mode"] = plan.train_mode
+        write_text_atomic(derivative_root / "draws.csv", draws_frame.to_csv(index=False))
+        write_text_atomic(derivative_root / "summary.json", json.dumps(summary, indent=2) + "\n")
         write_run_status(derivative_root, "SUCCESS")
         logger.info("Fine-tuned medication contrasts written to %s", derivative_root)
     return derivative_root

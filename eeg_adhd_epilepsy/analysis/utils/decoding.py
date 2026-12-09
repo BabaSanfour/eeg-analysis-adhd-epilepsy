@@ -513,7 +513,9 @@ class MedicationContrastPlan:
     random_state: int
 
 
-def build_medication_contrast_plan(config: Mapping[str, Any]) -> MedicationContrastPlan:
+def build_medication_contrast_plan(
+    config: Mapping[str, Any], *, require_embedding_models: bool = True
+) -> MedicationContrastPlan:
     """Validate config into a :class:`MedicationContrastPlan` (raises on bad input)."""
     groups = dict(require_config(dict(config), "groups", expected_type=dict))
     if missing := {"control", "unmedicated", "medicated"} - set(groups):
@@ -526,13 +528,16 @@ def build_medication_contrast_plan(config: Mapping[str, Any]) -> MedicationContr
     match = [str(c) for c in config.get("match", covariates) or []]
     if unknown := set(match) - set(covariates):
         raise ValueError(f"match names covariates {sorted(unknown)} not in covariates.")
+    embedding_models = (
+        require_config(dict(config), "embedding_models", expected_type=list, cast_str=True)
+        if require_embedding_models
+        else []
+    )
     return MedicationContrastPlan(
         config=dict(config),
         target=_eval_spec(config),
         conditions=_two_conditions(config),
-        embedding_models=require_config(
-            dict(config), "embedding_models", expected_type=list, cast_str=True
-        ),
+        embedding_models=embedding_models,
         groups=groups,
         drugs=drugs,
         covariates=covariates,

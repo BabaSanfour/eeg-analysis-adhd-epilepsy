@@ -175,13 +175,13 @@ def test_finetune_medication_contrast_end_to_end(tmp_path, monkeypatch):
         cfg["covariate_tuning"]["n_splits"] = 2
 
         root = fmc.run(cfg, draws=[0])
-        assert not (root / "_SUCCESS").exists() and len(calls) == 12
+        assert not (root / "_SUCCESS").exists() and len(calls) == 14
         assert all(not r and ck is None and paired for r, ck, _, paired in calls)
         assert sum(extra for _, _, extra, _ in calls) == 8
 
         assert fmc.run(cfg, draws=[1]) == root and (root / "_SUCCESS").is_file()
         fmc.run(cfg)
-        assert len(calls) == 24  # resumed without refitting
+        assert len(calls) == 28  # resumed without refitting
 
         used = yaml.safe_load((root / "config_used.yaml").read_text())
         assert used["group_filters"][1] == {"adhd": [1]}
