@@ -543,19 +543,24 @@ def matched_draw(
     rng: np.random.Generator,
     covariates: Sequence[str],
     ratio: int = 1,
-) -> tuple[pd.Index, pd.Series | None]:
+) -> tuple[pd.Index, pd.Series | None, list[str]]:
     """Children of ``pool``, ``ratio`` times as many as ``reference`` has in every cell of
-    ``covariates`` (columns of both frames), and a Series mapping each drawn child to the
-    reference child it was drawn for (``None`` when ``covariates`` is empty).
+    ``covariates`` (columns of both frames), each drawn child's matched-set id (``None``
+    when ``covariates`` is empty), and the covariates actually matched on.
 
     Drops the last covariate (and so on) while a cell of the reference has more children
-    than the pool has in it. Without covariates it is a random draw of that size. Unlike
-    :func:`match_groups`, which matches a cohort's groups once, this draws anew each call.
+    than the pool has in it. Without covariates it is a random draw of that size (returning
+    ``None`` and ``[]``). Unlike :func:`match_groups`, which matches a cohort's groups once,
+    this draws anew each call.
     """
     if not covariates:
         if len(pool) < len(reference) * ratio:
             raise ValueError("The pool is smaller than the reference.")
-        return pd.Index(rng.choice(pool.index, size=len(reference) * ratio, replace=False)), None
+        return (
+            pd.Index(rng.choice(pool.index, size=len(reference) * ratio, replace=False)),
+            None,
+            [],
+        )
     for k in range(len(covariates), 0, -1):
         cols = list(covariates[:k])
         need = reference.groupby(cols).size() * ratio
@@ -574,7 +579,7 @@ def matched_draw(
         chosen.extend(rng.choice(members, size=n, replace=False))
         refs.extend(np.repeat(ref_members.to_numpy(), ratio))
     index = pd.Index(chosen)
-    return index, pd.Series(refs, index=index, name=MATCH_PAIR_COL)
+    return index, pd.Series(refs, index=index, name=MATCH_PAIR_COL), cols
 
 
 def condition_blocks(

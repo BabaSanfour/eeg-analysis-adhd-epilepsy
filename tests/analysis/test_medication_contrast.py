@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 import yaml
 
 from eeg_adhd_epilepsy.analysis import medication_contrast
@@ -73,7 +74,8 @@ def test_matched_draw_copies_the_reference_make_up():
     _, meta = _children()
     reference = meta[meta.psychostimulant_category == "unmedicated"]
     pool = meta[meta.psychostimulant == "1"]
-    chosen, sets = matched_draw(pool, reference, np.random.default_rng(0), COVARIATES)
+    chosen, sets, used = matched_draw(pool, reference, np.random.default_rng(0), COVARIATES)
+    assert used == COVARIATES
     assert chosen.is_unique and chosen.isin(pool.index).all()
     assert sets is not None and sets.index.equals(chosen) and sets.isin(reference.index).all()
     pd.testing.assert_series_equal(
@@ -174,11 +176,15 @@ def test_unmatched_draws_are_random_draws_of_the_reference_size():
     _, meta = _children()
     reference = meta[meta.psychostimulant_category == "unmedicated"]
     pool = meta[meta.psychostimulant == "1"]
-    chosen, sets = matched_draw(pool, reference, np.random.default_rng(0), covariates=(), ratio=2)
-    assert len(chosen) == 2 * len(reference) and chosen.is_unique and sets is None
+    chosen, sets, used = matched_draw(
+        pool, reference, np.random.default_rng(0), covariates=(), ratio=2
+    )
+    assert len(chosen) == 2 * len(reference) and chosen.is_unique and sets is None and used == []
     blocks, meta = _children()
-    summary, _ = contrasts(blocks, meta, _plan(n_draws=2, match=[]))
-    assert summary["matched_on"] == [] and "difference" in summary["unmedicated_vs_control"]
+    summary, draws = contrasts(blocks, meta, _plan(n_draws=2, match=[]))
+    assert summary["matched_on"] == [] and summary["realised_match_shares"] == {"none": 1.0}
+    assert (draws["medicated_vs_unmedicated_matched_on"] == "none").all()
+    assert "difference" in summary["unmedicated_vs_control"]
 
 
 def test_matched_set_grouping_keeps_medication_covariate_floor_near_chance():
@@ -199,10 +205,51 @@ def test_matched_set_grouping_keeps_medication_covariate_floor_near_chance():
 
     aucs = []
     for draw in range(6):
-        controls, ctrl_sets = matched_draw(
+        controls, ctrl_sets, _ = matched_draw(
             ctrl, ref, np.random.default_rng(100 + draw), COVARIATES, ratio=2
         )
         y = pd.Series(1, index=ref.index).combine_first(pd.Series(0, index=controls)).astype(int)
         groups = pd.concat([pd.Series(ref.index, index=ref.index), ctrl_sets])
         aucs.append(auc(y, contrast_scores(floor, y, plan, groups=groups)))
     assert abs(float(np.mean(aucs)) - 0.5) < 0.06
+
+
+def test_realised_covariates_are_recorded_when_a_cell_is_short(tmp_path, monkeypatch):
+    blocks, meta = _children()
+    short_cell = (meta.psychostimulant == "1") & (meta.epilepsy == "1") & (meta.age_group == "9-12")
+    meta.loc[short_cell, "sex"] = "M"
+    chosen, _, used = matched_draw(
+        meta[meta.psychostimulant == "1"],
+        meta[meta.psychostimulant_category == "unmedicated"],
+        np.random.default_rng(0),
+        COVARIATES,
+    )
+    assert chosen.is_unique and used == COVARIATES[:-1]
+
+    monkeypatch.setattr(medication_contrast, "load_children", lambda config, plan: (blocks, meta))
+    root = medication_contrast.run(
+        _config(
+            n_draws=2,
+            dataset_name="pooled_02",
+            bids_root=str(tmp_path),
+            derivative_root=str(tmp_path / "decoding"),
+            group_filters=[
+                {"adhd": [0], "psychostimulant": [0]},
+                {"adhd": [1], "psychostimulant": [1]},
+            ],
+        )
+    )
+    summary = json.loads((root / "summary.json").read_text())
+    draws = pd.read_csv(root / "draws.csv")
+    full, dropped = ",".join(COVARIATES), ",".join(COVARIATES[:-1])
+    assert summary["matched_on"] == COVARIATES
+    assert draws["unmedicated_vs_control_controls_matched_on"].tolist() == [full, full]
+    assert draws["unmedicated_vs_control_drawn_matched_on"].tolist() == [dropped, dropped]
+    assert draws["medicated_vs_unmedicated_matched_on"].tolist() == [dropped, dropped]
+    assert summary["unmedicated_vs_control"]["realised_match_shares"] == {
+        "controls": {full: 1.0},
+        "drawn": {dropped: 1.0},
+    }
+    assert summary["medicated_vs_unmedicated"]["realised_match_shares"] == {dropped: 1.0}
+    assert {full, dropped} <= set(summary["realised_match_shares"])
+    assert sum(summary["realised_match_shares"].values()) == pytest.approx(1.0)
