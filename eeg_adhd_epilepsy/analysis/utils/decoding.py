@@ -615,6 +615,9 @@ def build_loader_args(
         desc=config.get("desc", "base"),
         descriptor_table_path=config.get("descriptor_table_path"),
         descriptor_families=config.get("descriptor_families"),
+        exclude_gamma_band_power_and_ratios=bool(
+            config.get("exclude_gamma_band_power_and_ratios", False)
+        ),
         descriptor_max_abs_value=config.get("descriptor_max_abs_value", 1e12),
         location_statistic=config.get("location_statistic"),
         qc=config.get("qc"),

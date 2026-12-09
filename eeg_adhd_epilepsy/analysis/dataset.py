@@ -538,6 +538,21 @@ def keep_first_recording(container: DataContainer) -> DataContainer:
     return container.isel(obs=np.flatnonzero(keep))
 
 
+def drop_gamma_band_power_and_ratios(container: DataContainer) -> DataContainer:
+    """Drop ``band``-family descriptor columns whose measure includes ``gamma``."""
+    family = np.asarray(container.coords["feature_family"]).astype(str)
+    measure = np.asarray(container.coords["feature_measure"]).astype(str)
+    is_gamma = (family == "band") & pd.Series(measure).str.contains(
+        r"(?:^|_)gamma(?:_|$)", case=False, regex=True
+    ).to_numpy(dtype=bool)
+    keep = np.flatnonzero(~is_gamma)
+    if keep.size == 0:
+        raise ValueError("No features remained after excluding gamma band power and ratios.")
+    if keep.size == is_gamma.size:
+        return container
+    return container.isel(feature=keep)
+
+
 def build_dataset(
     args,
     meta_df: pd.DataFrame | None,
@@ -619,6 +634,8 @@ def build_dataset(
             max_row_drop_rate=column_prune.get("max_row_drop_rate"),
             location_statistic=args.location_statistic,
         )
+        if getattr(args, "exclude_gamma_band_power_and_ratios", False):
+            container = drop_gamma_band_power_and_ratios(container)
         if meta_df is not None:
             container = attach_subject_metadata(container, meta_df, args.subject_col)
         scoring_container = container

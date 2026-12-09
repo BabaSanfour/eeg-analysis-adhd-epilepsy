@@ -1,0 +1,4 @@
+# Sensitivity analysis: classical decoding without gamma (30-45 Hz) band power and ratios.
+# Aperiodic (3-40 Hz) and complexity (1-45 Hz) features still contain >30 Hz content.
+extends: classical.yaml
+exclude_gamma_band_power_and_ratios: true

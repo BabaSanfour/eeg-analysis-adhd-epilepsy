@@ -10,6 +10,7 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     build_dataset,
     cap_windows_per_child,
     children_in_all,
+    drop_gamma_band_power_and_ratios,
     filter_cohort_container,
     foundation_embedding_file,
     match_groups,
@@ -385,3 +386,37 @@ def test_build_dataset_scales_consolidated_epochs_without_reading_fifs(bids_root
     )
     with pytest.raises(ValueError, match="Unknown voltage unit 'kV'"):
         build_dataset(bad_args, None, "EO_baseline")
+
+
+def test_drop_gamma_band_power_and_ratios():
+    gamma_specs = [
+        ("mean_band_log_abs_gamma_ch-Fz", "band", "mean_log_abs_gamma"),
+        ("iqr_band_rel_gamma_ch-Fz", "band", "iqr_rel_gamma"),
+        ("agg_band_ratio_delta_gamma_ch-Fz", "band", "agg_ratio_delta_gamma"),
+        ("agg_band_ratio_theta_gamma_ch-Fz", "band", "agg_ratio_theta_gamma"),
+        ("agg_band_ratio_alpha_gamma_ch-Fz", "band", "agg_ratio_alpha_gamma"),
+        ("agg_band_ratio_beta_gamma_ch-Fz", "band", "agg_ratio_beta_gamma"),
+        ("band_abs_gamma_ch-Cz", "band", "abs_gamma"),
+        ("band_ratio_beta_gamma_ch-Cz", "band", "ratio_beta_gamma"),
+    ]
+    kept_specs = [
+        ("mean_band_log_abs_alpha_ch-Fz", "band", "mean_log_abs_alpha"),
+        ("band_abs_beta_ch-Cz", "band", "abs_beta"),
+        ("agg_band_ratio_theta_beta_ch-Fz", "band", "agg_ratio_theta_beta"),
+        ("mean_param_exponent_ch-Fz", "param", "mean_exponent"),
+        ("mean_complexity_sample_entropy_ch-Fz", "complexity", "mean_sample_entropy"),
+    ]
+    features, families, measures = zip(*(gamma_specs + kept_specs))
+    container = DataContainer(
+        X=np.arange(2 * len(features), dtype=float).reshape(2, len(features)),
+        dims=("obs", "feature"),
+        coords={
+            "feature": np.asarray(features, dtype=object),
+            "feature_family": np.asarray(families, dtype=object),
+            "feature_measure": np.asarray(measures, dtype=object),
+        },
+        ids=np.asarray(["r1", "r2"], dtype=object),
+    )
+    filtered = drop_gamma_band_power_and_ratios(container)
+    assert list(filtered.coords["feature"]) == [name for name, _, _ in kept_specs]
+    np.testing.assert_array_equal(filtered.X, container.X[:, len(gamma_specs) :])

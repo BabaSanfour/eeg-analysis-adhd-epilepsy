@@ -189,6 +189,9 @@ def load_cohort_analysis_config(
     """
     cohort = load_yaml_config(cohort_path)
     analysis = load_yaml_config(analysis_path)
+    if base := analysis.get("extends"):
+        base_cfg = load_yaml_config(Path(analysis_path).parent / base)
+        analysis = _deep_merge(base_cfg, {k: v for k, v in analysis.items() if k != "extends"})
     validate_cohort_config(cohort, cohort_path)
     validate_analysis_config(analysis, analysis_path)
     return _deep_merge(cohort, analysis)
