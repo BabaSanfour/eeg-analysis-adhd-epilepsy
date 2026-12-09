@@ -27,6 +27,7 @@ from coco_pipe.decoding.foundation_models import (
     extract_weight_sets,
     normalize_inclusive_endpoint,
 )
+from coco_pipe.decoding.foundation_models._channels import normalize_channel_names
 from coco_pipe.io import (
     DataContainer,
     NoDataError,
@@ -48,6 +49,7 @@ from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
     UNIVERSAL_BRAIN_MODEL_KEY,
     build_ubm_recording_epochs,
     register_universal_brain,
+    validate_ubm_container,
 )
 from eeg_adhd_epilepsy.analysis.utils.subject_resolution import resolve_cohort_subjects
 from eeg_adhd_epilepsy.io.bids import (
@@ -129,7 +131,12 @@ def _load_ubm_recordings(
                 parts.append(part)
         if not parts:
             return None
-        return parts[0] if len(parts) == 1 else DataContainer.concat(parts)
+        if len(parts) == 1:
+            return parts[0]
+        merged = DataContainer.concat(parts)
+        if all(part.meta.get("ubm_preprocessed") is True for part in parts):
+            merged.meta = {**dict(parts[0].meta), **dict(merged.meta), "ubm_preprocessed": True}
+        return merged
 
     from joblib import Parallel, delayed
     from mne_bids import get_entities_from_fname
@@ -251,6 +258,19 @@ def embed_recording(
     todo = [seed for seed in extractors if seed not in records]
     if not todo:
         return records
+
+    if any(extractors[seed].model_key == UNIVERSAL_BRAIN_MODEL_KEY for seed in todo):
+        ch_names = validate_ubm_container(recording)
+        normalized = normalize_channel_names(ch_names)
+        for seed in todo:
+            loaded_model = getattr(extractors[seed], "_model", None)
+            if loaded_model is not None and hasattr(loaded_model, "electrode_names"):
+                expected = list(loaded_model.electrode_names)
+                if normalized != expected:
+                    raise ValueError(
+                        f"Universal Brain channel order mismatch for {recording_id}: "
+                        f"data channels {normalized} != MNI305 electrode_names {expected}."
+                    )
 
     def failed(seed: int | None, error: Exception) -> dict[str, Any]:
         if isinstance(error, torch.cuda.OutOfMemoryError):

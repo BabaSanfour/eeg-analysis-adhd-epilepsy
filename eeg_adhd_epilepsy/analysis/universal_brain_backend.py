@@ -55,6 +55,57 @@ UNIVERSAL_BRAIN_LORA_TARGET_MODULES: tuple[str, ...] = (
 )
 
 
+def ubm_upstream_provenance() -> dict[str, Any]:
+    """Explicit upstream preprocessing and montage provenance for UBM runs."""
+    return {
+        "upstream_reference": "common_average_reference (CAR) applied upstream in preproc/base.py",
+        "upstream_line_noise": (
+            "ZapLine (60 Hz) + optional spectrum interpolation applied upstream in "
+            "preproc/base.py; followed by UBM EegExtractor zero-phase FIR notch [50.0, 60.0] Hz "
+            "on continuous signal"
+        ),
+        "electrode_positions_source": (
+            "template colin27_1020 head coordinates transformed to MNI305 metres via MNE "
+            "fsaverage-trans.fif (not individually digitized)"
+        ),
+        "continuous_filtering_before_epoching": True,
+        "robust_scaler_span": "whole_continuous_recording",
+    }
+
+
+def validate_ubm_container(
+    container: Any,
+    *,
+    expected_channels: Sequence[str] | None = None,
+) -> list[str]:
+    """Ensure ``container`` holds continuously pre-adapted UBM data and exact channel order.
+
+    Raises :class:`ValueError` unless ``container.meta['ubm_preprocessed']`` is ``True``
+    and, when ``expected_channels`` is given, the container's channel coordinate order
+    strictly equals ``expected_channels``.
+    """
+    meta = getattr(container, "meta", None) or {}
+    if meta.get("ubm_preprocessed") is not True:
+        raise ValueError(
+            "Universal Brain Model requires continuous pre-adapted inputs with "
+            "container.meta['ubm_preprocessed'] == True; per-window fallback scaling is disabled."
+        )
+    coords = getattr(container, "coords", None) or {}
+    if "channel" not in coords:
+        raise ValueError("Universal Brain container is missing the 'channel' coordinate.")
+    ch_names = [str(ch) for ch in coords["channel"]]
+    if not ch_names:
+        raise ValueError("Universal Brain container has an empty 'channel' coordinate.")
+    if expected_channels is not None:
+        expected = [str(ch) for ch in expected_channels]
+        if ch_names != expected:
+            raise ValueError(
+                f"Universal Brain channel order mismatch: container has {ch_names}, "
+                f"expected exact order {expected}."
+            )
+    return ch_names
+
+
 @functools.lru_cache(maxsize=1)
 def fsaverage_head_to_mni() -> np.ndarray:
     """Return MNE's 4x4 head-to-MNI305 transform (metres), matching NeuralSet."""
@@ -277,16 +328,6 @@ def build_ubm_recording_epochs(
     )
 
 
-def _robust_scale_windows(X: np.ndarray) -> np.ndarray:
-    """Fallback per-window channel-wise robust scaling clipped to +/-20."""
-    median = np.median(X, axis=-1, keepdims=True)
-    q75, q25 = np.percentile(X, [75, 25], axis=-1, keepdims=True)
-    iqr = q75 - q25
-    iqr = np.where(iqr > 0.0, iqr, 1.0)
-    scaled = (X - median) / iqr
-    return np.clip(scaled, -UNIVERSAL_BRAIN_CLAMP, UNIVERSAL_BRAIN_CLAMP).astype(np.float32)
-
-
 def _load_ubm_encoder(
     *,
     hub_repo: str,
@@ -344,7 +385,7 @@ class UniversalBrainBackend(BackendBase):
         train_mode: str,
         task: str,
         *,
-        already_preprocessed: bool = False,
+        electrode_names: Sequence[str],
         montage_name: str = UNIVERSAL_BRAIN_MONTAGE,
     ) -> None:
         self._metadata = metadata
@@ -353,9 +394,14 @@ class UniversalBrainBackend(BackendBase):
         self._device = device
         self._train_mode = train_mode
         self._task = task
-        self._already_preprocessed = already_preprocessed
+        self._electrode_names: tuple[str, ...] = tuple(str(ch) for ch in electrode_names)
         self._montage_name = montage_name
         self.signal_metadata_: SignalMetadata | None = None
+
+    @property
+    def electrode_names(self) -> tuple[str, ...]:
+        """Exact channel order used to compute MNI305 coordinates."""
+        return self._electrode_names
 
     @classmethod
     def is_available(cls) -> bool:
@@ -412,7 +458,18 @@ class UniversalBrainBackend(BackendBase):
             )
         kw.pop("n_times", None)
         kw.pop("filename", None)
-        already_preprocessed = bool(kw.pop("already_preprocessed", False))
+        already_preprocessed = kw.pop("already_preprocessed", False)
+        container_meta = kw.pop("container_meta", None)
+        if already_preprocessed is not True:
+            raise ValueError(
+                "Universal Brain backend requires already_preprocessed=True "
+                "(continuous pre-adapted inputs with container.meta['ubm_preprocessed'] == True); "
+                "per-window fallback scaling is disabled."
+            )
+        if container_meta is not None and container_meta.get("ubm_preprocessed") is not True:
+            raise ValueError(
+                "Universal Brain backend requires container.meta['ubm_preprocessed'] == True."
+            )
         montage_name = str(kw.pop("montage_name", UNIVERSAL_BRAIN_MONTAGE))
         checkpoint_path = kw.pop("checkpoint_path", None)
         encoder_override = kw.pop("_encoder_override", None)
@@ -426,7 +483,8 @@ class UniversalBrainBackend(BackendBase):
         if encoder_override is None and checkpoint_path is None and metadata.hub_repo is not None:
             revision = resolve_revision(metadata.hub_repo, revision, token=kw.get("token"))
 
-        mni_positions = compute_mni305_channel_positions(electrode_names, montage_name=montage_name)
+        electrode_list = [str(ch) for ch in electrode_names]
+        mni_positions = compute_mni305_channel_positions(electrode_list, montage_name=montage_name)
 
         class _UniversalBrainModule(nn.Module):
             """Encoder + MNI305 channel positions + optional linear head."""
@@ -506,21 +564,52 @@ class UniversalBrainBackend(BackendBase):
             device=device,
             train_mode=train_mode,
             task=task,
-            already_preprocessed=already_preprocessed,
+            electrode_names=electrode_list,
             montage_name=montage_name,
         )
         backend._input_sfreq = sfreq
-        backend._expected_n_chans = len(electrode_names)
+        backend._expected_n_chans = len(electrode_list)
         if metadata.hub_repo is not None:
             backend.checkpoint_revisions = {metadata.hub_repo: revision}
         backend.weights_seed = None if pretrained else int(seed)
         return backend
 
+    def _assert_channel_order(self, X: np.ndarray) -> None:
+        """Strictly require input channel order to equal ``electrode_names``."""
+        meta = self.signal_metadata_
+        if meta is None or not meta.ch_names:
+            raise ValueError(
+                "Universal Brain requires signal_metadata.ch_names to verify channel order "
+                "against the MNI305 electrode_names."
+            )
+        actual = [str(ch) for ch in meta.ch_names]
+        expected = list(self._electrode_names)
+        if actual != expected:
+            raise ValueError(
+                f"Universal Brain channel order mismatch: data channels {actual} != "
+                f"MNI305 electrode_names {expected}."
+            )
+        if X.shape[1] != len(expected):
+            raise ValueError(
+                f"Universal Brain input has {X.shape[1]} channels, expected {len(expected)}."
+            )
+
+    def _validate(self, X: np.ndarray) -> None:
+        super()._validate(X)
+        self._assert_channel_order(X)
+
     def _native_input(self, X: np.ndarray) -> np.ndarray:
-        values = np.asarray(X, dtype=np.float32)
-        if self._already_preprocessed:
-            return values
-        return _robust_scale_windows(values)
+        return np.asarray(X, dtype=np.float32)
+
+    def release_memory(self) -> None:
+        super().release_memory()
+        if str(self._device).startswith("cuda"):
+            import gc
+
+            import torch
+
+            gc.collect()
+            torch.cuda.empty_cache()
 
     def head_module(self) -> Any:
         return self._model.head

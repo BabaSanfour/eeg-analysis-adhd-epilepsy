@@ -17,6 +17,7 @@ from coco_pipe.decoding.foundation_models import (
     FoundationEmbeddingExtractor,
 )
 from coco_pipe.decoding.foundation_models._loader import _BACKEND_MAP
+from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis.dataset import (
     foundation_embedding_file,
@@ -34,9 +35,13 @@ from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
     compute_mni305_channel_positions,
     preprocess_raw_for_universal_brain,
     register_universal_brain,
+    ubm_upstream_provenance,
+    validate_ubm_container,
 )
+from eeg_adhd_epilepsy.analysis.utils.common import pool_containers
 from eeg_adhd_epilepsy.analysis.utils.decoding import scientific_config
 from eeg_adhd_epilepsy.preproc.epochs import make_epochs_from_preproc_raw
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 CHANNELS_19 = [
     "Fp1",
@@ -252,7 +257,6 @@ def test_registration_extraction_and_finetune_full_and_lora(tmp_path: Path):
                     "lr": 1e-3,
                     "validation_fraction": 0.25,
                     "early_stopping_patience": 1,
-                    "probe_epochs": 1,
                 },
                 lora=(
                     {
@@ -307,4 +311,105 @@ def test_backend_rejects_unknown_model_key():
             device="cpu",
             train_mode="full",
             electrode_names=CHANNELS_19,
+            already_preprocessed=True,
         )
+
+
+def test_ubm_rejects_unpreprocessed_inputs_and_permuted_channel_order():
+    register_universal_brain()
+    spec = get_foundation_model_spec(UNIVERSAL_BRAIN_MODEL_KEY)
+
+    with pytest.raises(ValueError, match="already_preprocessed=True"):
+        UniversalBrainBackend.load(
+            UNIVERSAL_BRAIN_MODEL_KEY,
+            spec,
+            n_outputs=2,
+            device="cpu",
+            train_mode="full",
+            electrode_names=CHANNELS_19,
+            already_preprocessed=False,
+            _encoder_override=_FakeUniversalBrainEncoder(),
+        )
+
+    X = np.zeros((2, len(CHANNELS_19), 1600), dtype=np.float32)
+    bad_container = DataContainer(
+        X=X,
+        dims=("obs", "channel", "time"),
+        coords={"obs": ["a", "b"], "channel": CHANNELS_19, "time": np.arange(1600) / 200.0},
+        meta={"sfreq": 200.0},
+    )
+    with pytest.raises(ValueError, match="ubm_preprocessed"):
+        validate_ubm_container(bad_container)
+
+    good_container = DataContainer(
+        X=X,
+        dims=("obs", "channel", "time"),
+        coords={"obs": ["a", "b"], "channel": CHANNELS_19, "time": np.arange(1600) / 200.0},
+        meta={"sfreq": 200.0, "ubm_preprocessed": True},
+    )
+    assert validate_ubm_container(good_container, expected_channels=CHANNELS_19) == CHANNELS_19
+    swapped = [CHANNELS_19[1], CHANNELS_19[0], *CHANNELS_19[2:]]
+    with pytest.raises(ValueError, match="channel order mismatch"):
+        validate_ubm_container(good_container, expected_channels=swapped)
+
+    # Pooling two UBM containers preserves ubm_preprocessed == True
+    c1 = DataContainer(
+        X=X[:1],
+        dims=("obs", "channel", "time"),
+        coords={"obs": ["a"], "channel": CHANNELS_19, "time": np.arange(1600) / 200.0},
+        meta={"sfreq": 200.0, "ubm_preprocessed": True},
+    )
+    c2 = DataContainer(
+        X=X[1:],
+        dims=("obs", "channel", "time"),
+        coords={"obs": ["b"], "channel": CHANNELS_19, "time": np.arange(1600) / 200.0},
+        meta={"sfreq": 200.0, "ubm_preprocessed": True},
+    )
+    pooled = pool_containers([c1, c2])
+    assert pooled.meta.get("ubm_preprocessed") is True
+
+    # Backend transform strictly enforces channel order against MNI305 electrode_names
+    backend = UniversalBrainBackend.load(
+        UNIVERSAL_BRAIN_MODEL_KEY,
+        spec,
+        n_outputs=None,
+        device="cpu",
+        train_mode="frozen",
+        electrode_names=CHANNELS_19,
+        already_preprocessed=True,
+        _encoder_override=_FakeUniversalBrainEncoder(),
+    )
+    backend.signal_metadata_ = SignalMetadata(sfreq=200.0, ch_names=swapped)
+    with pytest.raises(ValueError, match="channel order mismatch"):
+        backend.transform(X)
+
+
+def test_ubm_configs_match_foundation_policy_and_provenance():
+    repo_root = Path(__file__).resolve().parents[2]
+    foundation_cfg = load_yaml_config(repo_root / "configs/analyses/decoding/foundation.yaml")
+    ubm_cfg = load_yaml_config(repo_root / "configs/analyses/decoding/universal_brain.yaml")
+    extract_cfg = load_yaml_config(repo_root / "configs/foundation_extraction.yaml")
+
+    assert ubm_cfg["training_defaults"] == foundation_cfg["training_defaults"]
+    assert ubm_cfg["cv"] == foundation_cfg["cv"]
+    assert ubm_cfg["chance_method"] == foundation_cfg["chance_method"]
+    assert ubm_cfg["n_permutations"] == 100
+    assert ubm_cfg["sample_weight"] == "group"
+    assert ubm_cfg["class_weight"] is None
+    assert ubm_cfg["run_pooled"] is True
+    assert ubm_cfg["n_jobs"] == 1
+    assert ubm_cfg["detailed_unit_reports"] == foundation_cfg["detailed_unit_reports"]
+    assert ubm_cfg["report_asset_urls"] == foundation_cfg["report_asset_urls"]
+    assert "exclude_targets" not in ubm_cfg
+    for mode in ("full", "lora"):
+        assert "lr_warmup_epochs" not in ubm_cfg["training_defaults"][mode]
+        assert "probe_epochs" not in ubm_cfg["training_defaults"][mode]
+
+    assert extract_cfg["models"]["universal_brain"]["random_seeds"] == []
+
+    prov = ubm_upstream_provenance()
+    assert "CAR" in prov["upstream_reference"]
+    assert "ZapLine" in prov["upstream_line_noise"]
+    assert "colin27_1020" in prov["electrode_positions_source"]
+    assert prov["continuous_filtering_before_epoching"] is True
+    assert prov["robust_scaler_span"] == "whole_continuous_recording"

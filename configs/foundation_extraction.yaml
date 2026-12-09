@@ -45,7 +45,7 @@ models:
     backend_kwargs:
       already_preprocessed: true
       revision: dacd78fe5461a94a094c3fbba84858eff74de3a7
-    random_seeds: *seeds
+    random_seeds: []
 
 # align_subject_embeddings: each weight set's window vectors with subject identity erased
 # by LEACE, fitted on every window of the label, one file holding every recording, on the

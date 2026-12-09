@@ -34,6 +34,7 @@ from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
     UNIVERSAL_BRAIN_SFREQ,
     epoch_preprocessed_raw_for_universal_brain,
     preprocess_raw_for_universal_brain,
+    ubm_upstream_provenance,
 )
 from eeg_adhd_epilepsy.io.bids import DerivativeStage, bids_subject, get_derivative_root
 
@@ -114,6 +115,8 @@ def stack_recording_payloads(
             "ubm_scaler": "RobustScaler",
             "ubm_clamp": float(UNIVERSAL_BRAIN_CLAMP),
             "ubm_quantize_float16": bool(quantize_float16),
+            "ubm_channel_order": list(ch_names),
+            **ubm_upstream_provenance(),
         },
     )
 
@@ -242,6 +245,7 @@ def run(
         "notch_hz": list(UNIVERSAL_BRAIN_NOTCH_FREQS),
         "clamp": float(UNIVERSAL_BRAIN_CLAMP),
         "quantize_float16": bool(quantize_float16),
+        **ubm_upstream_provenance(),
         "outputs": {},
     }
 

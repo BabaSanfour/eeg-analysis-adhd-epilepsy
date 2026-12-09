@@ -1,6 +1,6 @@
 # Meta FAIR Universal Brain Model (base, EEG device layer), fine-tuned from its pinned
 # pretrained weights (facebook/universal-brain-base @ dacd78fe5461a94a094c3fbba84858eff74de3a7)
-# in full and LoRA modes on each cohort's clinical question.
+# in full and LoRA modes.
 # Uses pre-adapted 8 s windows (200 Hz, 0.1-75 Hz, notch 50/60 Hz, continuous per-recording
 # RobustScaler clipped at +/-20, 19-channel MNI305 coordinates in metres).
 # No linear probe here: the frozen embeddings are decoded with foundation_embeddings.yaml.
@@ -24,41 +24,37 @@ models:
       full: {}
       lora: {}
 
+# Window-level fits keep the children with at least this many windows in a condition.
+min_windows_per_child: 3
+
+# --- Training regime --------------------------------------------------------
 train_modes: [full, lora]
 training_defaults:
   full:
-    max_epochs: 15
+    max_epochs: 10
     lr: 0.00002
     weight_decay: 0.01
     batch_size: 32
     precision: bf16
-    early_stopping_patience: 5
-    validation_fraction: 0.2
-    lr_warmup_epochs: 1
-    probe_epochs: 2
+    early_stopping_patience: 3
+    validation_fraction: 0.1
   lora:
-    max_epochs: 20
+    max_epochs: 15
     lr: 0.0002
     weight_decay: 0.01
     batch_size: 32
     precision: bf16
-    early_stopping_patience: 6
-    validation_fraction: 0.2
-    lr_warmup_epochs: 1
-    probe_epochs: 2
+    early_stopping_patience: 4
+    validation_fraction: 0.1
 
-# Fine-tuning decodes each cohort's clinical question; the positive controls are left out (one
-# cohort decodes them all as a check: cluster/17 with TARGETS=<its evals>).
-exclude_targets: [sex_separation, age_separation, condition_separation]
-
-# Window-level fits keep the children with at least this many windows in a condition.
-min_windows_per_child: 3
-
+# --- Evaluation -------------------------------------------------------------
 cv:
   n_splits: 5
 
+# The binomial test for now (decided 2026-11-29); the permutation test (labels shuffled
+# within groups, the whole pipeline refit `n_permutations` times) comes later.
 chance_method: binomial
-n_permutations: 1
+n_permutations: 100
 store_null_distribution: false
 
 metrics:
@@ -66,6 +62,7 @@ metrics:
   - balanced_accuracy
   - roc_auc
 
+# --- Hardware / runtime -----------------------------------------------------
 device: auto
 on_unsupported: skip
 # Pre-adapted UBM epochs are dimensionless RobustScaler-normalized values (no volt rescaling).
@@ -73,9 +70,11 @@ units: V
 # Do not persist fold .pt checkpoints to disk (early stopping restores best weights in RAM).
 save_checkpoints: false
 
+# --- Column identity --------------------------------------------------------
 session_col: session
 subject_col: subject
 
+# --- Run controls -----------------------------------------------------------
 random_state: 42
 verbose: true
 overwrite: false
@@ -86,5 +85,6 @@ sample_weight: group
 class_weight: null
 run_pooled: true
 
+# --- Reporting --------------------------------------------------------------
 detailed_unit_reports: false
 report_asset_urls: inline

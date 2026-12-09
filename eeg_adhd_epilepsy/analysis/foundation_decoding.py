@@ -35,7 +35,11 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     match_groups,
     pool_matched_containers_streaming,
 )
-from eeg_adhd_epilepsy.analysis.universal_brain_backend import register_universal_brain
+from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
+    UNIVERSAL_BRAIN_MODEL_KEY,
+    register_universal_brain,
+    validate_ubm_container,
+)
 from eeg_adhd_epilepsy.analysis.utils.common import (
     pool_containers_streaming,
     require_config,
@@ -142,6 +146,8 @@ def _build_foundation_unit(
         }
 
     backend_kwargs = dict(model_cfg["backend_kwargs"])
+    if str(model_cfg["model_key"]) == UNIVERSAL_BRAIN_MODEL_KEY:
+        validate_ubm_container(target_container, expected_channels=channels)
     if seed is not None:
         backend_kwargs["seed"] = int(seed)
 
@@ -277,6 +283,8 @@ def _enumerate_foundation_scope(
         return
 
     channels = [str(value) for value in container.coords["channel"]]
+    if model_key == UNIVERSAL_BRAIN_MODEL_KEY:
+        validate_ubm_container(container, expected_channels=channels)
     for eval_spec in evals:
         target_name = eval_spec.get("name", eval_spec["target_col"])
         if target_name == "condition_separation" and condition != "pooled":

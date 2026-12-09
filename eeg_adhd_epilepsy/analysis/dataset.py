@@ -117,7 +117,10 @@ def read_ubm_consolidated_epochs(
     target_col: str | None = None,
 ) -> DataContainer:
     """Load pre-adapted 8 s Universal Brain epochs without volt rescaling."""
+    from eeg_adhd_epilepsy.analysis.universal_brain_backend import validate_ubm_container
+
     container = DataContainer.load(path)
+    validate_ubm_container(container)
     if subjects is not None:
         wanted = {normalize_subject_value(s) for s in subjects}
         obs_subjects = np.asarray([normalize_subject_value(s) for s in container.coords["subject"]])
