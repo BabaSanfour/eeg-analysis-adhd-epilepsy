@@ -6,6 +6,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 import yaml
 from coco_pipe.decoding import Experiment
 from coco_pipe.decoding.foundation_models import register_backend, unregister_backend
@@ -127,10 +128,12 @@ def test_finetune_medication_contrast_end_to_end(tmp_path, monkeypatch):
     try:
         containers = _synthetic_containers()
         monkeypatch.setattr(fmc, "build_dataset", lambda args, meta, cond, **kw: containers[cond])
-        calls, orig_run = [], Experiment.run
+        calls, orig_run, fail_next = [], Experiment.run, [False]
 
         def spy(self, X, y, **kw):
             if X.ndim == 3:
+                if fail_next[0]:
+                    raise RuntimeError("cuda oom")
                 m = next(iter(self.config.models.values()))
                 paired = pd.Series(np.asarray(y)).groupby(kw["groups"]).nunique().eq(2).all()
                 calls.append(
@@ -200,5 +203,13 @@ def test_finetune_medication_contrast_end_to_end(tmp_path, monkeypatch):
         assert np.isfinite(summary["transfer"]["adhd_index"]["median"])
         assert "methylphenidate_on_lisdexamfetamine_axis_index" in summary["drug_transfer"]
         assert "auc_median" in summary["medicated_vs_unmedicated"]
+
+        fail_next[0] = True
+        fail_cfg = {**cfg, "derivative_root": str(tmp_path / "fail")}
+        with pytest.raises(fmc.FineTuneFitError, match="cuda oom") as exc_info:
+            fmc.run(fail_cfg, draws=[0])
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
+        assert not list((tmp_path / "fail").rglob("_SUCCESS"))
+        assert not list((tmp_path / "fail").rglob("*.parquet"))
     finally:
         unregister_backend("fake_fmc")

@@ -96,6 +96,7 @@ match: [epilepsy, asm_resistant, autism, age_group, sex]
 control_ratio: 2
 min_group: 20
 n_draws: 5
+n_repeats: 3 # repeated 5-fold splits of the covariate-only model, as stage 22
 
 # Window-level fits keep children with at least this many windows in a condition.
 min_windows_per_child: 3
@@ -131,7 +132,7 @@ session_col: session
 subject_col: subject
 task: clinical
 
-random_state: 42
+random_state: 0
 verbose: true
 overwrite: false
 n_jobs: 1

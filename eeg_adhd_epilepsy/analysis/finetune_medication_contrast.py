@@ -94,6 +94,10 @@ class _MissingPart(Exception):
     """Raised by the cache-only scorer when a split-draw part has not been written yet."""
 
 
+class FineTuneFitError(Exception):
+    """Raised when a fine-tune fit fails so ``contrasts`` aborts instead of skipping."""
+
+
 @dataclass
 class ConditionWindows:
     """Raw EEG epoch windows and child IDs for one condition (EO or EC)."""
@@ -128,7 +132,6 @@ def _extend_plan(config: Mapping[str, Any]) -> FinetuneMedicationContrastPlan:
         **config,
         "models": dict(require_config(dict(config), "covariate_model", expected_type=dict)),
         "tuning": dict(config.get("covariate_tuning") or {}),
-        "n_repeats": 1,
     }
     base = build_medication_contrast_plan(floor_cfg, require_embedding_models=False)
     model_cfg = dict(models[0])
@@ -394,7 +397,12 @@ def _make_scorer(
         if cache_only:
             raise _MissingPart(f"missing {part_path.name}")
         fit_seed = plan.random_state + _FIT_OFFSETS.get(fit, 6000) + draw
-        frame = _fit_condition(windows[cond], y, groups, outside, plan, fit_seed)
+        try:
+            frame = _fit_condition(windows[cond], y, groups, outside, plan, fit_seed)
+        except Exception as exc:
+            raise FineTuneFitError(
+                f"Fine-tune fit failed for draw={draw}, fit={fit}, cond={cond}: {exc}"
+            ) from exc
         _write_part(part_path, frame)
         return _unpack_part(frame)
 
