@@ -1072,3 +1072,140 @@ def test_head_to_head_ignores_empty_failed_sweep(tmp_path):
         )
         is None
     )
+
+
+def test_head_to_head_gives_metadata_runs_their_own_family(tmp_path):
+    decoding_base = tmp_path / "results" / "decoding"
+    common = {
+        "status": "success",
+        "analysis_mode": "flat",
+        "selection_mode": "baseline",
+        "scope": "EO_baseline",
+        "target": "adhd",
+        "model": "logreg",
+        "balanced_accuracy_mean": 0.62,
+        "cv_strategy": "stratified_group_kfold",
+        "effective_n_splits": 5,
+        "cv_random_state": 42,
+        "cohort_signature": "same-cohort",
+    }
+    for name, mode in (("descriptors_cfg-1", "descriptors"), ("metadata_cfg-1", "metadata")):
+        run_root = decoding_base / "dataset" / name
+        (run_root / "runs").mkdir(parents=True)
+        (run_root / "config_used.yaml").write_text("representation: recording\n", encoding="utf-8")
+        (run_root / "runs" / "sweep_runs.json").write_text(
+            json.dumps([{**common, "fit": f"{mode}_fit", "input_mode": mode}]), encoding="utf-8"
+        )
+        pd.DataFrame({"fit": []}).to_parquet(run_root / "folds.parquet")
+
+    comparison_path, _ = generate_head_to_head_report(
+        bids_root=tmp_path / "BIDS",
+        reports_root=tmp_path / "reports",
+        dataset_name="dataset",
+        asset_urls=_asset_urls(),
+        derivative_root=decoding_base,
+    )
+    comparison = pd.read_csv(comparison_path)
+    families = dict(
+        zip(comparison["comparison_space"], comparison["comparison_family"], strict=True)
+    )
+    assert families == {
+        "descriptors_cfg-1": "descriptor_flat_baseline",
+        "metadata_cfg-1": "metadata_baseline",
+    }
+
+
+def test_head_to_head_child_auc_permutation_p_floor_on_perfect_separation(tmp_path):
+    from coco_pipe.decoding import benjamini_hochberg
+
+    from eeg_adhd_epilepsy.analysis.utils.ensemble import evaluate
+
+    decoding_base = tmp_path / "results" / "decoding"
+    run_root = decoding_base / "dataset" / "descriptors_cfg-1"
+    (run_root / "runs").mkdir(parents=True)
+    (run_root / "config_used.yaml").write_text("representation: epoch\n", encoding="utf-8")
+    base = {
+        "status": "success",
+        "input_mode": "descriptors",
+        "analysis_mode": "flat",
+        "selection_mode": "baseline",
+        "scope": "EO",
+        "balanced_accuracy_mean": 1.0,
+        "cv_strategy": "stratified_group_kfold",
+        "effective_n_splits": 4,
+        "cv_random_state": 42,
+        "cohort_signature": "sig-1",
+    }
+    records = [
+        {**base, "fit": "eo_adhd", "target": "adhd", "model": "logreg"},
+        {**base, "fit": "eo_adhd", "target": "adhd", "model": "rf", "balanced_accuracy_mean": 0.5},
+        {**base, "fit": "eo_subtype", "target": "subtype", "model": "logreg"},
+    ]
+    (run_root / "runs" / "sweep_runs.json").write_text(json.dumps(records), encoding="utf-8")
+    pd.DataFrame({"fit": []}).to_parquet(run_root / "folds.parquet")
+
+    # 12 children x 2 windows: pair-grouped logreg (perfect), Group-only rf (chance), 3-class (NaN).
+    children = [f"c{i:02d}" for i in range(12)]
+    labels = [0] * 6 + [1] * 6
+    perfect = [0.1 + 0.05 * i for i in range(6)] + [0.6 + 0.05 * i for i in range(6)]
+    chance = [0.4 + 0.1 * (i % 2) for i in range(12)]
+    pred_rows = [
+        {
+            "fit": "eo_adhd",
+            "Model": model,
+            "SampleID": f"{child}_w{w}",
+            "Group": f"pair_{idx % 6}" if model == "logreg" else child,
+            "Group_id": child if model == "logreg" else None,
+            "y_true": y_val,
+            "y_pred": y_val,
+            "y_proba_0": 1.0 - (mean_p + delta),
+            "y_proba_1": mean_p + delta,
+            "y_proba_2": np.nan,
+        }
+        for model, scores in (("logreg", perfect), ("rf", chance))
+        for idx, (child, y_val, mean_p) in enumerate(zip(children, labels, scores, strict=True))
+        for w, delta in enumerate((-0.02, 0.02))
+    ] + [
+        {
+            "fit": "eo_subtype",
+            "Model": "logreg",
+            "SampleID": f"{child}_w0",
+            "Group": child,
+            "y_true": idx % 3,
+            "y_pred": idx % 3,
+            "y_proba_0": 0.5,
+            "y_proba_1": 0.3,
+            "y_proba_2": 0.2,
+        }
+        for idx, child in enumerate(children)
+    ]
+    pd.DataFrame(pred_rows).to_parquet(run_root / "predictions.parquet")
+
+    comparison_path, _ = generate_head_to_head_report(
+        bids_root=tmp_path / "BIDS",
+        reports_root=tmp_path / "reports",
+        dataset_name="dataset",
+        asset_urls=_asset_urls(),
+        derivative_root=decoding_base,
+    )
+    frame = pd.read_csv(comparison_path).set_index(["target", "model"])
+    exp = [
+        evaluate(
+            pd.DataFrame({"child": children, "y": labels, "score": s}),
+            n_permutations=1000,
+            n_bootstrap=0,
+            seed=0,
+        )
+        for s in (perfect, chance)
+    ]
+    exp_q, _ = benjamini_hochberg([e["auc_p"] for e in exp])
+    assert frame.loc[("adhd", "logreg"), "child_auc"] == pytest.approx(1.0)
+    assert frame.loc[("adhd", "logreg"), "child_auc_p"] == pytest.approx(exp[0]["auc_p"])
+    assert frame.loc[("adhd", "logreg"), "child_auc_p"] >= 1 / 1001 > 0.0
+    assert frame.loc[("adhd", "rf"), "child_auc"] == pytest.approx(exp[1]["auc"])
+    assert frame.loc[[("adhd", "logreg"), ("adhd", "rf")], "child_auc_q"].tolist() == pytest.approx(
+        exp_q.tolist()
+    )
+    assert (
+        frame.loc[("subtype", "logreg"), ["child_auc", "child_auc_p", "child_auc_q"]].isna().all()
+    )

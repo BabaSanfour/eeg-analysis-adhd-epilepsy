@@ -357,7 +357,10 @@ def _build_selection_units(
                     "transform": transform_name,
                     "reduction_mode": reduction_mode,
                     "primary": (
-                        analysis_mode == "flat" and transform_name == "none" and size is None
+                        analysis_mode == "flat"
+                        and transform_name == "none"
+                        and size is None
+                        and selection_mode == "baseline"
                     ),
                 }
                 cv_config = CVConfig(

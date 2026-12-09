@@ -6,9 +6,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import yaml
-from coco_pipe.decoding import Sweep, read_sweep
+from coco_pipe.decoding import Sweep, benjamini_hochberg, read_sweep
 from coco_pipe.descriptors import build_descriptor_feature_metadata, feature_columns_of
 from coco_pipe.io.quality import QCResult
 from coco_pipe.report import (
@@ -27,6 +28,7 @@ from coco_pipe.report import (
 from coco_pipe.report.core import Section
 from coco_pipe.report.qc import build_qc_section
 
+from eeg_adhd_epilepsy.analysis.utils.ensemble import child_column, child_scores, evaluate
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root
 from eeg_adhd_epilepsy.io.report_paths import ReportStage, summary_report_dir
 from eeg_adhd_epilepsy.reports._common import (
@@ -291,6 +293,94 @@ def _build_requested_alignment_diagnostics_sections(
     )
 
 
+_CHILD_AUC_PERMUTATIONS = 1000
+_CHILD_AUC_SEED = 0
+_COMPARISON_FAMILIES = {
+    "descriptors": "descriptor_flat_baseline",
+    "foundation_embeddings": "foundation_embedding_flat_baseline",
+    "metadata": "metadata_baseline",
+}
+
+
+def _child_auc_from_predictions(predictions: pd.DataFrame) -> tuple[float, float]:
+    """Child-level ROC-AUC and one-sided permutation p-value for binary between-child fits."""
+    frame = predictions.dropna(axis=1, how="all")
+    child_col = child_column(frame)
+    proba_cols = {c for c in frame.columns if str(c).startswith("y_proba_")}
+    if (
+        frame.empty
+        or not {child_col, "y_true"}.issubset(frame.columns)
+        or proba_cols != {"y_proba_0", "y_proba_1"}
+        or frame[[child_col, "y_true", "y_proba_1"]].isna().any().any()
+        or set(frame["y_true"]) != {0, 1}
+        or not np.isfinite(frame["y_proba_1"].to_numpy(dtype=float)).all()
+        or frame.groupby(child_col)["y_true"].nunique().gt(1).any()
+    ):
+        return np.nan, np.nan
+    metrics = evaluate(
+        child_scores(frame),
+        n_permutations=_CHILD_AUC_PERMUTATIONS,
+        n_bootstrap=0,
+        seed=_CHILD_AUC_SEED,
+    )
+    return float(metrics["auc"]), float(metrics["auc_p"])
+
+
+def _add_child_auc_significance(
+    comparison: pd.DataFrame,
+    sweeps: Mapping[str, Sweep],
+) -> pd.DataFrame:
+    """Attach child-level ROC-AUC, permutation p-value, and within-(target, representation) BH q."""
+    enriched = comparison.copy()
+    enriched["child_auc"] = np.nan
+    enriched["child_auc_p"] = np.nan
+    enriched["child_auc_q"] = np.nan
+    if enriched.empty or not {"source_run", "fit", "model"}.issubset(enriched.columns):
+        return enriched
+
+    preds_by_key: dict[tuple[str, str, str], pd.DataFrame] = {}
+    for source_run, run_rows in enriched.groupby("source_run", sort=False):
+        sweep = sweeps.get(str(source_run))
+        if sweep is None or not (sweep.root / "predictions.parquet").is_file():
+            continue
+        fit_ids = run_rows["fit"].dropna().astype(str).unique().tolist()
+        if not fit_ids:
+            continue
+        preds = sweep.predictions(pd.DataFrame({"fit": fit_ids, "status": "success"}))
+        if preds.empty or "Model" not in preds.columns:
+            continue
+        for (fit_id, model_name), part in preds.groupby(
+            [preds["fit"].astype(str), preds["Model"].astype(str)], sort=False
+        ):
+            preds_by_key[(str(source_run), fit_id, model_name)] = part
+
+    aucs, ps = [], []
+    for source_run, fit_id, model in zip(
+        enriched["source_run"], enriched["fit"], enriched["model"], strict=True
+    ):
+        part = (
+            preds_by_key.get((str(source_run), str(fit_id), str(model)))
+            if pd.notna(source_run) and pd.notna(fit_id) and pd.notna(model)
+            else None
+        )
+        auc_val, p_val = _child_auc_from_predictions(part) if part is not None else (np.nan, np.nan)
+        aucs.append(auc_val)
+        ps.append(p_val)
+    enriched["child_auc"] = aucs
+    enriched["child_auc_p"] = ps
+
+    group_cols = [c for c in ("target", "representation") if c in enriched.columns]
+    groups = (
+        [enriched.index]
+        if not group_cols
+        else [group.index for _, group in enriched.groupby(group_cols, dropna=False)]
+    )
+    for index in groups:
+        q_values, _ = benjamini_hochberg(enriched.loc[index, "child_auc_p"].to_numpy(dtype=float))
+        enriched.loc[index, "child_auc_q"] = q_values
+    return enriched
+
+
 def _run_representation(run_dir: str) -> str:
     """The representation (epoch or recording) a decoding run folder was fitted at (the
     loader's default, recording, when its config names none)."""
@@ -354,17 +444,21 @@ def _generate_foundation_transform_comparison(
         )
         if tradeoff_section is not None:
             diagnostic_sections.append(tradeoff_section)
+    display_columns = (
+        "embedding_model_key",
+        "representation",
+        *HEAD_TO_HEAD_DISPLAY_COLUMNS,
+        "child_auc",
+        "child_auc_p",
+        "child_auc_q",
+        "transform",
+        "reduction_mode",
+    )
     foundation = enrich_head_to_head_frame(foundation)
     foundation_csv = decoding_root / "foundation_transform_comparison.csv"
     normalize_head_to_head_frame(
         foundation,
-        display_columns=(
-            "embedding_model_key",
-            "representation",
-            *HEAD_TO_HEAD_DISPLAY_COLUMNS,
-            "transform",
-            "reduction_mode",
-        ),
+        display_columns=display_columns,
     ).to_csv(foundation_csv, index=False)
     foundation_report = report_output.with_name("foundation_transform_comparison.html")
     make_head_to_head_report(
@@ -387,13 +481,7 @@ def _generate_foundation_transform_comparison(
             "changing the decoder family."
         ),
         paired_delta_title="Paired Delta vs Raw Foundation Embeddings",
-        display_columns=(
-            "embedding_model_key",
-            "representation",
-            *HEAD_TO_HEAD_DISPLAY_COLUMNS,
-            "transform",
-            "reduction_mode",
-        ),
+        display_columns=display_columns,
         config={"dataset_name": dataset_name},
         asset_urls=asset_urls,
         extra_sections=[*diagnostic_sections, *alignment_sections],
@@ -435,12 +523,8 @@ def generate_head_to_head_report(
     if not decoding_root.exists():
         return None
 
-    def _comparison_family(frame: pd.DataFrame, root: Path) -> str:
-        if "input_mode" in frame and frame["input_mode"].notna().any():
-            is_foundation = str(frame["input_mode"].dropna().iloc[0]) == "foundation_embeddings"
-        else:
-            is_foundation = "foundation" in root.name
-        return "foundation_embedding_flat_baseline" if is_foundation else "descriptor_flat_baseline"
+    def _comparison_family(frame: pd.DataFrame, _root: Path) -> str:
+        return _COMPARISON_FAMILIES[str(frame["input_mode"].dropna().iloc[0])]
 
     comparison = collect_comparison_runs(
         [
@@ -513,24 +597,32 @@ def generate_head_to_head_report(
         alignment_sections,
         alignment_diagnostics_frame,
     ) = _build_requested_alignment_diagnostics_sections(alignment_diagnostics)
-    derivative_output = decoding_root / "head_to_head_comparison.csv"
-    derivative_output.parent.mkdir(parents=True, exist_ok=True)
-    normalize_head_to_head_frame(
-        comparison, display_columns=("representation", *HEAD_TO_HEAD_DISPLAY_COLUMNS)
-    ).to_csv(derivative_output, index=False)
-
     sweeps = {
         str(run_dir): read_sweep(run_dir)
         for run_dir in sorted({Path(p) for p in comparison["source_run"].dropna().astype(str)})
         if (run_dir / "runs" / "sweep_runs.json").is_file()
     }
+    comparison = _add_child_auc_significance(comparison, sweeps)
+
+    display_columns = (
+        "representation",
+        *HEAD_TO_HEAD_DISPLAY_COLUMNS,
+        "child_auc",
+        "child_auc_p",
+        "child_auc_q",
+    )
+    derivative_output = decoding_root / "head_to_head_comparison.csv"
+    derivative_output.parent.mkdir(parents=True, exist_ok=True)
+    normalize_head_to_head_frame(comparison, display_columns=display_columns).to_csv(
+        derivative_output, index=False
+    )
 
     make_head_to_head_report(
         comparison,
         baseline_family="descriptor_flat_baseline",
         sweeps=sweeps or None,
         group_columns=("scope", "target", "representation", "transform", "reduction_mode"),
-        display_columns=("representation", *HEAD_TO_HEAD_DISPLAY_COLUMNS),
+        display_columns=display_columns,
         title=f"Head-to-Head Decoding: {dataset_name}",
         table_title="Descriptors vs. Frozen Embeddings",
         intro=(

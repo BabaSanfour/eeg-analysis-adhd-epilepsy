@@ -1287,3 +1287,26 @@ def test_pooled_drops_two_label_children_leaving_per_condition_untouched(tmp_pat
     assert groups_for("pooled", "condition_separation") == set(children)
     summary = json.loads((output / "runs" / "run_summary.json").read_text())
     assert summary["pooled_two_label_children_dropped"] == {"adhd": 1}
+
+
+def test_classical_primary_flag_excludes_feature_selection_fits(tmp_path, monkeypatch):
+    groups, labels, coords = _observation_coords()
+    container = DataContainer(
+        X=np.random.default_rng(17).normal(size=(len(groups), 4)),
+        dims=("obs", "feature"),
+        coords={**coords, "feature": [f"band_alpha_ch-C{i}" for i in range(4)]},
+        ids=np.asarray([f"r{i:03d}" for i in range(len(groups))]),
+    )
+    monkeypatch.setattr(decoding, "build_dataset", lambda *args, **kwargs: container)
+    config = _compact_config(tmp_path, input_mode="descriptors", analysis_modes=["flat"]) | {
+        "feature_selection": [
+            {"name": "baseline", "method": "none"},
+            {"name": "sfs", "method": "sfs", "n_features": 2, "direction": "forward"},
+        ],
+        "write_shared_comparison_report": False,
+    }
+    results = read_sweep(decoding.run(config)).results
+    assert dict(zip(results["selection_mode"], results["primary"], strict=True)) == {
+        "baseline": True,
+        "sfs": False,
+    }
