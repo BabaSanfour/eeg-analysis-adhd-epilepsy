@@ -7,6 +7,7 @@ conditions:
 run_pooled: true
 match_covariates:
 - epilepsy
+- asm_resistant
 - autism
 group_filters:
 - adhd:

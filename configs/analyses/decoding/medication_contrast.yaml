@@ -36,8 +36,8 @@ drugs:
 
 # The covariates (all of them: the floor model's features) and those the draws are matched
 # on (--match overrides; [] for random draws).
-covariates: [epilepsy, autism, age_group, sex]
-match: [epilepsy, autism, age_group, sex]
+covariates: [epilepsy, asm_resistant, autism, age_group, sex]
+match: [epilepsy, asm_resistant, autism, age_group, sex]
 
 control_ratio: 2 # controls drawn per reference child
 min_group: 20 # a contrast with a smaller group is skipped

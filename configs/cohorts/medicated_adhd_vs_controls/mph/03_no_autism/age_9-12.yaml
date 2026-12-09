@@ -7,6 +7,7 @@ run_pooled: true
 # Matched on with sex and age (--matched); also the metadata-only model's features.
 match_covariates:
 - epilepsy
+- asm_resistant
 - autism
 group_filters:
 - adhd:

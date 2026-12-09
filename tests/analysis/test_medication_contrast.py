@@ -1,21 +1,25 @@
 import json
+import logging
 
 import numpy as np
 import pandas as pd
 import yaml
+from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis import medication_contrast
 from eeg_adhd_epilepsy.analysis.dataset import matched_draw
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     _drug_transfer,
     contrasts,
+    covariate_block,
+    load_children,
     widen_group_filters,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_medication_contrast_plan
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 CONFIG = "configs/analyses/decoding/medication_contrast.yaml"
-COVARIATES = ["epilepsy", "autism", "age_group", "sex"]
+COVARIATES = ["epilepsy", "asm_resistant", "autism", "age_group", "sex"]
 
 
 def _config(**overrides):
@@ -40,6 +44,8 @@ def _children(seed=0, drug_shift=(0.3, 0.3)):
     rows, X = [], []
     for name, n, shift in groups:
         for _ in range(n):
+            epilepsy = int(rng.integers(2))
+            asm_resistant = int(rng.integers(2)) if epilepsy else 0
             rows.append(
                 {
                     "adhd": "0" if name == "control" else "1",
@@ -47,7 +53,8 @@ def _children(seed=0, drug_shift=(0.3, 0.3)):
                     if name in ("Methylphenidate", "Lisdexamfetamine")
                     else "0",
                     "psychostimulant_category": name,
-                    "epilepsy": str(rng.integers(2)),
+                    "epilepsy": str(epilepsy),
+                    "asm_resistant": str(asm_resistant),
                     "autism": "0",
                     "age_group": rng.choice(["5-8", "9-12"]),
                     "sex": rng.choice(["M", "F"]),
@@ -174,3 +181,64 @@ def test_unmatched_draws_are_random_draws_of_the_reference_size():
     blocks, meta = _children()
     summary, _ = contrasts(blocks, meta, _plan(n_draws=2, match=[]))
     assert summary["matched_on"] == [] and "difference" in summary["unmedicated_vs_control"]
+
+
+def test_config_includes_asm_resistant_in_covariates_and_match():
+    cfg = load_yaml_config(CONFIG)
+    assert "asm_resistant" in cfg["covariates"]
+    assert "asm_resistant" in cfg["match"]
+    assert "source_dataset" not in cfg["covariates"]
+    assert "source_dataset" not in cfg["match"]
+
+
+def test_missing_asm_resistant_in_epilepsy_is_reported_without_imputing(monkeypatch, caplog):
+    child_ids = ["c1", "c2", "c3"]
+    container = DataContainer(
+        X=np.ones((3, 2), dtype=np.float32),
+        dims=("obs", "feature"),
+        coords={
+            "feature": np.asarray(["e0", "e1"], dtype=object),
+            "adhd": np.asarray([0, 1, 1]),
+            "psychostimulant": np.asarray([0, 0, 1]),
+            "psychostimulant_category": np.asarray(
+                ["No Psychostimulant", "No Psychostimulant", "Methylphenidate"], dtype=object
+            ),
+            "epilepsy": np.asarray([1, 1, 1]),
+            "asm_resistant": np.asarray([0.0, 1.0, np.nan]),
+            "autism": np.asarray([0, 0, 0]),
+            "age_group": np.asarray(["9-12", "9-12", "9-12"], dtype=object),
+            "sex": np.asarray(["M", "M", "M"], dtype=object),
+        },
+        ids=np.asarray(child_ids, dtype=object),
+        meta={},
+    )
+    meta_rows = pd.DataFrame({"group_id": child_ids})
+    monkeypatch.setattr(
+        medication_contrast,
+        "load_condition_scope",
+        lambda scope_config, condition, target: (container, meta_rows, np.array([0, 1, 1])),
+    )
+    config = _config(embedding_models=["cbramod"])
+    plan = build_medication_contrast_plan(config)
+
+    with caplog.at_level(logging.WARNING):
+        _, meta = load_children(config, plan)
+    assert "c3" in caplog.text and "asm_resistant" in caplog.text
+    assert meta.loc["c1", "asm_resistant"] == "0"
+    assert meta.loc["c2", "asm_resistant"] == "1"
+    assert pd.isna(meta.loc["c3", "asm_resistant"])
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        cov = covariate_block(meta, plan)
+    assert "c3" in caplog.text
+    assert not any(col.endswith("_nan") for col in cov.columns)
+    dre_cols = [col for col in cov.columns if col.startswith("asm_resistant_")]
+    assert dre_cols == ["asm_resistant_0", "asm_resistant_1"]
+    assert cov.loc["c3", dre_cols].isna().all()
+
+    # Missing matching covariates are never matched as a "nan" cell in matched_draw.
+    ref = pd.DataFrame({"asm_resistant": ["0", np.nan]}, index=["r1", "r2"])
+    pool = pd.DataFrame({"asm_resistant": ["0", np.nan]}, index=["p1", "p2"])
+    chosen = matched_draw(pool, ref, np.random.default_rng(0), ["asm_resistant"])
+    assert list(chosen) == ["p1"]

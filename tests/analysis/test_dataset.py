@@ -1,3 +1,6 @@
+import logging
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -13,9 +16,11 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     filter_cohort_container,
     foundation_embedding_file,
     match_groups,
+    metadata_container,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
 from eeg_adhd_epilepsy.io.bids import write_preproc_dataset_description
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
 def _embedding_container(subjects):
@@ -385,3 +390,111 @@ def test_build_dataset_scales_consolidated_epochs_without_reading_fifs(bids_root
     )
     with pytest.raises(ValueError, match="Unknown voltage unit 'kV'"):
         build_dataset(bad_args, None, "EO_baseline")
+
+
+def test_cohort_configs_include_asm_resistant_iff_epilepsy_bearing():
+    cohorts_root = Path(__file__).resolve().parents[2] / "configs" / "cohorts"
+    epilepsy_families = {
+        "01_all_subjects",
+        "03_no_autism",
+        "05_no_autism_with_epilepsy_no_asm",
+        "06_no_autism_no_asm",
+        "07_epilepsy_only",
+    }
+    epilepsy_free_families = {"02_no_epilepsy", "04_no_comorbidities"}
+    n_epilepsy = n_epilepsy_free = 0
+    for path in sorted(cohorts_root.rglob("*.yaml")):
+        rel = path.relative_to(cohorts_root)
+        if rel.parts[0] == "checks":
+            continue
+        family = rel.parts[-2]
+        covariates = load_yaml_config(path).get("match_covariates") or []
+        assert "source_dataset" not in covariates, str(rel)
+        if family in epilepsy_families:
+            assert "asm_resistant" in covariates, str(rel)
+            n_epilepsy += 1
+        else:
+            assert family in epilepsy_free_families, str(rel)
+            assert "asm_resistant" not in covariates, str(rel)
+            n_epilepsy_free += 1
+    assert n_epilepsy == 85
+    assert n_epilepsy_free == 24
+
+
+def test_asm_resistant_reaches_containers_and_stratifies_matching():
+    subjects = ["0001", "0002", "0003", "0004", "0005", "0006"]
+    meta = pd.DataFrame(
+        {
+            "subject": subjects,
+            "adhd": [0, 0, 0, 1, 1, 1],
+            "sex": ["M"] * 6,
+            "age": [8.1, 8.2, 8.3, 8.4, 8.5, 8.6],
+            "epilepsy": [1] * 6,
+            "autism": [0] * 6,
+            "asm_resistant": [0, 1, 0, 0, 1, 1],
+        }
+    )
+    attached = attach_subject_metadata(_embedding_container(subjects), meta, "subject")
+    assert list(attached.coords["asm_resistant"]) == [0, 1, 0, 0, 1, 1]
+
+    meta_only = metadata_container(attached, ["sex", "age", "epilepsy", "asm_resistant", "autism"])
+    features = list(meta_only.coords["feature"])
+    assert "asm_resistant" in features
+    np.testing.assert_array_equal(
+        meta_only.X[:, features.index("asm_resistant")], [0.0, 1.0, 0.0, 0.0, 1.0, 1.0]
+    )
+
+    matched = match_groups(
+        attached,
+        [{"adhd": [0]}, {"adhd": [1]}],
+        covariates=["epilepsy", "asm_resistant", "autism"],
+    )
+    cells = (
+        pd.DataFrame(
+            {
+                "asm_resistant": matched.coords["asm_resistant"],
+                "adhd": matched.coords["adhd"],
+            }
+        )
+        .groupby(["asm_resistant", "adhd"])
+        .size()
+        .unstack("adhd")
+    )
+    assert cells.to_dict("index") == {0: {0: 1, 1: 1}, 1: {0: 1, 1: 1}}
+
+
+def test_missing_asm_resistant_in_epilepsy_warns_stays_nan_and_is_excluded_from_matching(caplog):
+    subjects = ["0001", "0002", "0003", "0004"]
+    meta = pd.DataFrame(
+        {
+            "subject": subjects,
+            "adhd": [0, 1, 0, 1],
+            "sex": ["M"] * 4,
+            "age": [8.1, 8.2, 8.3, 8.4],
+            "epilepsy": [1, 1, 1, 1],
+            "autism": [0] * 4,
+            "asm_resistant": [0, 0, np.nan, "n/a"],
+        }
+    )
+    attached = attach_subject_metadata(_embedding_container(subjects), meta, "subject")
+
+    with caplog.at_level(logging.WARNING):
+        meta_only = metadata_container(
+            attached, ["sex", "age", "epilepsy", "asm_resistant", "autism"]
+        )
+    features = list(meta_only.coords["feature"])
+    dre_col = meta_only.X[:, features.index("asm_resistant")]
+    assert dre_col[:2].tolist() == [0.0, 0.0]
+    assert np.isnan(dre_col[2]) and np.isnan(dre_col[3])
+    assert "0003" in caplog.text and "0004" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        matched = match_groups(
+            attached,
+            [{"adhd": [0]}, {"adhd": [1]}],
+            covariates=["epilepsy", "asm_resistant", "autism"],
+        )
+    assert "0003" in caplog.text and "0004" in caplog.text
+    assert set(matched.coords["subject"]) == {"0001", "0002"}
+    assert pd.isna(attached.coords["asm_resistant"][2])

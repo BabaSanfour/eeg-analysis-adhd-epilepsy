@@ -287,21 +287,86 @@ def drop_children_with_few_windows(container: DataContainer, min_windows: int) -
     return container.isel(obs=np.flatnonzero(counts >= min_windows))
 
 
+_MISSING_TEXT = frozenset({"", "n/a", "nan", "none", "<na>"})
+
+
+def normalize_covariate_series(values: Any, index: Any = None) -> pd.Series:
+    """Covariate values as canonical text, keeping undefined entries as ``NaN``.
+
+    Integer-valued numbers (e.g. ``0.0`` when a column with missing entries is promoted to
+    float) format like integers (``"0"``); missing values (``NaN``, ``None``, empty strings,
+    ``"n/a"``) remain ``NaN`` and are never imputed.
+    """
+    if index is None and isinstance(values, pd.Series):
+        index = values.index
+    raw = pd.Series(np.asarray(values, dtype=object), dtype=object)
+    text = raw.astype(str).str.strip()
+    missing = raw.isna() | text.str.casefold().isin(_MISSING_TEXT)
+    out = pd.Series(text.to_numpy(dtype=object), dtype=object)
+    out[missing] = np.nan
+    numeric = pd.to_numeric(out, errors="coerce")
+    finite = numeric.notna() & np.isfinite(numeric)
+    whole = finite.copy()
+    whole.loc[finite] = np.equal(numeric.loc[finite], np.floor(numeric.loc[finite]))
+    if whole.any():
+        out.loc[whole] = numeric.loc[whole].astype(np.int64).astype(str).to_numpy(dtype=object)
+    if index is not None:
+        out.index = pd.Index(index)
+    return out
+
+
+def warn_missing_asm_resistant(
+    columns: Any,
+    ids: Sequence[Any] | np.ndarray | pd.Index | None = None,
+) -> list[str]:
+    """Warn and return sorted subject/child IDs with ``epilepsy == 1`` and missing
+    ``asm_resistant``. Leaves undefined values untouched (never imputes)."""
+    if "epilepsy" not in columns or "asm_resistant" not in columns:
+        return []
+    epilepsy = pd.to_numeric(normalize_covariate_series(columns["epilepsy"]), errors="coerce")
+    missing_dre = normalize_covariate_series(columns["asm_resistant"]).isna()
+    affected = (epilepsy.eq(1) & missing_dre).to_numpy(dtype=bool)
+    if not affected.any():
+        return []
+    if ids is not None:
+        row_ids = np.asarray(ids)
+    elif "subject" in columns:
+        row_ids = np.asarray(columns["subject"])
+    elif "patient_group_id" in columns:
+        row_ids = np.asarray(columns["patient_group_id"])
+    elif isinstance(columns, pd.DataFrame):
+        row_ids = columns.index.to_numpy()
+    else:
+        row_ids = np.arange(len(affected))
+    affected_ids = sorted({str(value) for value in row_ids[affected]})
+    logger.warning(
+        "Missing asm_resistant for %d child(ren) with epilepsy == 1 (left as NaN, not imputed): %s",
+        len(affected_ids),
+        ", ".join(affected_ids),
+    )
+    return affected_ids
+
+
 def metadata_container(container: DataContainer, covariates: list[str]) -> DataContainer:
     """The container's rows with ``covariates`` as their only features.
 
     The input of the metadata-only model: what the matching covariates explain without any
     EEG, on the rows (recordings and conditions) the EEG analyses use. Numbers are kept as
-    they are; a text covariate (sex) becomes indicator columns.
+    they are; a text covariate (sex) becomes indicator columns. Undefined values stay NaN.
     """
+    if "asm_resistant" in covariates:
+        warn_missing_asm_resistant(container.coords)
     columns = {}
     for name in covariates:
-        values = pd.Series(np.asarray(container.coords[name]))
-        numbers = pd.to_numeric(values, errors="coerce")
-        if numbers.notna().any():
+        clean = normalize_covariate_series(container.coords[name])
+        numbers = pd.to_numeric(clean, errors="coerce")
+        if numbers.notna().any() or clean.isna().all():
             columns[name] = numbers
         else:
-            columns.update(pd.get_dummies(values.astype(str), prefix=name, drop_first=True))
+            dummies = pd.get_dummies(clean, prefix=name, drop_first=True).astype(float)
+            if clean.isna().any():
+                dummies = dummies.mask(clean.isna())
+            columns.update(dummies)
     features = pd.DataFrame(columns).astype(float)
     return DataContainer(
         X=features.to_numpy(),
@@ -340,13 +405,30 @@ def match_groups(
 
     coco-pipe's ``balance`` keeps, in every cell of condition x covariates, a random draw of
     the larger group the size of the smaller one; a child's rows of a condition go together.
-    ``pooled``: keep only the children present in every condition in the container, then match
-    once with each child's conditions as one unit (cells of the covariates only).
+    Rows with missing matching covariates are excluded from matching rather than imputed or
+    matched as a ``"nan"`` cell. ``pooled``: keep only the children present in every condition
+    in the container, then match once with each child's conditions as one unit (cells of the
+    covariates only).
     """
     if not group_filters or len(group_filters) < 2:
         raise ValueError("Matching needs a cohort with two groups (group_filters).")
     if container.X.shape[0] == 0:
         raise ValueError("No observations remain to match.")
+    names = match_covariates(group_filters, covariates)
+    if "asm_resistant" in names:
+        warn_missing_asm_resistant(container.coords)
+    valid = np.ones(container.X.shape[0], dtype=bool)
+    for name in names:
+        clean = normalize_covariate_series(container.coords[name])
+        if name == "age":
+            valid &= pd.to_numeric(clean, errors="coerce").notna().to_numpy(dtype=bool)
+        else:
+            valid &= clean.notna().to_numpy(dtype=bool)
+    if not valid.all():
+        keep = np.flatnonzero(valid)
+        if keep.size == 0:
+            raise ValueError("No observations remain to match.")
+        container = container.isel(obs=keep)
     if pooled and "condition" in container.coords:
         conditions = np.asarray(container.coords["condition"]).astype(str)
         unique_conditions = set(conditions)
@@ -358,13 +440,14 @@ def match_groups(
             if not common:
                 raise ValueError("No children appear in all conditions for pooled matching.")
             container = container.select(subject=sorted(common))
-    names = match_covariates(group_filters, covariates)
     coords = {**container.coords, "_group": group_index(container, group_filters)}
     for name in names:
-        values = np.asarray(container.coords[name])
+        clean = normalize_covariate_series(container.coords[name])
         if name == "age":
-            values = np.floor(pd.to_numeric(values, errors="coerce"))
-            values = pd.Series(values).map(lambda years: f"{years:.0f}").to_numpy()
+            years = np.floor(pd.to_numeric(clean, errors="coerce"))
+            values = years.map(lambda y: f"{y:.0f}").to_numpy()
+        else:
+            values = clean.to_numpy()
         # As text: balance bins numeric covariates into quantiles.
         coords[f"_{name}"] = values.astype(str)
     by_condition = [] if pooled else ["condition"]
@@ -459,10 +542,20 @@ def matched_draw(
         if len(pool) < len(reference) * ratio:
             raise ValueError("The pool is smaller than the reference.")
         return pd.Index(rng.choice(pool.index, size=len(reference) * ratio, replace=False))
-    for k in range(len(covariates), 0, -1):
-        cols = list(covariates[:k])
-        need = reference.groupby(cols).size() * ratio
-        have = pool.groupby(cols).size().reindex(need.index, fill_value=0)
+    cols_all = list(covariates)
+    pool_clean = pd.DataFrame(
+        {col: normalize_covariate_series(pool[col]) for col in cols_all}, index=pool.index
+    ).dropna()
+    ref_clean = pd.DataFrame(
+        {col: normalize_covariate_series(reference[col]) for col in cols_all},
+        index=reference.index,
+    ).dropna()
+    if ref_clean.empty:
+        raise ValueError("No reference rows with complete matching covariates remain.")
+    for k in range(len(cols_all), 0, -1):
+        cols = cols_all[:k]
+        need = ref_clean.groupby(cols).size() * ratio
+        have = pool_clean.groupby(cols).size().reindex(need.index, fill_value=0)
         if (have >= need).all():
             break
     else:
@@ -470,7 +563,7 @@ def matched_draw(
     chosen = []
     for cell, n in need.items():
         cell = cell if isinstance(cell, tuple) else (cell,)
-        members = pool.index[(pool[cols] == pd.Series(cell, index=cols)).all(axis=1)]
+        members = pool_clean.index[(pool_clean[cols] == pd.Series(cell, index=cols)).all(axis=1)]
         chosen.extend(rng.choice(members, size=n, replace=False))
     return pd.Index(chosen)
 
