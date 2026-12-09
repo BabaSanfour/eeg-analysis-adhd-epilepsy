@@ -15,7 +15,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import build_medication_contrast_
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 CONFIG = "configs/analyses/decoding/medication_contrast.yaml"
-COVARIATES = ["epilepsy", "autism", "age_group", "sex"]
+COVARIATES = ["epilepsy", "asm_resistant", "autism", "age_group", "sex"]
 
 
 def _config(**overrides):
@@ -48,6 +48,7 @@ def _children(seed=0, drug_shift=(0.3, 0.3)):
                     else "0",
                     "psychostimulant_category": name,
                     "epilepsy": str(rng.integers(2)),
+                    "asm_resistant": "0",
                     "autism": "0",
                     "age_group": rng.choice(["5-8", "9-12"]),
                     "sex": rng.choice(["M", "F"]),
