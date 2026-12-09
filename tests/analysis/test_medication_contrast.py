@@ -4,6 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from coco_pipe.decoding import Experiment
+from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis import medication_contrast
 from eeg_adhd_epilepsy.analysis.dataset import matched_draw
@@ -253,3 +255,108 @@ def test_realised_covariates_are_recorded_when_a_cell_is_short(tmp_path, monkeyp
     assert summary["medicated_vs_unmedicated"]["realised_match_shares"] == {dropped: 1.0}
     assert {full, dropped} <= set(summary["realised_match_shares"])
     assert sum(summary["realised_match_shares"].values()) == pytest.approx(1.0)
+
+
+def test_descriptors_and_per_source_contrasts_share_draws(tmp_path, monkeypatch):
+    def fake_scope(scope_config, condition, _target):
+        ids = np.array(["c0", "c1", "c2"])
+        coords = {
+            "adhd": np.array(["0", "1", "1"]),
+            "psychostimulant": np.array(["0", "0", "1"]),
+            "psychostimulant_category": np.array(["control", "unmedicated", "Methylphenidate"]),
+            **{c: np.array(["0", "0", "0"]) for c in COVARIATES},
+            "condition": np.full(3, condition),
+        }
+        meta_df, y = pd.DataFrame({"group_id": ids}), np.array([0, 1, 1])
+        if scope_config["input_mode"] == "foundation_embeddings":
+            return (
+                DataContainer(X=np.ones((3, 2)), dims=("obs", "feature"), coords=coords, ids=ids),
+                meta_df,
+                y,
+            )
+        X = np.array([[1.0, 2.0, np.nan if "EO" in condition else 3.0]] + [[1.0, 2.0, 3.0]] * 2)
+        c = DataContainer(
+            X=X,
+            dims=("obs", "feature"),
+            coords={
+                **coords,
+                "feature": np.array(["a_s1", "a_s2", "b_s1"], dtype=object),
+                "feature_measure": np.array(["a", "a", "b"], dtype=object),
+            },
+            ids=ids,
+        )
+        bad = {"a": ["EC_baseline|c1"]} if "EC" in condition else {}
+        c.meta = {"family_qc_bad_ids": bad, "family_qc_group_by": "measure"}
+        return c, meta_df, y
+
+    with monkeypatch.context() as mp:
+        mp.setattr(medication_contrast, "load_condition_scope", fake_scope)
+        cfg = _config(embedding_models=["m"], descriptor_table_path="table.parquet")
+        loaded, loaded_meta = medication_contrast.load_children(
+            cfg, build_medication_contrast_plan(cfg)
+        )
+    assert list(loaded) == ["m_EO", "m_EC", "descriptors_EO", "descriptors_EC"]
+    assert list(loaded["descriptors_EO"].columns) == ["a_s1", "a_s2"]
+    assert "c1" in loaded["descriptors_EO"].index and "c1" not in loaded["descriptors_EC"].index
+    assert set(loaded_meta.index) == {"c0", "c1", "c2"}
+
+    blocks, meta = _children()
+    rng = np.random.default_rng(7)
+    for cond in ("EO", "EC"):
+        blocks[f"m2_{cond}"] = blocks[f"m_{cond}"].iloc[:, :5] + rng.normal(
+            scale=0.3, size=(len(meta), 5)
+        )
+        blocks[f"descriptors_{cond}"] = pd.DataFrame(
+            rng.normal(size=(len(meta) - 1, 4)), index=meta.index[1:]
+        )
+    short = (meta.psychostimulant == "1") & (meta.epilepsy == "1") & (meta.age_group == "9-12")
+    meta.loc[short, "sex"] = "M"
+
+    fits: dict[int, list[dict[str, str]]] = {4: [], 5: [], 6: []}
+    orig_run = Experiment.run
+
+    def spy_run(self, X, y, *, groups=None, sample_ids=None, **kw):
+        if X.shape[1] in fits:
+            assert groups is not None
+            fits[X.shape[1]].append(dict(zip(sample_ids, groups, strict=True)))
+        return orig_run(self, X, y, groups=groups, sample_ids=sample_ids, **kw)
+
+    monkeypatch.setattr(Experiment, "run", spy_run)
+    monkeypatch.setattr(medication_contrast, "load_children", lambda config, plan: (blocks, meta))
+    cfg = _config(
+        n_draws=2,
+        dataset_name="pooled_02",
+        bids_root=str(tmp_path),
+        derivative_root=str(tmp_path / "decoding"),
+        group_filters=[
+            {"adhd": [0], "psychostimulant": [0]},
+            {"adhd": [1], "psychostimulant": [1]},
+        ],
+    )
+    cfg["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
+    root = medication_contrast.run(cfg)
+    summary = json.loads((root / "summary.json").read_text())
+    draws = pd.read_csv(root / "draws.csv")
+    assert summary["sources"] == ["m", "m2", "descriptors"]
+    assert set(summary["by_source"]) == {"m", "m2", "descriptors"}
+    assert summary["unmedicated_vs_control"]["reference_auc"]["median"] > 0.75
+    assert (
+        summary["by_source"]["descriptors"]["unmedicated_vs_control"]["reference_auc"]["median"]
+        < 0.7
+    )
+    assert {
+        "descriptors__unmedicated_vs_control",
+        "m__unmedicated_vs_control",
+        "m2__unmedicated_vs_control",
+        "descriptors__medicated_vs_unmedicated",
+        "descriptors__normalisation_index",
+    } <= set(draws.columns)
+    assert fits[6] == fits[5] and len(fits[6]) == len(fits[4])
+    assert all(
+        d == {k: v for k, v in m.items() if k != meta.index[0]}
+        for m, d in zip(fits[6], fits[4], strict=True)
+    )
+    full, dropped = ",".join(COVARIATES), ",".join(COVARIATES[:-1])
+    assert draws["unmedicated_vs_control_controls_matched_on"].tolist() == [full, full]
+    assert draws["unmedicated_vs_control_drawn_matched_on"].tolist() == [dropped, dropped]
+    assert {full, dropped} <= set(summary["realised_match_shares"])

@@ -4,10 +4,13 @@
 Children (one first recording each) are controls, unmedicated ADHD or medicated ADHD, and
 the medicated ones take one of two drugs (``groups`` and ``drugs`` of the analysis config,
 written like a cohort's group filters). Each child is described by its mean frozen
-foundation-model embedding per condition (EO, EC), and every contrast is decoded the same
-way: the config's logistic regression per model and condition (fold-local scaling, PCA, via
+foundation-model embedding per condition (EO, EC) and, when ``descriptor_table_path`` is
+given, its QC'd recording descriptors. Every contrast is decoded the same way: the config's
+logistic regression per model and condition (fold-local scaling, PCA, via
 :class:`coco_pipe.decoding.Experiment`), rank-averaged over those that the child has, out of
-fold over repeated stratified 5-fold splits.
+fold over repeated 5-fold splits (grouped by matched set when matched, stratified otherwise).
+Each contrast is reported for the combined embeddings and separately per source (each
+embedding model and descriptors) on the exact same draws.
 
 Groups of different size or make-up are never compared directly. Where a contrast is
 set against a smaller group (``reference``), each of many draws takes controls with the
@@ -15,7 +18,7 @@ reference's make-up in every cell of the ``match`` covariates, ``control_ratio``
 size, and the larger ADHD group at the reference's size and make-up; the reference and the
 drawn group are each set against the same drawn controls, so they differ only in medication
 and the covariates carry nothing. Each contrast also gets the AUC of all the ``covariates``
-alone, its floor.
+alone, its floor, and records the realised covariates matched on in every draw.
 
 The cohort is any ADHD-vs-controls config (a family or stratum of
 ``configs/cohorts/medicated_adhd_vs_controls/pooled``) with its ADHD group widened to every
@@ -30,7 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +51,7 @@ from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
 from eeg_adhd_epilepsy.analysis.dataset import matched_draw, rows_matching
+from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
 from eeg_adhd_epilepsy.analysis.utils.decoding import (
     MedicationContrastPlan,
     build_medication_contrast_plan,
@@ -108,6 +112,21 @@ def _pca_size(block: pd.DataFrame, plan: MedicationContrastPlan) -> int | None:
     return size if size is not None and block.shape[1] > size else None
 
 
+def _source_blocks(blocks: Mapping[str, pd.DataFrame]) -> dict[str, dict[str, pd.DataFrame]]:
+    """Partition ``blocks`` by source (block key without its trailing condition suffix)."""
+    by_source: dict[str, dict[str, pd.DataFrame]] = {}
+    for name, block in blocks.items():
+        by_source.setdefault(name.rsplit("_", 1)[0], {})[name] = block
+    return by_source
+
+
+def _block_groups(blocks: Mapping[str, pd.DataFrame]) -> dict[str, list[str]]:
+    """Block keys per source, with ``""`` for the combined embedding blocks."""
+    by_source = _source_blocks(blocks)
+    emb = [name for source, grp in by_source.items() if source != "descriptors" for name in grp]
+    return {"": emb, **{source: list(grp) for source, grp in by_source.items()}}
+
+
 def _contrast_cv(
     plan: MedicationContrastPlan, seed: int, grouped: bool
 ) -> tuple[CVConfig, CVConfig | None]:
@@ -134,16 +153,24 @@ def _matched_groups(positive: pd.Index | pd.Series, negative: pd.Series | None) 
     return pd.concat([pos, negative])
 
 
-def contrast_scores(
+def _fuse(per_block: dict[str, pd.Series], names: Sequence[str], index: pd.Index) -> pd.Series:
+    sub = {name: per_block[name] for name in names if name in per_block}
+    if not sub:
+        return pd.Series(np.nan, index=index, dtype=float)
+    return late_fusion(sub).reindex(index)
+
+
+def _grouped_contrast_scores(
     blocks: dict[str, pd.DataFrame],
     y: pd.Series,
     plan: MedicationContrastPlan,
+    block_groups: Mapping[str, Sequence[str]],
     *,
     groups: pd.Series | None = None,
-) -> pd.Series:
-    """Out-of-fold scores of ``y``'s children, late-fused over blocks, mean over repeats."""
+) -> dict[str, pd.Series]:
+    """Out-of-fold scores per block group, fitting each block once per repeat."""
     seed = plan.random_state
-    runs = []
+    runs: dict[str, list[pd.Series]] = {key: [] for key in block_groups}
     for repeat in range(plan.n_repeats):
         cv, tuning_cv = _contrast_cv(plan, seed + repeat, grouped=groups is not None)
         per_block = {}
@@ -168,8 +195,20 @@ def contrast_scores(
             per_block[name] = pd.Series(
                 preds["y_proba_1"].to_numpy(), index=preds["SampleID"]
             ).reindex(have)
-        runs.append(late_fusion(per_block).reindex(y.index))
-    return pd.concat(runs, axis=1).mean(axis=1)
+        for key, names in block_groups.items():
+            runs[key].append(_fuse(per_block, names, y.index))
+    return {key: pd.concat(series, axis=1).mean(axis=1) for key, series in runs.items()}
+
+
+def contrast_scores(
+    blocks: dict[str, pd.DataFrame],
+    y: pd.Series,
+    plan: MedicationContrastPlan,
+    *,
+    groups: pd.Series | None = None,
+) -> pd.Series:
+    """Out-of-fold scores of ``y``'s children, late-fused over blocks, mean over repeats."""
+    return _grouped_contrast_scores(blocks, y, plan, {"": list(blocks)}, groups=groups)[""]
 
 
 def covariate_block(meta: pd.DataFrame, plan: MedicationContrastPlan) -> pd.DataFrame:
@@ -178,22 +217,24 @@ def covariate_block(meta: pd.DataFrame, plan: MedicationContrastPlan) -> pd.Data
 
 
 def auc(y: pd.Series, score: pd.Series) -> float:
-    """AUC of ``y``'s children that have a score."""
+    """AUC of ``y``'s children that have a score (NaN if fewer than two classes)."""
     score = score.reindex(y.index)
     keep = score.notna()
+    if y[keep].nunique() < 2:
+        return float("nan")
     return float(roc_auc_score(y[keep], score[keep]))
 
 
-def axis_scores(
+def _grouped_axis_scores(
     blocks: dict[str, pd.DataFrame],
     y: pd.Series,
     others: pd.Index,
     plan: MedicationContrastPlan,
+    block_groups: Mapping[str, Sequence[str]],
     *,
     groups: pd.Series | None = None,
-) -> pd.Series:
-    """Out-of-fold scores of ``y``'s children and, averaged over the folds' models, of the
-    ``others`` (never in training), late-fused over blocks."""
+) -> dict[str, pd.Series]:
+    """Axis scores per block group, fitting each block once."""
     cv, tuning_cv = _contrast_cv(plan, plan.random_state, grouped=groups is not None)
     per_block = {}
     for name, block in blocks.items():
@@ -231,14 +272,32 @@ def axis_scores(
                 ]
             )
         per_block[name] = oof
-    return late_fusion(per_block)
+    full_index = y.index.union(others)
+    return {key: _fuse(per_block, names, full_index) for key, names in block_groups.items()}
+
+
+def axis_scores(
+    blocks: dict[str, pd.DataFrame],
+    y: pd.Series,
+    others: pd.Index,
+    plan: MedicationContrastPlan,
+    *,
+    groups: pd.Series | None = None,
+) -> pd.Series:
+    """Out-of-fold scores of ``y``'s children and, averaged over the folds' models, of the
+    ``others`` (never in training), late-fused over blocks."""
+    return _grouped_axis_scores(blocks, y, others, plan, {"": list(blocks)}, groups=groups)[""]
 
 
 def normalisation_index(score: pd.Series, control, unmedicated, medicated) -> float:
     """Where the medicated children's mean score lies, 0 at the controls', 1 at the
     unmedicated children's."""
-    c, u = score.loc[control].mean(), score.loc[unmedicated].mean()
-    return float((score.loc[medicated].mean() - c) / (u - c))
+    c = score.reindex(control).mean()
+    u = score.reindex(unmedicated).mean()
+    m = score.reindex(medicated).mean()
+    if pd.isna(c) or pd.isna(u) or pd.isna(m) or u == c:
+        return float("nan")
+    return float((m - c) / (u - c))
 
 
 def _labels(positive, negative) -> pd.Series:
@@ -246,11 +305,47 @@ def _labels(positive, negative) -> pd.Series:
 
 
 def _interval(values) -> dict:
-    values = np.asarray(values)
+    values = np.asarray(values, dtype=float)
+    finite = values[np.isfinite(values)]
+    if not len(finite):
+        return {"median": float("nan"), "95": [float("nan"), float("nan")]}
     return {
-        "median": float(np.median(values)),
-        "95": [float(np.quantile(values, 0.025)), float(np.quantile(values, 0.975))],
+        "median": float(np.median(finite)),
+        "95": [float(np.quantile(finite, 0.025)), float(np.quantile(finite, 0.975))],
     }
+
+
+def _share(values, threshold: float) -> float:
+    values = np.asarray(values, dtype=float)
+    finite = values[np.isfinite(values)]
+    return float((finite > threshold).mean()) if len(finite) else float("nan")
+
+
+def _match_key(covariates: Sequence[str]) -> str:
+    return ",".join(covariates) if covariates else "none"
+
+
+def _collect_draws(rows, keys, summarize, draw_cols, *, pair: bool = True):
+    """Unpack parallel draw rows into top-level summary, per-source summaries, draw arrays,
+    and realised match covariates."""
+    if pair:
+        matched = {
+            "controls": [controls for _, (controls, _) in rows],
+            "drawn": [drawn for _, (_, drawn) in rows],
+        }
+        shares = {
+            role: pd.Series(used, dtype=object).value_counts(normalize=True).to_dict()
+            for role, used in matched.items()
+        }
+    else:
+        used = [m for _, m in rows]
+        matched = {"": used}
+        shares = pd.Series(used, dtype=object).value_counts(normalize=True).to_dict()
+    arrays = {key: np.array([scores[key] for scores, _ in rows], dtype=float) for key in keys}
+    summaries = {key: summarize(arrays[key], shares) for key in keys}
+    draw_values = {key: arrays[key][:, draw_cols] for key in keys}
+    sources = {key: summaries[key] for key in keys if key}
+    return summaries[""], (draw_values, sources, matched)
 
 
 def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
@@ -259,6 +354,7 @@ def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
     covariates alone."""
     _check_size(plan, reference, pool, control)
     seed, match, ratio = plan.random_state, plan.match, plan.control_ratio
+    block_groups = _block_groups(blocks)
 
     def one(draw):
         rng = np.random.default_rng(seed + 1000 + draw)
@@ -271,65 +367,73 @@ def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
         g_ref = _matched_groups(reference, ctrl_sets)
         g_pool = _matched_groups(chosen_sets, ctrl_sets)
         floor = {"covariates": covariate_block(meta, plan)}
-        return (
-            auc(y_ref, contrast_scores(blocks, y_ref, plan, groups=g_ref)),
-            auc(y_pool, contrast_scores(blocks, y_pool, plan, groups=g_pool)),
-            auc(y_ref, contrast_scores(floor, y_ref, plan, groups=g_ref)),
-            controls_used,
-            drawn_used,
-        )
+        floor_auc = auc(y_ref, contrast_scores(floor, y_ref, plan, groups=g_ref))
+        ref_scores = _grouped_contrast_scores(blocks, y_ref, plan, block_groups, groups=g_ref)
+        pool_scores = _grouped_contrast_scores(blocks, y_pool, plan, block_groups, groups=g_pool)
+        scores = {
+            key: (auc(y_ref, ref_scores[key]), auc(y_pool, pool_scores[key]), floor_auc)
+            for key in block_groups
+        }
+        return scores, (_match_key(controls_used), _match_key(drawn_used))
+
+    def summarize(draws, shares):
+        difference = draws[:, 0] - draws[:, 1]
+        return {
+            "reference_auc": _interval(draws[:, 0]),
+            "drawn_auc": _interval(draws[:, 1]),
+            "difference": _interval(difference),
+            "share_of_draws_reference_higher": _share(difference, 0.0),
+            "covariates_auc": _interval(draws[:, 2]),
+            "n_reference": int(len(reference)),
+            "n_controls": int(ratio * len(reference)),
+            "n_draws": int(len(draws)),
+            "realised_match_shares": shares,
+        }
 
     rows = Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws))
-    draws = np.array([row[:3] for row in rows], dtype=float)
-    matched = {"controls": [row[3] for row in rows], "drawn": [row[4] for row in rows]}
-    difference = draws[:, 0] - draws[:, 1]
-    return {
-        "reference_auc": _interval(draws[:, 0]),
-        "drawn_auc": _interval(draws[:, 1]),
-        "difference": _interval(difference),
-        "share_of_draws_reference_higher": float((difference > 0).mean()),
-        "covariates_auc": _interval(draws[:, 2]),
-        "n_reference": int(len(reference)),
-        "n_controls": int(ratio * len(reference)),
-        "n_draws": int(len(draws)),
-    }, (draws[:, :2], matched)
+    return _collect_draws(rows, block_groups, summarize, slice(None, 2))
 
 
 def _direct(blocks, meta, positive, pool, plan, n_jobs):
     """Matched draws of ``pool`` (label 0) vs ``positive`` (label 1): AUC per draw, and
     of the covariates alone."""
     _check_size(plan, positive, pool)
+    block_groups = _block_groups(blocks)
 
     def one(draw):
         rng = np.random.default_rng(plan.random_state + 2000 + draw)
         chosen, chosen_sets, used = matched_draw(
             meta.loc[pool], meta.loc[positive], rng, plan.match
         )
-        y = pd.Series(1, index=positive).combine_first(pd.Series(0, index=chosen)).astype(int)
+        y = _labels(positive, chosen)
         g = _matched_groups(positive, chosen_sets)
-        return (
-            auc(y, contrast_scores(blocks, y, plan, groups=g)),
-            auc(y, contrast_scores({"covariates": covariate_block(meta, plan)}, y, plan, groups=g)),
-            used,
-        )
+        floor = {"covariates": covariate_block(meta, plan)}
+        floor_auc = auc(y, contrast_scores(floor, y, plan, groups=g))
+        scored = _grouped_contrast_scores(blocks, y, plan, block_groups, groups=g)
+        scores = {key: (auc(y, scored[key]), floor_auc) for key in block_groups}
+        return scores, _match_key(used)
+
+    def summarize(draws, shares):
+        aucs = _interval(draws[:, 0])
+        return {
+            "auc_median": aucs["median"],
+            "auc_95": aucs["95"],
+            "share_of_draws_above_chance": _share(draws[:, 0], 0.5),
+            "covariates_auc_median": _interval(draws[:, 1])["median"],
+            "n_positive": int(len(positive)),
+            "n_draws": int(len(draws)),
+            "realised_match_shares": shares,
+        }
 
     rows = Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws))
-    draws = np.array([row[:2] for row in rows], dtype=float)
-    matched = {"": [row[2] for row in rows]}
-    return {
-        "auc_median": float(np.median(draws[:, 0])),
-        "auc_95": [float(np.quantile(draws[:, 0], 0.025)), float(np.quantile(draws[:, 0], 0.975))],
-        "share_of_draws_above_chance": float((draws[:, 0] > 0.5).mean()),
-        "covariates_auc_median": float(np.median(draws[:, 1])),
-        "n_positive": int(len(positive)),
-        "n_draws": int(len(draws)),
-    }, (draws[:, 0], matched)
+    return _collect_draws(rows, block_groups, summarize, 0, pair=False)
 
 
 def _axis(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
     """Normalisation index of matched draws of medicated children on the axis of
     unmedicated ADHD vs matched controls."""
     _check_size(plan, unmedicated, medicated, control)
+    block_groups = _block_groups(blocks)
 
     def axis(draw):
         rng = np.random.default_rng(plan.random_state + 3000 + draw)
@@ -338,24 +442,29 @@ def _axis(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
             meta.loc[control], ref, rng, plan.match, plan.control_ratio
         )
         chosen, _, drawn_used = matched_draw(meta.loc[medicated], ref, rng, plan.match)
+        y_unmed, y_med = _labels(unmedicated, controls), _labels(chosen, controls)
         g = _matched_groups(unmedicated, ctrl_sets)
-        score = axis_scores(blocks, _labels(unmedicated, controls), chosen, plan, groups=g)
-        return (
-            normalisation_index(score, controls, unmedicated, chosen),
-            auc(_labels(unmedicated, controls), score),
-            auc(_labels(chosen, controls), score),
-            controls_used,
-            drawn_used,
-        )
+        scored = _grouped_axis_scores(blocks, y_unmed, chosen, plan, block_groups, groups=g)
+        scores = {
+            key: (
+                normalisation_index(scored[key], controls, unmedicated, chosen),
+                auc(y_unmed, scored[key]),
+                auc(y_med, scored[key]),
+            )
+            for key in block_groups
+        }
+        return scores, (_match_key(controls_used), _match_key(drawn_used))
+
+    def summarize(axes, shares):
+        return {
+            "normalisation_index": _interval(axes[:, 0]),
+            "unmedicated_vs_control_auc": _interval(axes[:, 1]),
+            "medicated_vs_control_auc": _interval(axes[:, 2]),
+            "realised_match_shares": shares,
+        }
 
     rows = Parallel(n_jobs=n_jobs)(delayed(axis)(d) for d in range(plan.n_draws))
-    axes = np.array([row[:3] for row in rows], dtype=float)
-    matched = {"controls": [row[3] for row in rows], "drawn": [row[4] for row in rows]}
-    return {
-        "normalisation_index": _interval(axes[:, 0]),
-        "unmedicated_vs_control_auc": _interval(axes[:, 1]),
-        "medicated_vs_control_auc": _interval(axes[:, 2]),
-    }, (axes[:, 0], matched)
+    return _collect_draws(rows, block_groups, summarize, 0)
 
 
 def _transfer(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
@@ -363,6 +472,7 @@ def _transfer(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
     both drawn with the unmedicated children's make-up and at ``control_ratio`` times their
     size, so the classifier is trained on balanced groups."""
     _check_size(plan, unmedicated, medicated, control)
+    block_groups = _block_groups(blocks)
 
     def transfer(draw):
         rng = np.random.default_rng(plan.random_state + 4000 + draw)
@@ -373,24 +483,29 @@ def _transfer(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
         chosen, chosen_sets, drawn_used = matched_draw(
             meta.loc[medicated], ref, rng, plan.match, plan.control_ratio
         )
+        y_med, y_unmed = _labels(chosen, controls), _labels(unmedicated, controls)
         g = _matched_groups(chosen_sets, ctrl_sets)
-        score = axis_scores(blocks, _labels(chosen, controls), unmedicated, plan, groups=g)
-        return (
-            normalisation_index(score, controls, chosen, unmedicated),
-            auc(_labels(chosen, controls), score),
-            auc(_labels(unmedicated, controls), score),
-            controls_used,
-            drawn_used,
-        )
+        scored = _grouped_axis_scores(blocks, y_med, unmedicated, plan, block_groups, groups=g)
+        scores = {
+            key: (
+                normalisation_index(scored[key], controls, chosen, unmedicated),
+                auc(y_med, scored[key]),
+                auc(y_unmed, scored[key]),
+            )
+            for key in block_groups
+        }
+        return scores, (_match_key(controls_used), _match_key(drawn_used))
+
+    def summarize(values, shares):
+        return {
+            "adhd_index": _interval(values[:, 0]),
+            "medicated_vs_control_auc": _interval(values[:, 1]),
+            "unmedicated_vs_control_auc": _interval(values[:, 2]),
+            "realised_match_shares": shares,
+        }
 
     rows = Parallel(n_jobs=n_jobs)(delayed(transfer)(d) for d in range(plan.n_draws))
-    values = np.array([row[:3] for row in rows], dtype=float)
-    matched = {"controls": [row[3] for row in rows], "drawn": [row[4] for row in rows]}
-    return {
-        "adhd_index": _interval(values[:, 0]),
-        "medicated_vs_control_auc": _interval(values[:, 1]),
-        "unmedicated_vs_control_auc": _interval(values[:, 2]),
-    }, (values[:, 0], matched)
+    return _collect_draws(rows, block_groups, summarize, 0)
 
 
 def _drug_transfer(blocks, meta, reference, other, control, plan, n_jobs, names):
@@ -398,6 +513,7 @@ def _drug_transfer(blocks, meta, reference, other, control, plan, n_jobs, names)
     the reference drug's children's make-up."""
     _check_size(plan, reference, other, control)
     ref_name, other_name = names
+    block_groups = _block_groups(blocks)
 
     def transfer(draw):
         rng = np.random.default_rng(plan.random_state + 5000 + draw)
@@ -406,38 +522,40 @@ def _drug_transfer(blocks, meta, reference, other, control, plan, n_jobs, names)
             meta.loc[control], ref, rng, plan.match, plan.control_ratio
         )
         chosen, chosen_sets, drawn_used = matched_draw(meta.loc[other], ref, rng, plan.match)
-        on_ref = axis_scores(
-            blocks,
-            _labels(reference, controls),
-            chosen,
-            plan,
-            groups=_matched_groups(reference, ctrl_sets),
+        y_ref, y_other = _labels(reference, controls), _labels(chosen, controls)
+        on_ref = _grouped_axis_scores(
+            blocks, y_ref, chosen, plan, block_groups, groups=_matched_groups(reference, ctrl_sets)
         )
-        on_other = axis_scores(
+        on_other = _grouped_axis_scores(
             blocks,
-            _labels(chosen, controls),
+            y_other,
             reference,
             plan,
+            block_groups,
             groups=_matched_groups(chosen_sets, ctrl_sets),
         )
-        return (
-            normalisation_index(on_ref, controls, reference, chosen),
-            normalisation_index(on_other, controls, chosen, reference),
-            auc(_labels(reference, controls), on_ref),
-            auc(_labels(chosen, controls), on_other),
-            controls_used,
-            drawn_used,
-        )
+        scores = {
+            key: (
+                normalisation_index(on_ref[key], controls, reference, chosen),
+                normalisation_index(on_other[key], controls, chosen, reference),
+                auc(y_ref, on_ref[key]),
+                auc(y_other, on_other[key]),
+            )
+            for key in block_groups
+        }
+        return scores, (_match_key(controls_used), _match_key(drawn_used))
+
+    def summarize(values, shares):
+        return {
+            f"{other_name}_on_{ref_name}_axis_index": _interval(values[:, 0]),
+            f"{ref_name}_on_{other_name}_axis_index": _interval(values[:, 1]),
+            f"{ref_name}_vs_control_auc": _interval(values[:, 2]),
+            f"{other_name}_vs_control_auc": _interval(values[:, 3]),
+            "realised_match_shares": shares,
+        }
 
     rows = Parallel(n_jobs=n_jobs)(delayed(transfer)(d) for d in range(plan.n_draws))
-    values = np.array([row[:4] for row in rows], dtype=float)
-    matched = {"controls": [row[4] for row in rows], "drawn": [row[5] for row in rows]}
-    return {
-        f"{other_name}_on_{ref_name}_axis_index": _interval(values[:, 0]),
-        f"{ref_name}_on_{other_name}_axis_index": _interval(values[:, 1]),
-        f"{ref_name}_vs_control_auc": _interval(values[:, 2]),
-        f"{other_name}_vs_control_auc": _interval(values[:, 3]),
-    }, (values[:, :2], matched)
+    return _collect_draws(rows, block_groups, summarize, slice(None, 2))
 
 
 def contrasts(
@@ -451,6 +569,7 @@ def contrasts(
     control, unmedicated, medicated = (members[g] for g in ("control", "unmedicated", "medicated"))
     ref_name, other_name = plan.drugs  # the reference drug is the smaller group
     ref, other = members[ref_name], members[other_name]
+    sources = list(_source_blocks(blocks))
     logger.info(
         "%d controls, %d unmedicated, %d medicated (%d %s, %d %s)",
         len(control),
@@ -462,24 +581,29 @@ def contrasts(
         other_name,
     )
     summary, draws, all_matched = {}, {}, []
+    by_source: dict[str, dict[str, Any]] = {source: {} for source in sources}
 
     def attempt(name, columns, fn, *fn_args):
         try:
-            summary[name], (values, matched) = fn(*fn_args)
+            summary[name], (draw_values, source_summaries, matched) = fn(*fn_args)
         except (ValueError, RuntimeError) as error:  # too small a group, a failed fit
             logger.warning("%s skipped: %s", name, error)
-            summary[name] = {"skipped": str(error)}
+            skipped = {"skipped": str(error)}
+            summary[name] = skipped
+            for source in sources:
+                by_source[source][name] = dict(skipped)
             return
-        values = np.asarray(values).reshape(len(values), -1)
-        for column, value in zip(columns, values.T, strict=True):
-            draws[column] = value
-        shares = {}
+        for key, raw in draw_values.items():
+            values = np.asarray(raw).reshape(len(raw), -1)
+            prefix = f"{key}__" if key else ""
+            for column, value in zip(columns, values.T, strict=True):
+                draws[f"{prefix}{column}"] = value
+        for source, src_summary in source_summaries.items():
+            by_source[source][name] = src_summary
         for role, used in matched.items():
-            keys = [",".join(cols) or "none" for cols in used]
-            shares[role] = pd.Series(keys, dtype=object).value_counts(normalize=True).to_dict()
-            draws[f"{name}_{role}_matched_on" if role else f"{name}_matched_on"] = keys
-            all_matched.extend(keys)
-        summary[name]["realised_match_shares"] = shares.get("", shares)
+            column = f"{name}_{role}_matched_on" if role else f"{name}_matched_on"
+            draws[column] = used
+            all_matched.extend(used)
 
     attempt(
         "unmedicated_vs_control",
@@ -564,6 +688,8 @@ def contrasts(
         n_jobs,
         (ref_name, other_name),
     )
+    summary["by_source"] = by_source
+    summary["sources"] = sources
     summary["matched_on"] = list(plan.match)
     summary["realised_match_shares"] = (
         pd.Series(all_matched, dtype=object).value_counts(normalize=True).to_dict()
@@ -575,8 +701,8 @@ def contrasts(
 def load_children(
     config: Mapping[str, Any], plan: MedicationContrastPlan
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
-    """Mean embedding per child, model and condition, and each child's group and covariate
-    columns."""
+    """Mean embedding per child, model and condition (and optional QC'd descriptors), with
+    each child's group and covariate columns."""
     columns = list(
         dict.fromkeys(
             [
@@ -587,6 +713,14 @@ def load_children(
         )
     )
     blocks, rows = {}, []
+
+    def record_meta(container, child):
+        rows.append(
+            pd.DataFrame(
+                {c: np.asarray(container.coords[c]).astype(str) for c in columns}, index=child
+            )
+        )
+
     for model in plan.embedding_models:
         scope_config = {**config, **config["embeddings"], "embedding_model_key": model}
         for condition in plan.conditions:
@@ -596,11 +730,35 @@ def load_children(
             blocks[f"{model}_{condition.split('_')[0]}"] = (
                 pd.DataFrame(X, index=child).groupby(level=0).mean()
             )
-            rows.append(
+            record_meta(container, child)
+
+    if config.get("descriptor_table_path"):
+        scope_config = {**config, **config["descriptors"]}
+        frames, children, conditions = [], [], []
+        for condition in plan.conditions:
+            container, meta, _ = load_condition_scope(scope_config, condition, plan.target)
+            # the descriptor QC of a flat unit of the classical decoding
+            container, keep = apply_unit_qc(container, container, scope_config)
+            meta = meta.iloc[keep].reset_index(drop=True)
+            child = meta["group_id"].astype(str).to_numpy()
+            frames.append(
                 pd.DataFrame(
-                    {c: np.asarray(container.coords[c]).astype(str) for c in columns}, index=child
+                    np.asarray(container.X, dtype=float), columns=container.coords["feature"]
                 )
             )
+            children.append(child)
+            conditions.append(np.full(len(child), condition))
+            record_meta(container, child)
+        flat = pd.concat(frames, ignore_index=True)
+        # no imputation: a column missing in one condition, or with a NaN, is dropped
+        flat = flat.loc[:, flat.notna().all()]
+        child_all, cond_all = np.concatenate(children), np.concatenate(conditions)
+        for condition in plan.conditions:
+            mask = cond_all == condition
+            blocks[f"descriptors_{condition.split('_')[0]}"] = (
+                flat.loc[mask].set_axis(child_all[mask]).groupby(level=0).mean()
+            )
+
     meta = pd.concat(rows)
     return blocks, meta[~meta.index.duplicated()]
 
@@ -642,6 +800,9 @@ def main() -> None:
         default=None,
         help="Override the config's embedding_models list (e.g. cbramod_seed-0 ...).",
     )
+    parser.add_argument(
+        "--descriptor_table_path", default=None, help="sensor_recording_features.parquet"
+    )
     parser.add_argument("--derivative_root", default=None, help="Decoding output root.")
     parser.add_argument("--n_draws", type=int, default=None)
     parser.add_argument("--n_jobs", type=int, default=None)
@@ -664,6 +825,7 @@ def main() -> None:
             target=args.target,
             embedding_derivative_root=args.embedding_derivative_root,
             embedding_models=args.embedding_models,
+            descriptor_table_path=args.descriptor_table_path,
             derivative_root=args.derivative_root,
             n_draws=args.n_draws,
             n_jobs=args.n_jobs,

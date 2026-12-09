@@ -36,11 +36,13 @@ fi
 COHORT_CONFIG=${CONFIGS[$(( (TASK_ID - 1) / ${#SCHEMES[@]} ))]}
 SCHEME=${SCHEMES[$(( (TASK_ID - 1) % ${#SCHEMES[@]} ))]}
 ANALYSIS_CONFIG=${ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/medication_contrast.yaml}
+TABLE="$DESCRIPTORS_ROOT/combined/sensor_recording_features.parquet"
 
 require_dir "$EMBEDDING_PROJECT_ROOT"
 require_file "$METADATA_PATH"
 require_file "$COHORT_CONFIG"
 require_file "$ANALYSIS_CONFIG"
+require_file "$TABLE"
 
 dra_activate
 THREADS=${SLURM_CPUS_PER_TASK:-16}
@@ -61,6 +63,7 @@ python -m eeg_adhd_epilepsy.analysis.medication_contrast \
     --desc "$EPOCHS_DESC" \
     --embedding_derivative_root "$EMBEDDING_PROJECT_ROOT" \
     "${MODEL_ARGS[@]}" \
+    --descriptor_table_path "$TABLE" \
     --derivative_root "$DECODING_ROOT" \
     --n_draws "${N_DRAWS:-100}" \
     --match "$SCHEME" \
