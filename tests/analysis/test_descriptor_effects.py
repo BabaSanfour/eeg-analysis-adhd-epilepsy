@@ -4,6 +4,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis import dataset, descriptor_effects
@@ -116,3 +117,45 @@ def test_nans_are_counted_not_imputed(tmp_path, monkeypatch):
     summary = json.loads((root / "summary.json").read_text())
     assert summary["n_children"]["EO_baseline"] == {"pos": 25, "neg": 25}
     assert (summary["positive_group"], summary["negative_group"]) == ("med_adhd", "ctrl")
+
+
+def test_multi_run_child_averages_to_one_row(tmp_path, monkeypatch):
+    base = _mock(6, seed=1)
+
+    def build_multi(bad_label=False):
+        def build(args, metadata, condition, target_col=None):
+            dc = base(args, metadata, condition, target_col)
+            if condition != "EO_baseline":
+                return dc
+            X = dc.X.copy()
+            X[1:6, [2, 5, 6]] = np.arange(1.0, 6.0)[:, None]
+            X[0, [2, 5, 6]] = [np.nan, 10.0, 10.0]
+            run2 = X[0:1].copy()
+            run2[0, [2, 5, 6]] = [np.nan, 20.0, np.nan]
+            coords = {
+                k: np.concatenate([v, v[:1]]) if k not in FCOORDS else v
+                for k, v in dc.coords.items()
+            }
+            if bad_label:
+                coords["combined_diagnosis"][-1] = "ADHD"
+            ids = np.concatenate([np.asarray(dc.ids, dtype=object), np.array(["c000_r2"])])
+            return DataContainer(np.vstack([X, run2]), dims=dc.dims, coords=coords, ids=ids)
+
+        return build
+
+    monkeypatch.setattr(dataset, "build_dataset", build_multi())
+    root = descriptor_effects.run(_cfg(tmp_path / "ok") | {"n_resamples": 50})
+    eo = pd.read_csv(root / "effects.csv").query("condition == 'EO_baseline'")
+    fz = eo.query("descriptor == 'mean_log_abs_alpha' and sensor == 'Fz'").iloc[0]
+    cz = eo.query("descriptor == 'mean_log_abs_alpha' and sensor == 'Cz'").iloc[0]
+    pz = eo.query("descriptor == 'agg_ratio_theta_beta' and sensor == 'Pz'").iloc[0]
+    assert (fz["n_neg"], fz["n_missing_neg"]) == (6, 0) and fz["mean_neg"] == pytest.approx(5.0)
+    assert (cz["n_neg"], cz["n_missing_neg"]) == (6, 0) and cz["mean_neg"] == pytest.approx(25 / 6)
+    assert (pz["n_neg"], pz["n_missing_neg"]) == (5, 1) and pz["mean_neg"] == pytest.approx(3.0)
+    summary = json.loads((root / "summary.json").read_text())
+    assert summary["n_children"]["EO_baseline"] == {"pos": 6, "neg": 6}
+    assert summary["n_children_multi_run"] == {"EO_baseline": 1, "EC_baseline": 0}
+
+    monkeypatch.setattr(dataset, "build_dataset", build_multi(bad_label=True))
+    with pytest.raises(ValueError, match="Inconsistent 'y'"):
+        descriptor_effects.run(_cfg(tmp_path / "bad") | {"n_resamples": 50})
