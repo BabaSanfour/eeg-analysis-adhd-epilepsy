@@ -263,8 +263,10 @@ def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
     def one(draw):
         rng = np.random.default_rng(seed + 1000 + draw)
         ref = meta.loc[reference]
-        controls, ctrl_sets = matched_draw(meta.loc[control], ref, rng, match, ratio=ratio)
-        chosen, chosen_sets = matched_draw(meta.loc[pool], ref, rng, match)
+        controls, ctrl_sets, controls_used = matched_draw(
+            meta.loc[control], ref, rng, match, ratio=ratio
+        )
+        chosen, chosen_sets, drawn_used = matched_draw(meta.loc[pool], ref, rng, match)
         y_ref, y_pool = _labels(reference, controls), _labels(chosen, controls)
         g_ref = _matched_groups(reference, ctrl_sets)
         g_pool = _matched_groups(chosen_sets, ctrl_sets)
@@ -273,9 +275,13 @@ def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
             auc(y_ref, contrast_scores(blocks, y_ref, plan, groups=g_ref)),
             auc(y_pool, contrast_scores(blocks, y_pool, plan, groups=g_pool)),
             auc(y_ref, contrast_scores(floor, y_ref, plan, groups=g_ref)),
+            controls_used,
+            drawn_used,
         )
 
-    draws = np.array(Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws)))
+    rows = Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws))
+    draws = np.array([row[:3] for row in rows], dtype=float)
+    matched = {"controls": [row[3] for row in rows], "drawn": [row[4] for row in rows]}
     difference = draws[:, 0] - draws[:, 1]
     return {
         "reference_auc": _interval(draws[:, 0]),
@@ -286,7 +292,7 @@ def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
         "n_reference": int(len(reference)),
         "n_controls": int(ratio * len(reference)),
         "n_draws": int(len(draws)),
-    }, draws[:, :2]
+    }, (draws[:, :2], matched)
 
 
 def _direct(blocks, meta, positive, pool, plan, n_jobs):
@@ -296,15 +302,20 @@ def _direct(blocks, meta, positive, pool, plan, n_jobs):
 
     def one(draw):
         rng = np.random.default_rng(plan.random_state + 2000 + draw)
-        chosen, chosen_sets = matched_draw(meta.loc[pool], meta.loc[positive], rng, plan.match)
+        chosen, chosen_sets, used = matched_draw(
+            meta.loc[pool], meta.loc[positive], rng, plan.match
+        )
         y = pd.Series(1, index=positive).combine_first(pd.Series(0, index=chosen)).astype(int)
         g = _matched_groups(positive, chosen_sets)
         return (
             auc(y, contrast_scores(blocks, y, plan, groups=g)),
             auc(y, contrast_scores({"covariates": covariate_block(meta, plan)}, y, plan, groups=g)),
+            used,
         )
 
-    draws = np.array(Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws)))
+    rows = Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws))
+    draws = np.array([row[:2] for row in rows], dtype=float)
+    matched = {"": [row[2] for row in rows]}
     return {
         "auc_median": float(np.median(draws[:, 0])),
         "auc_95": [float(np.quantile(draws[:, 0], 0.025)), float(np.quantile(draws[:, 0], 0.975))],
@@ -312,7 +323,7 @@ def _direct(blocks, meta, positive, pool, plan, n_jobs):
         "covariates_auc_median": float(np.median(draws[:, 1])),
         "n_positive": int(len(positive)),
         "n_draws": int(len(draws)),
-    }, draws[:, 0]
+    }, (draws[:, 0], matched)
 
 
 def _axis(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
@@ -323,24 +334,28 @@ def _axis(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
     def axis(draw):
         rng = np.random.default_rng(plan.random_state + 3000 + draw)
         ref = meta.loc[unmedicated]
-        controls, ctrl_sets = matched_draw(
+        controls, ctrl_sets, controls_used = matched_draw(
             meta.loc[control], ref, rng, plan.match, plan.control_ratio
         )
-        chosen, _ = matched_draw(meta.loc[medicated], ref, rng, plan.match)
+        chosen, _, drawn_used = matched_draw(meta.loc[medicated], ref, rng, plan.match)
         g = _matched_groups(unmedicated, ctrl_sets)
         score = axis_scores(blocks, _labels(unmedicated, controls), chosen, plan, groups=g)
         return (
             normalisation_index(score, controls, unmedicated, chosen),
             auc(_labels(unmedicated, controls), score),
             auc(_labels(chosen, controls), score),
+            controls_used,
+            drawn_used,
         )
 
-    axes = np.array(Parallel(n_jobs=n_jobs)(delayed(axis)(d) for d in range(plan.n_draws)))
+    rows = Parallel(n_jobs=n_jobs)(delayed(axis)(d) for d in range(plan.n_draws))
+    axes = np.array([row[:3] for row in rows], dtype=float)
+    matched = {"controls": [row[3] for row in rows], "drawn": [row[4] for row in rows]}
     return {
         "normalisation_index": _interval(axes[:, 0]),
         "unmedicated_vs_control_auc": _interval(axes[:, 1]),
         "medicated_vs_control_auc": _interval(axes[:, 2]),
-    }, axes[:, 0]
+    }, (axes[:, 0], matched)
 
 
 def _transfer(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
@@ -352,10 +367,10 @@ def _transfer(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
     def transfer(draw):
         rng = np.random.default_rng(plan.random_state + 4000 + draw)
         ref = meta.loc[unmedicated]
-        controls, ctrl_sets = matched_draw(
+        controls, ctrl_sets, controls_used = matched_draw(
             meta.loc[control], ref, rng, plan.match, plan.control_ratio
         )
-        chosen, chosen_sets = matched_draw(
+        chosen, chosen_sets, drawn_used = matched_draw(
             meta.loc[medicated], ref, rng, plan.match, plan.control_ratio
         )
         g = _matched_groups(chosen_sets, ctrl_sets)
@@ -364,14 +379,18 @@ def _transfer(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
             normalisation_index(score, controls, chosen, unmedicated),
             auc(_labels(chosen, controls), score),
             auc(_labels(unmedicated, controls), score),
+            controls_used,
+            drawn_used,
         )
 
-    values = np.array(Parallel(n_jobs=n_jobs)(delayed(transfer)(d) for d in range(plan.n_draws)))
+    rows = Parallel(n_jobs=n_jobs)(delayed(transfer)(d) for d in range(plan.n_draws))
+    values = np.array([row[:3] for row in rows], dtype=float)
+    matched = {"controls": [row[3] for row in rows], "drawn": [row[4] for row in rows]}
     return {
         "adhd_index": _interval(values[:, 0]),
         "medicated_vs_control_auc": _interval(values[:, 1]),
         "unmedicated_vs_control_auc": _interval(values[:, 2]),
-    }, values[:, 0]
+    }, (values[:, 0], matched)
 
 
 def _drug_transfer(blocks, meta, reference, other, control, plan, n_jobs, names):
@@ -383,10 +402,10 @@ def _drug_transfer(blocks, meta, reference, other, control, plan, n_jobs, names)
     def transfer(draw):
         rng = np.random.default_rng(plan.random_state + 5000 + draw)
         ref = meta.loc[reference]
-        controls, ctrl_sets = matched_draw(
+        controls, ctrl_sets, controls_used = matched_draw(
             meta.loc[control], ref, rng, plan.match, plan.control_ratio
         )
-        chosen, chosen_sets = matched_draw(meta.loc[other], ref, rng, plan.match)
+        chosen, chosen_sets, drawn_used = matched_draw(meta.loc[other], ref, rng, plan.match)
         on_ref = axis_scores(
             blocks,
             _labels(reference, controls),
@@ -406,15 +425,19 @@ def _drug_transfer(blocks, meta, reference, other, control, plan, n_jobs, names)
             normalisation_index(on_other, controls, chosen, reference),
             auc(_labels(reference, controls), on_ref),
             auc(_labels(chosen, controls), on_other),
+            controls_used,
+            drawn_used,
         )
 
-    values = np.array(Parallel(n_jobs=n_jobs)(delayed(transfer)(d) for d in range(plan.n_draws)))
+    rows = Parallel(n_jobs=n_jobs)(delayed(transfer)(d) for d in range(plan.n_draws))
+    values = np.array([row[:4] for row in rows], dtype=float)
+    matched = {"controls": [row[4] for row in rows], "drawn": [row[5] for row in rows]}
     return {
         f"{other_name}_on_{ref_name}_axis_index": _interval(values[:, 0]),
         f"{ref_name}_on_{other_name}_axis_index": _interval(values[:, 1]),
         f"{ref_name}_vs_control_auc": _interval(values[:, 2]),
         f"{other_name}_vs_control_auc": _interval(values[:, 3]),
-    }, values[:, :2]
+    }, (values[:, :2], matched)
 
 
 def contrasts(
@@ -438,11 +461,11 @@ def contrasts(
         len(other),
         other_name,
     )
-    summary, draws = {}, {}
+    summary, draws, all_matched = {}, {}, []
 
     def attempt(name, columns, fn, *fn_args):
         try:
-            summary[name], values = fn(*fn_args)
+            summary[name], (values, matched) = fn(*fn_args)
         except (ValueError, RuntimeError) as error:  # too small a group, a failed fit
             logger.warning("%s skipped: %s", name, error)
             summary[name] = {"skipped": str(error)}
@@ -450,6 +473,13 @@ def contrasts(
         values = np.asarray(values).reshape(len(values), -1)
         for column, value in zip(columns, values.T, strict=True):
             draws[column] = value
+        shares = {}
+        for role, used in matched.items():
+            keys = [",".join(cols) or "none" for cols in used]
+            shares[role] = pd.Series(keys, dtype=object).value_counts(normalize=True).to_dict()
+            draws[f"{name}_{role}_matched_on" if role else f"{name}_matched_on"] = keys
+            all_matched.extend(keys)
+        summary[name]["realised_match_shares"] = shares.get("", shares)
 
     attempt(
         "unmedicated_vs_control",
@@ -535,6 +565,9 @@ def contrasts(
         (ref_name, other_name),
     )
     summary["matched_on"] = list(plan.match)
+    summary["realised_match_shares"] = (
+        pd.Series(all_matched, dtype=object).value_counts(normalize=True).to_dict()
+    )
     summary["n_children"] = {name: len(index) for name, index in members.items()}
     return summary, pd.DataFrame(draws)
 
