@@ -41,6 +41,7 @@ from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_info
 
 from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container, foundation_embedding_file
+from eeg_adhd_epilepsy.analysis.utils.decoding import class_order_skip_reason
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root, read_participants
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
@@ -71,6 +72,7 @@ class DiagnosticTask:
     blocks: np.ndarray
     selection_fingerprint: str
     target_encoding: str
+    skip_reason: str | None = None
 
 
 def _selection_fingerprint(
@@ -159,18 +161,45 @@ def build_diagnostic_tasks(
                 }:
                     continue
                 diagnostic_container = scoped_container
-                if eval_spec.get("class_order"):
+                class_order = eval_spec.get("class_order")
+                skip_reason: str | None = None
+                if class_order:
                     diagnostic_container = scoped_container.select(
-                        **{target_col: list(eval_spec["class_order"])}
+                        **{target_col: list(class_order)}
                     )
-                _, y, _, selected_frame = prepare_target(
-                    diagnostic_container,
-                    eval_spec,
-                    group_col=str(
-                        eval_spec.get("group_col", config.get("group_col", "patient_group_id"))
-                    ),
-                )
-                selected_indices = selected_frame["_diagnostic_row"].to_numpy(dtype=int)
+                    skip_reason = class_order_skip_reason(
+                        np.asarray(diagnostic_container.coords[target_col], dtype=object),
+                        eval_name,
+                        class_order,
+                    )
+                if skip_reason is not None:
+                    LOGGER.info(
+                        "Skipping %s (%s/%s): %s", eval_name, population, scope, skip_reason
+                    )
+                    selected_indices = np.asarray(
+                        diagnostic_container.coords["_diagnostic_row"], dtype=int
+                    )
+                    labels = np.asarray(diagnostic_container.coords[target_col], dtype=object)
+                    obs_ids = (
+                        np.asarray(diagnostic_container.ids, dtype=object).astype(str)
+                        if diagnostic_container.ids is not None
+                        else selected_indices.astype(str)
+                    )
+                    target_encoding = "{}"
+                else:
+                    _, y, _, selected_frame = prepare_target(
+                        diagnostic_container,
+                        eval_spec,
+                        group_col=str(
+                            eval_spec.get("group_col", config.get("group_col", "patient_group_id"))
+                        ),
+                    )
+                    selected_indices = selected_frame["_diagnostic_row"].to_numpy(dtype=int)
+                    labels = np.asarray(y)
+                    obs_ids = selected_frame["sample_id"].astype(str).to_numpy()
+                    target_encoding = json.dumps(
+                        selected_frame.attrs.get("label_encoding", {}), sort_keys=True
+                    )
                 task = DiagnosticTask(
                     population=population,
                     scope=scope,
@@ -178,13 +207,12 @@ def build_diagnostic_tasks(
                     target_col=target_col,
                     indices=selected_indices,
                     subjects=subjects[selected_indices],
-                    labels=np.asarray(y),
-                    observation_ids=selected_frame["sample_id"].astype(str).to_numpy(),
+                    labels=labels,
+                    observation_ids=obs_ids,
                     blocks=halves[selected_indices],
                     selection_fingerprint="",
-                    target_encoding=json.dumps(
-                        selected_frame.attrs.get("label_encoding", {}), sort_keys=True
-                    ),
+                    target_encoding=target_encoding,
+                    skip_reason=skip_reason,
                 )
                 tasks.append(replace(task, selection_fingerprint=_selection_fingerprint(task)))
     return tasks
@@ -255,6 +283,15 @@ def score_variance_diagnostics(
     n_jobs = int(config.get("n_jobs", 1) or 1)
 
     def score_one(task: DiagnosticTask) -> list[dict[str, Any]]:
+        if task.skip_reason is not None:
+            return skipped_variance_diagnostics(
+                [task],
+                config,
+                transform=transform,
+                reason=task.skip_reason,
+                n_features=features.shape[1],
+                extra=extra,
+            )
         diagnostic_container = DataContainer(
             X=features[task.indices],
             dims=("obs", "feature"),
@@ -305,10 +342,12 @@ def skipped_variance_diagnostics(
     transform: str,
     reason: str,
     n_features: int,
+    extra: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Return report-visible status rows for a transform that was not materialized."""
     return [
         {
+            **(extra or {}),
             "transform": transform,
             "cohort_name": str(config["dataset_name"]),
             "population": task.population,

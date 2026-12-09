@@ -330,3 +330,77 @@ def test_parallel_diagnostics_match_sequential():
         row["eval_name"] for row in sequential_rows
     ]
     assert parallel_rows == sequential_rows
+
+
+def test_matched_run_skips_target_when_class_order_class_is_dropped(tmp_path, monkeypatch):
+    rng = np.random.default_rng(37)
+    n_subjects, per_subject = 8, 4
+    n_obs = n_subjects * per_subject
+    subjects = np.repeat([f"s{i}" for i in range(n_subjects)], per_subject)
+    # Matching on sex + age drops the two 5-8 control subjects (no 5-8 ADHD), leaving 2 of 3 ages.
+    ages = np.repeat([7.1, 7.4, 10.2, 15.1, 10.3, 10.7, 15.2, 15.6], per_subject)
+    age_groups = np.repeat(
+        ["5-8", "5-8", "9-12", "13-18", "9-12", "9-12", "13-18", "13-18"], per_subject
+    )
+    adhd = np.repeat([0, 0, 0, 0, 1, 1, 1, 1], per_subject)
+    container = DataContainer(
+        X=rng.standard_normal((n_obs, 4)),
+        dims=("obs", "feature"),
+        coords={
+            "subject": subjects,
+            "patient_group_id": subjects,
+            "recording_id": subjects,
+            "condition": np.full(n_obs, "EO_baseline", dtype=object),
+            "start": np.tile(np.arange(per_subject, dtype=float), n_subjects),
+            "adhd": adhd,
+            "combined_diagnosis": np.where(adhd == 1, "ADHD", "Control"),
+            "sex": np.full(n_obs, "M", dtype=object),
+            "age": ages,
+            "age_group": age_groups,
+        },
+        ids=np.asarray([f"w{i:03d}" for i in range(n_obs)], dtype=object),
+    )
+    monkeypatch.setattr(vd, "load_embeddings", lambda *args, **kwargs: container)
+    monkeypatch.setattr(vd, "read_participants", lambda *args, **kwargs: pd.DataFrame())
+    config = {
+        "dataset_name": "matched_dropped_age",
+        "bids_root": str(tmp_path),
+        "embedding_derivative_root": str(tmp_path),
+        "embedding_model_key": "cbramod",
+        "desc": "base",
+        "diagnostic_transform": "none",
+        "metadata": str(tmp_path / "participants.tsv"),
+        "variance_diagnostics_root": str(tmp_path / "vdiag"),
+        "matched": True,
+        "group_filters": [{"adhd": [0]}, {"adhd": [1]}],
+        "diagnostic_populations": ["clinical_task_subset"],
+        "evals": [
+            {
+                "name": "med_adhd_vs_ctrl",
+                "target_col": "combined_diagnosis",
+                "positive_class": "1",
+                "label_map": {"Control": "0", "ADHD": "1"},
+            },
+            {
+                "name": "age_separation",
+                "target_col": "age_group",
+                "class_order": ["5-8", "9-12", "13-18"],
+            },
+        ],
+        "n_null_permutations": 2,
+        "random_state": 0,
+    }
+
+    output_path = vd.run(config)
+    df = pd.read_csv(output_path)
+
+    age_rows = df[df["eval_name"] == "age_separation"]
+    assert len(age_rows) == 1
+    assert age_rows["status"].iloc[0] == "skipped"
+    assert (
+        age_rows["reason"].iloc[0]
+        == "Target 'age_separation' has 2 of 3 classes (class_order=['5-8', '9-12', '13-18'])."
+    )
+    diag_rows = df[df["eval_name"] == "med_adhd_vs_ctrl"]
+    assert "between_subject_eta2" in set(diag_rows["metric"])
+    assert diag_rows["value"].notna().any()
