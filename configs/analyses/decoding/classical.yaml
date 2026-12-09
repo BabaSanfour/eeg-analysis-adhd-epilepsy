@@ -49,7 +49,7 @@ feature_selection:
       - recording
 
 tuning:
-  enabled: false
+  enabled: true
   scoring: balanced_accuracy
   n_splits: 3
 
