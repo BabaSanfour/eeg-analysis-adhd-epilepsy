@@ -23,8 +23,9 @@ Every effect is oriented as **``positive_group`` minus ``negative_group``** (pos
 - ``age_interaction.csv`` (cohorts spanning >= 2 age groups only): OLS
   ``y ~ group + age + group:age + sex`` via :func:`numpy.linalg.lstsq` on ``mean_exponent`` and
   ``mean_offset`` (``mean`` and each sensor), with ``age`` centred on the cohort mean and
-  constant covariates dropped; reports ``coef_group_age``, 95% bootstrap CI, ``p_bootstrap``,
-  and counts.
+  constant covariates dropped; reports ``coef_group_age``, 95% bootstrap CI,
+  ``p_bootstrap = min(1, 2 * min((k_le + 1) / (B + 1), (k_ge + 1) / (B + 1)))`` (``B`` finite
+  resamples; ``k_le``/``k_ge`` counts ``<= 0``/``>= 0``), and counts.
 """
 
 from __future__ import annotations
@@ -328,7 +329,8 @@ def _fit_age_interaction(
             if boot.size:
                 alpha = 1.0 - plan.ci
                 lo, hi = (float(x) for x in np.quantile(boot, [alpha / 2.0, 1.0 - alpha / 2.0]))
-                p_boot = float(min(1.0, 2.0 * min(np.mean(boot <= 0.0), np.mean(boot >= 0.0))))
+                k_le, k_ge = int(np.sum(boot <= 0.0)), int(np.sum(boot >= 0.0))
+                p_boot = min(1.0, 2.0 * (min(k_le, k_ge) + 1) / (boot.size + 1))
 
     return {
         "descriptor": spec[0],
