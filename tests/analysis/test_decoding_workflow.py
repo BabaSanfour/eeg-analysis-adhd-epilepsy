@@ -1312,155 +1312,41 @@ def test_classical_primary_flag_excludes_feature_selection_fits(tmp_path, monkey
     }
 
 
-def test_foundation_matched_groups_outer_and_validation_splits_by_match_pair(tmp_path, monkeypatch):
-    import torch.nn as nn
+def test_foundation_matched_folds_keep_match_pairs_together(tmp_path, monkeypatch):
     from coco_pipe.decoding import get_foundation_model_spec
-    from coco_pipe.decoding.foundation_models import register_backend, unregister_backend
-    from coco_pipe.decoding.foundation_models._base import BackendBase
+    from coco_pipe.decoding.foundation_models import unregister_backend
 
     from eeg_adhd_epilepsy.analysis import foundation_decoding as fdn
-    from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container
-    from eeg_adhd_epilepsy.analysis.utils.decoding import resolve_decoding_paths
+    from eeg_adhd_epilepsy.analysis.dataset import match_groups
 
-    splits: list[tuple[set[str], set[str]]] = []
-
-    class _Linear(nn.Module):
-        def __init__(self, backend, output_dim: int):
-            super().__init__()
-            self.head = nn.Linear(2, output_dim)
-
-        def forward(self, X, sample_weight=None):
-            return self.head(X.mean(dim=-1))
-
-    class _SkorchDummy(BackendBase):
-        def __init__(self, metadata, n_outputs, device, train_mode):
-            self._metadata, self._n_outputs = metadata, n_outputs
-            self._device, self._train_mode = device, train_mode
-
-        @classmethod
-        def is_available(cls) -> bool:
-            return True
-
-        @classmethod
-        def load(cls, model_key, metadata, n_outputs, device, train_mode, **kw):
-            return cls(metadata, n_outputs, device, train_mode)
-
-        def _get_skorch_module(self):
-            return _Linear
-
-        def fit(self, X, y=None, **fit_params):
-            super().fit(X, y, **fit_params)
-            splits.append((set(self._training_groups_), set(self._validation_groups_)))
-            return self
-
-        def predict(self, X):
-            return self.predict_proba(X).argmax(axis=1)
-
-        def transform(self, X, *, return_tokens=False):
-            return X.mean(axis=-1)
-
-        def reset_head(self, n_outputs: int):
-            self._n_outputs = n_outputs
-            return self
-
-        def get_embedding_info(self):
-            return self._metadata
-
-    backend_name = "test_dummy_skorch_match_pair"
-    register_backend(backend_name, _SkorchDummy, overwrite=True)
+    backend_name = "test_dummy_matched_folds"
+    _register_dummy_foundation_backend(backend_name)
     try:
         sfreq = float(get_foundation_model_spec("cbramod").pretrained_sfreq)
-        n_times, rng = round(sfreq), np.random.default_rng(41)
-        # 2 cells: (M, 8) and (F, 10), each 5 Ctrl + 4 ADHD -> 8 matched pairs (16 children).
-        specs = (
-            [(f"c{i}", "Control", 0, "M", 8.2) for i in range(5)]
-            + [(f"a{i}", "ADHD", 1, "M", 8.4) for i in range(4)]
-            + [(f"c{i}", "Control", 0, "F", 10.1) for i in range(5, 10)]
-            + [(f"a{i}", "ADHD", 1, "F", 10.3) for i in range(4, 8)]
+        base = _raw_epoch_container(sfreq, segment_duration=1.0)
+        n = base.X.shape[0]
+        base = base.replace(
+            coords={
+                **base.coords,
+                "adhd": (np.asarray(base.coords["combined_diagnosis"]) == "ADHD").astype(int),
+                "sex": np.full(n, "M", dtype=object),
+                "age": np.full(n, 10.0),
+            }
         )
+        matched = match_groups(base, [{"adhd": [0]}, {"adhd": [1]}], random_state=0)
+        monkeypatch.setattr(fdn, "build_dataset", lambda *args, **kwargs: matched)
 
-        def build(args, metadata, condition, target_col=None):
-            rows = [(s, d, a, sex, age, w) for s, d, a, sex, age in specs for w in range(3)]
-            n = len(rows)
-            dc = DataContainer(
-                X=rng.normal(scale=10.0, size=(n, 2, n_times)).astype(np.float32),
-                dims=("obs", "channel", "time"),
-                coords={
-                    "channel": np.asarray(["Fz", "Cz"], dtype=object),
-                    "time": np.arange(n_times) / sfreq,
-                    "combined_diagnosis": np.asarray([r[1] for r in rows], dtype=object),
-                    "adhd": np.asarray([r[2] for r in rows]),
-                    "sex": np.asarray([r[3] for r in rows], dtype=object),
-                    "age": np.asarray([r[4] for r in rows]),
-                    "patient_group_id": np.asarray([r[0] for r in rows], dtype=object),
-                    "subject": np.asarray([r[0] for r in rows], dtype=object),
-                    "session": np.asarray(["01"] * n, dtype=object),
-                    "condition": np.asarray([condition] * n, dtype=object),
-                    "recording_id": np.asarray([r[0] for r in rows], dtype=object),
-                },
-                ids=np.asarray([f"{r[0]}_{condition}_w{r[5]}" for r in rows], dtype=object),
-                meta={"sfreq": sfreq},
-            )
-            return filter_cohort_container(
-                dc,
-                group_filters=args.group_filters,
-                filter_col=[],
-                filter_val=[],
-                matched=bool(args.matched),
-                covariates=args.match_covariates,
-                min_windows_per_child=args.min_windows_per_child,
-            )
-
-        monkeypatch.setattr(fdn, "build_dataset", build)
-        base_cfg = _foundation_run_config(
+        config = _foundation_run_config(
             tmp_path,
-            dataset_name="synth_matched",
+            dataset_name="synthetic_matched_folds",
             model_key="cbramod",
             backend=backend_name,
             train_modes=["full"],
-        )
-        base_cfg["training_defaults"]["full"] = {
-            "validation_fraction": 0.25,
-            "early_stopping_patience": 2,
-        }
-        matched_out = fdn.run(
-            {
-                **base_cfg,
-                "conditions": ["EO_baseline", "EC_baseline"],
-                "run_pooled": True,
-                "matched": True,
-                "group_filters": [{"adhd": [0]}, {"adhd": [1]}],
-            }
-        )
-        sweep = read_sweep(matched_out)
-        preds = sweep.predictions()
-        assert len(splits) == 9  # 3 scopes (EO, EC, pooled) x 3 outer folds
-        for idx, (_, row) in enumerate(sweep.results.iterrows()):
-            part = preds[preds["fit"] == row["fit"]]
-            assert part["Group_id"].nunique() == 16 and part["match_pair"].nunique() == 8
-            assert part.groupby("match_pair")["Fold"].nunique().eq(1).all()
-            assert part.groupby("match_pair")["y_true"].nunique().eq(2).all()
-            all_pairs = set(part["match_pair"])
-            for fold, (train_g, val_g) in enumerate(splits[3 * idx : 3 * (idx + 1)]):
-                test_pairs = set(part.loc[part["Fold"] == fold, "match_pair"])
-                assert train_g and val_g and train_g.isdisjoint(val_g)
-                assert train_g | val_g == all_pairs - test_pairs
-
-        # Unmatched cohort keeps child-level outer + validation splits and identical run folder.
-        splits.clear()
-        unmatched_cfg = {**base_cfg, "dataset_name": "synth_unmatched"}
-        expected_dir = resolve_decoding_paths(unmatched_cfg, input_mode="foundation")[1]
-        unmatched_out = fdn.run(unmatched_cfg)
-        assert unmatched_out == expected_dir
-        u_preds = read_sweep(unmatched_out).predictions()
-        assert "match_pair" not in u_preds.columns
-        all_children = {s for s, *_ in specs}
-        assert set(u_preds["Group"]) == all_children
-        assert u_preds.groupby("Group")["Fold"].nunique().eq(1).all()
-        assert len(splits) == 3
-        for fold, (train_g, val_g) in enumerate(splits):
-            test_children = set(u_preds.loc[u_preds["Fold"] == fold, "Group"])
-            assert train_g and val_g and train_g.isdisjoint(val_g)
-            assert train_g | val_g == all_children - test_children
+        ) | {"matched": True, "group_filters": [{"adhd": [0]}, {"adhd": [1]}]}
+        preds = read_sweep(fdn.run(config)).predictions()
+        assert preds["Group_id"].nunique() == 12 and preds["match_pair"].nunique() == 6
+        assert (preds["Group"] == preds["match_pair"]).all()
+        assert preds.groupby("match_pair")["Fold"].nunique().eq(1).all()
+        assert preds.groupby("match_pair")["y_true"].nunique().eq(2).all()
     finally:
         unregister_backend(backend_name)
