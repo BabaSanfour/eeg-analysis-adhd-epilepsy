@@ -4,8 +4,8 @@
 Compares a cohort's two groups (the first eval of the cohort config, matching classical
 decoding's flat unit per condition: ``load_condition_scope`` -> ``apply_unit_qc`` ->
 ``eligible_rows(matched=..., pooled=False)``). Multiple runs of a child within a condition are
-averaged per descriptor (``NaN`` preserved) after checking child-level metadata consistency;
-every surviving per-sensor column is analysed with one channel mean per descriptor statistic
+averaged via :meth:`coco_pipe.io.DataContainer.aggregate` (``NaN`` preserved); every surviving
+per-sensor column is analysed with one channel mean per descriptor statistic
 (``sensor="mean"``). Undefined values stay ``NaN`` (never imputed) and are counted per test.
 
 Sign convention: ``group = 1`` encodes ``positive_group`` and ``group = 0`` encodes
@@ -71,6 +71,7 @@ class ConditionData:
     meta: pd.DataFrame
     dropped_columns: list[dict[str, str]]
     qc_dropped_children: list[str]
+    n_multi_run: int = 0
 
 
 # ---------------------------------------------------------------- loading
@@ -84,19 +85,6 @@ def _group_names(eval_spec: Mapping[str, Any], meta: pd.DataFrame) -> tuple[str,
         return pos, neg
     by_code = {code: str(label) for label, code in meta.attrs["label_encoding"].items()}
     return by_code[1], by_code[0]
-
-
-def _collapse_child_meta(meta_raw: pd.DataFrame, cond: str) -> pd.DataFrame:
-    """Validate child metadata across runs and collapse to one row per child with ``n_runs``."""
-    grouped = meta_raw.groupby(level=0, sort=False)
-    for col in meta_raw.columns:
-        bad = grouped[col].nunique(dropna=(col != "y")) > 1
-        if bad.any():
-            children = ", ".join(bad.index[bad].astype(str))
-            raise ValueError(f"Inconsistent {col!r} across runs in {cond} for children: {children}")
-    collapsed = grouped.first()
-    collapsed["n_runs"] = grouped.size().astype(int)
-    return collapsed
 
 
 def load_inputs(
@@ -140,38 +128,41 @@ def load_inputs(
             container = container.isel(obs=rows)
             meta, label = meta.iloc[rows].reset_index(drop=True), label[rows]
 
-        child_ids = pd.Index(meta["group_id"].astype(str), name="child")
-        age = pd.to_numeric(np.asarray(container.coords["age"]), errors="coerce")
-        meta_cols = dict.fromkeys(("age_group", "sex", *plan.covariates))
-        meta_raw = pd.DataFrame(
-            {
-                "y": pd.Series(label, index=child_ids, dtype=int),
-                "age": pd.Series(age, index=child_ids),
-                **{
-                    k: pd.Series(container.coords[k], index=child_ids)
-                    for k in meta_cols
-                    if k in container.coords
-                },
-            },
-            index=child_ids,
+        row_children = meta["group_id"].astype(str)
+        n_multi_run = int((row_children.value_counts() > 1).sum())
+        X = np.asarray(container.X, dtype=np.float64)
+        container = container.replace(X=np.where(np.isfinite(X), X, np.nan), y=label).aggregate(
+            by=row_children.to_numpy(), stats="mean"
         )
-        meta_df = _collapse_child_meta(meta_raw, cond)
+        if container.y is None:
+            raise ValueError(f"Inconsistent label across runs in {cond}.")
 
+        child_ids = pd.Index(np.asarray(container.coords["obs"], dtype=str), name="child")
         keys = ("feature_measure", "feature_family", "feature_channel")
         cols_idx = pd.MultiIndex.from_arrays(
             [np.asarray(container.coords[k], dtype=str) for k in keys],
             names=["descriptor", "family", "sensor"],
         )
-        X = np.asarray(container.X, dtype=np.float64)
-        X = np.where(np.isfinite(X), X, np.nan)
-        per_sensor = pd.DataFrame(X, index=child_ids, columns=cols_idx)
-        per_sensor = per_sensor.groupby(level=0, sort=False).mean()
+        per_sensor = pd.DataFrame(container.X, index=child_ids, columns=cols_idx)
         ch_mean = per_sensor.T.groupby(level=["descriptor", "family"], sort=False).mean().T
         ch_mean.columns = pd.MultiIndex.from_tuples(
             [(d, f, "mean") for d, f in ch_mean.columns], names=cols_idx.names
         )
+        age = pd.to_numeric(np.asarray(container.coords["age"]), errors="coerce")
+        meta_df = pd.DataFrame(
+            {
+                "y": pd.Series(container.y, index=child_ids, dtype=int),
+                "age": pd.Series(age, index=child_ids),
+                **{
+                    k: pd.Series(container.coords[k], index=child_ids)
+                    for k in ("age_group", *plan.covariates)
+                    if k in container.coords
+                },
+            },
+            index=child_ids,
+        )
         data[cond] = ConditionData(
-            pd.concat([ch_mean, per_sensor], axis=1), meta_df, dropped, qc_dropped
+            pd.concat([ch_mean, per_sensor], axis=1), meta_df, dropped, qc_dropped, n_multi_run
         )
     return data, pos_group, neg_group
 
@@ -434,7 +425,7 @@ def run(config: dict[str, Any]) -> Path:
         "positive_group": pos_group,
         "negative_group": neg_group,
         "n_children": {c: _counts(d.meta["y"]) for c, d in data.items()},
-        "n_children_multi_run": {c: int((d.meta["n_runs"] > 1).sum()) for c, d in data.items()},
+        "n_children_multi_run": {c: d.n_multi_run for c, d in data.items()},
         "qc_dropped_children": {c: d.qc_dropped_children for c, d in data.items()},
         "columns_dropped_by_qc": {c: d.dropped_columns for c, d in data.items()},
         "tbr_effects": json.loads(tbr.to_json(orient="records")),
