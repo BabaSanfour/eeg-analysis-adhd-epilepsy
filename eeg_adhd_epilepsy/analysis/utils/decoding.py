@@ -534,6 +534,42 @@ def build_medication_contrast_plan(config: Mapping[str, Any]) -> MedicationContr
     )
 
 
+@dataclass
+class DescriptorEffectsPlan:
+    """Validated plan of a descriptor-effects run (see ``descriptor_effects.py``)."""
+
+    target: dict[str, Any]
+    conditions: list[str]
+    n_resamples: int
+    ci: float
+    equivalence_bound: float
+    covariates: list[str]
+    random_state: int
+
+
+def build_descriptor_effects_plan(config: Mapping[str, Any]) -> DescriptorEffectsPlan:
+    """Validate config into a :class:`DescriptorEffectsPlan` (raises on bad input)."""
+    n_resamples = int(config.get("n_resamples", 2000))
+    ci = float(config.get("ci", 0.95))
+    bound = float(config.get("equivalence_bound", 0.3))
+    if n_resamples < 1 or not 0.0 < ci < 1.0 or not np.isfinite(bound) or bound <= 0.0:
+        raise ValueError(
+            f"Invalid parameters: n_resamples={n_resamples}, ci={ci}, equivalence_bound={bound}."
+        )
+    covariates = config.get("covariates") or []
+    if not isinstance(covariates, list):
+        raise ValueError(f"covariates must be a list; got {type(covariates).__name__}.")
+    return DescriptorEffectsPlan(
+        target=_eval_spec(config),
+        conditions=require_config(dict(config), "conditions", expected_type=list, cast_str=True),
+        n_resamples=n_resamples,
+        ci=ci,
+        equivalence_bound=bound,
+        covariates=[str(c) for c in covariates],
+        random_state=int(config.get("random_state", 42)),
+    )
+
+
 def build_loader_args(
     config: Mapping[str, Any],
     *,
@@ -599,9 +635,11 @@ def build_loader_args(
 __all__ = [
     "ChildLevelPlan",
     "ClassicalPlan",
+    "DescriptorEffectsPlan",
     "MedicationContrastPlan",
     "build_child_level_plan",
     "build_classical_plan",
+    "build_descriptor_effects_plan",
     "build_loader_args",
     "build_medication_contrast_plan",
     "linear_experiment_config",

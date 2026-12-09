@@ -1,0 +1,31 @@
+# Child-level descriptor effect sizes, TBR equivalence, and aperiodic group x age interaction.
+
+input_mode: descriptors
+representation: recording
+location_statistic: mean
+
+qc:
+  column_prune:
+    enabled: true
+    max_missing_rate: 0.2
+    drop_constant: true
+    max_row_drop_rate: 0.01
+  outlier:
+    z_threshold: 5.0
+    group_by: measure
+    epoch_outlier_fraction: 0.3
+    subject_outlier_fraction: 0.2
+    unit_outlier_group_fraction: 0.2
+  min_obs: 3
+
+n_resamples: 2000
+ci: 0.95
+equivalence_bound: 0.3
+covariates:
+  - sex
+
+session_col: session
+subject_col: subject
+task: clinical
+random_state: 42
+n_jobs: -1

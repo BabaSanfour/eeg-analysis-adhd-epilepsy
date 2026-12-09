@@ -46,8 +46,15 @@ _COHORT_REQUIRED_KEYS = ("dataset_name", "evals")
 
 # A recognizable analysis config declares at least one method block. Dim-reduction
 # is organized around analysis modes (`analysis_modes`, each mode naming its
-# reducers + n_components); decoding/foundation use `models`.
-_ANALYSIS_METHOD_MARKERS = ("analysis_modes", "models", "train_modes", "transforms")
+# reducers + n_components); decoding/foundation use `models`; bootstrap analyses
+# declare `n_resamples`.
+_ANALYSIS_METHOD_MARKERS = (
+    "analysis_modes",
+    "models",
+    "train_modes",
+    "transforms",
+    "n_resamples",
+)
 
 
 class ConfigError(ValueError):
