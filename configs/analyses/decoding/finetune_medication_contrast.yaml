@@ -1,0 +1,139 @@
+# Fine-tuned EEG foundation-model medication contrasts (Stage 22 on GPU).
+# Reuses Stage 17 training regimes (foundation.yaml, steegformer.yaml) and
+# Stage 22 contrast definitions (medication_contrast.yaml).
+
+target: med_adhd_vs_ctrl
+
+x-foundation: &foundation
+  segment_duration: 10.0
+  overlap: 0.0
+  use_derivatives: true
+  window_mismatch_policy: raise
+  backend: auto
+  backend_kwargs: {}
+  lora: {}
+  trainer:
+    full: {}
+    lora: {}
+
+x-steegformer: &steegformer
+  segment_duration: 10.0
+  overlap: 0.0
+  use_derivatives: true
+  window_mismatch_policy: raise
+  backend: auto
+  backend_kwargs: {}
+  lora: {}
+  trainer:
+    full:
+      max_epochs: 15
+      early_stopping_patience: 5
+      validation_fraction: 0.2
+      lr_warmup_epochs: 1
+      probe_epochs: 2
+    lora:
+      max_epochs: 20
+      early_stopping_patience: 6
+      validation_fraction: 0.2
+      lr_warmup_epochs: 1
+      probe_epochs: 2
+
+models:
+  - {<<: *foundation, model_key: cbramod}
+  - {<<: *foundation, model_key: labram}
+  - {<<: *foundation, model_key: reve}
+  - {<<: *foundation, model_key: luna}
+  - {<<: *steegformer, model_key: steegformer_large}
+  - {<<: *steegformer, model_key: steegformer_largev2}
+
+train_modes: [full, lora]
+
+training_defaults:
+  full:
+    max_epochs: 10
+    lr: 0.00002
+    weight_decay: 0.01
+    batch_size: 32
+    precision: bf16
+    early_stopping_patience: 3
+    validation_fraction: 0.1
+  lora:
+    max_epochs: 15
+    lr: 0.0002
+    weight_decay: 0.01
+    batch_size: 32
+    precision: bf16
+    early_stopping_patience: 4
+    validation_fraction: 0.1
+
+# The cohort's ADHD group widened to every ADHD child, medicated or not.
+widen_group_filters:
+  where:
+    adhd: [1]
+  drop: [psychostimulant, psychostimulant_category]
+
+# The groups and drugs, written like a cohort's group filters. The first drug is the
+# reference (the smaller group): the other drug is drawn with its make-up.
+groups:
+  control:
+    adhd: [0]
+  unmedicated:
+    adhd: [1]
+    psychostimulant: [0]
+  medicated:
+    adhd: [1]
+    psychostimulant: [1]
+drugs:
+  lisdexamfetamine:
+    psychostimulant_category: [Lisdexamfetamine]
+  methylphenidate:
+    psychostimulant_category: [Methylphenidate]
+
+# Covariates for the CPU floor model and matched-draw scheme.
+covariates: [epilepsy, asm_resistant, autism, age_group, sex]
+match: [epilepsy, asm_resistant, autism, age_group, sex]
+
+control_ratio: 2
+min_group: 20
+n_draws: 5
+
+# Window-level fits keep children with at least this many windows in a condition.
+min_windows_per_child: 3
+
+cv:
+  n_splits: 5
+
+metrics:
+  - accuracy
+  - balanced_accuracy
+  - roc_auc
+
+# CPU-only logistic regression for the covariate floor (identical to Stage 22).
+covariate_model:
+  logreg:
+    estimator: LogisticRegression
+    params:
+      solver: lbfgs
+      class_weight: balanced
+      max_iter: 5000
+    grid:
+      alpha: [1000.0, 100.0, 10.0, 1.0, 0.1]
+covariate_tuning:
+  enabled: true
+  scoring: roc_auc
+  n_splits: 3
+
+device: auto
+on_unsupported: error
+units: uV
+
+session_col: session
+subject_col: subject
+task: clinical
+
+random_state: 42
+verbose: true
+overwrite: false
+n_jobs: 1
+sample_weight: group
+class_weight: null
