@@ -15,7 +15,7 @@ import argparse
 import gc
 import logging
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from copy import copy
 from pathlib import Path
 from typing import Any
@@ -122,31 +122,17 @@ def _validate_unit_data(
     requested_splits: int,
     is_classifier: bool = True,
     *,
-    class_order: list[Any] | tuple[Any, ...] | None = None,
-    target_labels: pd.Series | None = None,
+    class_order: Sequence[Any] | None = None,
 ) -> int:
     """Validate data dimensions and class counts; return safe CV fold count."""
     if X.shape[0] == 0:
         raise ValueError(f"No valid observations for {target_name}.")
     if is_classifier:
-        if class_order:
-            expected = [str(value) for value in class_order]
-            if target_labels is not None:
-                observed = set(target_labels.astype(str))
-            elif pd.api.types.is_integer_dtype(y):
-                observed = {
-                    expected[code] if 0 <= code < len(expected) else str(code)
-                    for code in y.dropna().astype(int).unique()
-                }
-            else:
-                observed = set(y.astype(str))
-            if observed != set(expected):
-                missing = [label for label in expected if label not in observed]
-                detail = f" (missing {missing})" if missing else ""
-                raise ValueError(
-                    f"Target '{target_name}' observed classes {sorted(observed)} "
-                    f"do not match class_order={expected}{detail}."
-                )
+        if class_order and y.nunique() != len(class_order):
+            raise ValueError(
+                f"Target '{target_name}' has {y.nunique()} of {len(class_order)} classes "
+                f"(class_order={list(class_order)})."
+            )
         counts = y.value_counts()
         if len(counts) < 2:
             raise ValueError(
@@ -591,7 +577,6 @@ def _enumerate_scope(
                         target_name,
                         requested_splits,
                         class_order=eval_spec.get("class_order"),
-                        target_labels=unit_metadata.get("target_label"),
                     )
                 except ValueError as exc:
                     yield {
