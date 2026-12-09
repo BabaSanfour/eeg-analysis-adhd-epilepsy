@@ -31,7 +31,6 @@ from eeg_adhd_epilepsy.qc.utils import (
     evaluate_signal_qc_flag,
 )
 from eeg_adhd_epilepsy.utils import events
-from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 
 LOGGER = logging.getLogger(__name__)
 
@@ -133,7 +132,7 @@ def load_stage_run_lookup(
     if not summary_path.exists():
         return {}
     lookup: dict[str, dict[str, object]] = {}
-    for row in pd.read_csv(summary_path, dtype=CSV_TEXT_DTYPES).to_dict(orient="records"):
+    for row in pd.read_csv(summary_path).to_dict(orient="records"):
         update_run_lookup(lookup, row)
     return lookup
 
@@ -476,7 +475,7 @@ def _compute_post_clean_segment_metrics(
     )
     if raw_qc_csv.exists():
         try:
-            pre_all = pd.read_csv(raw_qc_csv, dtype=CSV_TEXT_DTYPES)
+            pre_all = pd.read_csv(raw_qc_csv)
             pre_df = (
                 pre_all[pre_all["run_prefix"] == run_prefix]
                 if "run_prefix" in pre_all.columns

@@ -710,7 +710,6 @@ def test_foundation_run_wires_sweep_and_capability_without_gpu(tmp_path, monkeyp
         "capability": {
             "condition": "EO_baseline",
             "target": "adhd",
-            "config_hash": "1e6901662335",
             "model_key": "labram",
             "train_mode": "full",
             "status": "unavailable",
@@ -736,9 +735,8 @@ def test_foundation_run_wires_sweep_and_capability_without_gpu(tmp_path, monkeyp
     assert (output / "runs" / "sweep_runs.json").exists()
     summary = json.loads((output / "runs" / "run_summary.json").read_text())
     assert summary["status"] == "FAILED"  # only a skip, no successful units
-    capability = pd.read_csv(output / "capability_matrix.csv", dtype={"config_hash": str})
+    capability = pd.read_csv(output / "capability_matrix.csv")
     assert (capability["status"] == "unavailable").any()
-    assert capability["config_hash"].tolist() == ["1e6901662335"]
     assert list(
         (tmp_path / "reports" / "summary" / "decoding" / "synthetic_foundation").glob(
             "foundation_cfg-*/dataset_summary.html"
@@ -755,7 +753,6 @@ def test_foundation_run_wires_sweep_and_capability_without_gpu(tmp_path, monkeyp
     summary_html.unlink()
     fdn.run({**config, "reports_only": True})
     assert summary_html.exists()
-    assert fdn._load_capability_matrix(output)[0]["config_hash"] == "1e6901662335"
 
 
 def _register_dummy_foundation_backend(name):

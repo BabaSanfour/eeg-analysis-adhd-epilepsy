@@ -29,7 +29,6 @@ from eeg_adhd_epilepsy.io import ingest, readers, report_paths
 from eeg_adhd_epilepsy.metadata import schema
 from eeg_adhd_epilepsy.reports._common import clean_scalar
 from eeg_adhd_epilepsy.utils import constants, events
-from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.logs import setup_logging, tqdm_joblib
 
 LOGGER = logging.getLogger(__name__)
@@ -810,7 +809,7 @@ def main() -> None:
     log_file.parent.mkdir(parents=True, exist_ok=True)
     setup_logging(log_file, "INFO")
 
-    metadata_df = pd.read_csv(args.metadata_csv, dtype=CSV_TEXT_DTYPES)
+    metadata_df = pd.read_csv(args.metadata_csv)
     metadata_df["study_id"] = pd.to_numeric(metadata_df["study_id"], errors="coerce").astype(
         "Int64"
     )

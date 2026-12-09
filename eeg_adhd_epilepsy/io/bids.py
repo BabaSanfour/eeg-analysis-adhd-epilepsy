@@ -15,7 +15,7 @@ from mne_bids import (
     make_dataset_description,
 )
 
-from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES, write_text_atomic
+from eeg_adhd_epilepsy.utils.artifacts import write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -178,9 +178,7 @@ def get_stage_output_path(
 
 def read_participants(path: str | Path) -> pd.DataFrame:
     """Read ``participants.tsv`` keyed by ``subject``, the bare entity coco-pipe uses (``0001``)."""
-    participants = pd.read_csv(
-        path, sep="\t", na_values="n/a", keep_default_na=False, dtype=CSV_TEXT_DTYPES
-    )
+    participants = pd.read_csv(path, sep="\t", na_values="n/a", keep_default_na=False)
     participants.insert(0, "subject", participants.pop("participant_id").map(bids_subject))
     return participants
 
