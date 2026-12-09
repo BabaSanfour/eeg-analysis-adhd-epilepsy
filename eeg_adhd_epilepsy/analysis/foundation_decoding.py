@@ -49,6 +49,7 @@ from eeg_adhd_epilepsy.reports.decoding import (
     generate_foundation_decoding_report,
     generate_head_to_head_report,
 )
+from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 LOGGER = logging.getLogger(__name__)
@@ -377,7 +378,7 @@ def _load_capability_matrix(derivative_root: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     try:
-        return pd.read_csv(path).to_dict("records")
+        return pd.read_csv(path, dtype=CSV_TEXT_DTYPES).to_dict("records")
     except pd.errors.EmptyDataError:
         return []
 

@@ -388,6 +388,101 @@ def test_foundation_comparison_aggregates_models_modes_and_capabilities(tmp_path
     assert "Foundation Capability Matrix" in html
 
 
+def test_csv_readers_preserve_hex_hashes_and_string_ids(tmp_path):
+    from eeg_adhd_epilepsy.analysis.variance_diagnostics import write_variance_diagnostics
+    from eeg_adhd_epilepsy.io.bids import read_participants
+    from eeg_adhd_epilepsy.io.report_paths import ReportStage, summary_report_dir
+    from eeg_adhd_epilepsy.qc.preproc_qc import load_stage_run_lookup
+
+    # 1. Stage-18 capability_matrix.csv preserves scientific-notation and leading-zero hashes.
+    decoding_base = tmp_path / "decoding"
+    decoding_root = decoding_base / "dataset"
+    for model_key, cfg_hash in (("luna", "1e6901662335"), ("cbramod", "000012345678")):
+        run_root = decoding_root / f"foundation_cfg-{cfg_hash}"
+        _run_sweep(run_root, _foundation_unit_specs(model_keys=(model_key,)))
+        pd.DataFrame(
+            [
+                {
+                    "condition": "EO",
+                    "target": "adhd",
+                    "config_hash": cfg_hash,
+                    "model_key": model_key,
+                    "train_mode": "full",
+                    "status": "available",
+                    "reason": "",
+                }
+            ]
+        ).to_csv(run_root / "capability_matrix.csv", index=False)
+
+    outputs = generate_foundation_decoding_comparison(
+        bids_root=tmp_path / "BIDS",
+        reports_root=tmp_path / "reports",
+        dataset_name="dataset",
+        config={"report_asset_urls": _asset_urls()},
+        derivative_root=decoding_base,
+    )
+    assert outputs is not None
+    _, _, capability_csv = outputs
+    assert capability_csv is not None
+    caps = pd.read_csv(capability_csv, dtype={"config_hash": str})
+    assert set(caps["config_hash"]) == {"1e6901662335", "000012345678"}
+
+    # 2. Variance diagnostics write/merge and alignment loader preserve hex selection_fingerprint.
+    vd_dir = tmp_path / "variance_diagnostics" / "base" / slug("luna")
+    base_row = {
+        "cohort_name": "cohort",
+        "population": "clinical_task_subset",
+        "selection_fingerprint": "1e6901662335",
+        "scope": "pooled",
+        "eval_name": "diagnosis",
+        "target_col": "diagnosis",
+        "metric": "between_subject_excess_over_null",
+        "value": 0.4,
+    }
+    write_variance_diagnostics([{**base_row, "transform": "none"}], vd_dir)
+    write_variance_diagnostics([{**base_row, "transform": "leace", "value": 0.1}], vd_dir)
+    diagnostics = load_alignment_diagnostics(
+        AlignmentDiagnosticsSpec(
+            base_model_key="luna",
+            cohort_name="cohort",
+            population="clinical_task_subset",
+            root=tmp_path / "variance_diagnostics",
+            desc="base",
+        )
+    )
+    assert set(diagnostics["selection_fingerprint"]) == {"1e6901662335"}
+
+    # 3. participants.tsv and QC summary CSVs keep string IDs / leading zeros intact.
+    tsv_path = tmp_path / "participants.tsv"
+    tsv_path.write_text(
+        "participant_id\tpatient_group_id\tadhd\nsub-0001\t1e6901662335\t1\nsub-0002\t0007\t0\n",
+        encoding="utf-8",
+    )
+    participants = read_participants(tsv_path)
+    assert participants["subject"].tolist() == ["0001", "0002"]
+    assert participants["patient_group_id"].tolist() == ["1e6901662335", "0007"]
+
+    summary_dir = summary_report_dir(tmp_path / "reports", ReportStage.RAW_QC_PRE_BASE, create=True)
+    pd.DataFrame(
+        [
+            {
+                "subject_id": "0001",
+                "session_id": "01",
+                "run_id": "02",
+                "subject_session_prefix": "sub-0001_ses-01",
+                "run_prefix": "1e6901662335",
+                "filepath": "/tmp/sub-0001_ses-01_run-02.vhdr",
+            }
+        ]
+    ).to_csv(summary_dir / "raw_qc_runs.csv", index=False)
+    lookup = load_stage_run_lookup(
+        tmp_path / "reports", ReportStage.RAW_QC_PRE_BASE, csv_name="raw_qc_runs.csv"
+    )
+    assert lookup["1e6901662335"]["subject_id"] == "0001"
+    assert lookup["1e6901662335"]["session_id"] == "01"
+    assert lookup["1e6901662335"]["run_id"] == "02"
+
+
 def test_decoding_summary_is_grouped_by_scope_and_analysis_plan(tmp_path):
     records = []
     modes = [

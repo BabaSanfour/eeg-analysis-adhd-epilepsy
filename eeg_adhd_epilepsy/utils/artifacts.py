@@ -10,6 +10,47 @@ from typing import Any
 
 import yaml
 
+# Hash, fingerprint, and identifier columns that pandas must read as text
+# (a hex hash like "1e6901662335" otherwise overflows pandas' C float parser).
+CSV_TEXT_DTYPES: dict[str, type] = dict.fromkeys(
+    (
+        "config_hash",
+        "run_hash",
+        "selection_fingerprint",
+        "checkpoint_revision",
+        "fit",
+        "fit_id",
+        "unit",
+        "unit_id",
+        "unit_key",
+        "unit_name",
+        "run_variant",
+        "run_prefix",
+        "run_key",
+        "subject_session_prefix",
+        "subject_session_key",
+        "filepath",
+        "id",
+        "subject",
+        "subject_id",
+        "participant_id",
+        "patient_id",
+        "patient_group_id",
+        "study_id",
+        "child",
+        "child_id",
+        "group_id",
+        "recording_id",
+        "sample_id",
+        "obs_id",
+        "session",
+        "session_id",
+        "run",
+        "run_id",
+    ),
+    str,
+)
+
 
 def write_text_atomic(path: str | Path, text: str) -> None:
     """Atomically replace a text file using a process-unique sibling temporary."""
