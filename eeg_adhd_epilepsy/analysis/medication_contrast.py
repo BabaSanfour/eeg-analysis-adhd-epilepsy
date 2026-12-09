@@ -37,7 +37,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import yaml
-from coco_pipe.decoding import CVConfig, Experiment, redact_sensitive, write_run_status
+from coco_pipe.decoding import (
+    CVConfig,
+    Experiment,
+    redact_sensitive,
+    safe_group_n_splits,
+    write_run_status,
+)
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -102,24 +108,60 @@ def _pca_size(block: pd.DataFrame, plan: MedicationContrastPlan) -> int | None:
     return size if size is not None and block.shape[1] > size else None
 
 
+def _contrast_cv(
+    plan: MedicationContrastPlan, seed: int, grouped: bool
+) -> tuple[CVConfig, CVConfig | None]:
+    """Outer and inner CV configs: matched-set grouped when matched, stratified otherwise."""
+    if not grouped:
+        return CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=seed), None
+    tuning_splits = int((plan.config.get("tuning") or {}).get("n_splits", 3))
+    return (
+        CVConfig(strategy="stratified_group_kfold", n_splits=5, shuffle=True, random_state=seed),
+        CVConfig(
+            strategy="stratified_group_kfold",
+            n_splits=tuning_splits,
+            shuffle=True,
+            random_state=seed,
+        ),
+    )
+
+
+def _matched_groups(positive: pd.Index | pd.Series, negative: pd.Series | None) -> pd.Series | None:
+    """Matched-set id per child for a contrast, or ``None`` when unmatched."""
+    if negative is None:
+        return None
+    pos = positive if isinstance(positive, pd.Series) else pd.Series(positive, index=positive)
+    return pd.concat([pos, negative])
+
+
 def contrast_scores(
-    blocks: dict[str, pd.DataFrame], y: pd.Series, plan: MedicationContrastPlan
+    blocks: dict[str, pd.DataFrame],
+    y: pd.Series,
+    plan: MedicationContrastPlan,
+    *,
+    groups: pd.Series | None = None,
 ) -> pd.Series:
     """Out-of-fold scores of ``y``'s children, late-fused over blocks, mean over repeats."""
     seed = plan.random_state
     runs = []
     for repeat in range(plan.n_repeats):
-        cv = CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=seed + repeat)
+        cv, tuning_cv = _contrast_cv(plan, seed + repeat, grouped=groups is not None)
         per_block = {}
         for name, block in blocks.items():
             have = y.index.intersection(block.index)
             ys = y.loc[have]
+            gs = groups.loc[have] if groups is not None else None
             if ys.nunique() < 2 or ys.value_counts().min() < 5:
                 continue
-            cfg = linear_experiment_config(plan.config, _pca_size(block, plan), cv=cv)
+            if gs is not None and safe_group_n_splits(ys, gs, requested=5) < 5:
+                continue
+            cfg = linear_experiment_config(
+                plan.config, _pca_size(block, plan), cv=cv, tuning_cv=tuning_cv
+            )
             res = Experiment(cfg).run(
                 block.loc[have].to_numpy(dtype=float),
                 ys.to_numpy(dtype=int),
+                groups=gs.to_numpy() if gs is not None else None,
                 sample_ids=have.to_numpy(),
             )
             preds = oof_predictions(res)
@@ -143,23 +185,36 @@ def auc(y: pd.Series, score: pd.Series) -> float:
 
 
 def axis_scores(
-    blocks: dict[str, pd.DataFrame], y: pd.Series, others: pd.Index, plan: MedicationContrastPlan
+    blocks: dict[str, pd.DataFrame],
+    y: pd.Series,
+    others: pd.Index,
+    plan: MedicationContrastPlan,
+    *,
+    groups: pd.Series | None = None,
 ) -> pd.Series:
     """Out-of-fold scores of ``y``'s children and, averaged over the folds' models, of the
     ``others`` (never in training), late-fused over blocks."""
-    cv = CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=plan.random_state)
+    cv, tuning_cv = _contrast_cv(plan, plan.random_state, grouped=groups is not None)
     per_block = {}
     for name, block in blocks.items():
         have = y.index.intersection(block.index)
         ys, extra = y.loc[have], others.intersection(block.index)
+        gs = groups.loc[have] if groups is not None else None
         if ys.nunique() < 2 or ys.value_counts().min() < 5:
             continue  # as in contrast_scores: the other blocks score these children
+        if gs is not None and safe_group_n_splits(ys, gs, requested=5) < 5:
+            continue
         cfg = linear_experiment_config(
-            plan.config, _pca_size(block, plan), cv=cv, return_estimator=True
+            plan.config,
+            _pca_size(block, plan),
+            cv=cv,
+            tuning_cv=tuning_cv,
+            return_estimator=True,
         )
         res = Experiment(cfg).run(
             block.loc[have].to_numpy(dtype=float),
             ys.to_numpy(dtype=int),
+            groups=gs.to_numpy() if gs is not None else None,
             sample_ids=have.to_numpy(),
         )
         oof = oof_predictions(res).set_index("SampleID")["y_score"]
@@ -208,14 +263,16 @@ def _against_draws(blocks, meta, reference, pool, control, plan, n_jobs):
     def one(draw):
         rng = np.random.default_rng(seed + 1000 + draw)
         ref = meta.loc[reference]
-        controls = matched_draw(meta.loc[control], ref, rng, match, ratio=ratio)
-        chosen = matched_draw(meta.loc[pool], ref, rng, match)
+        controls, ctrl_sets = matched_draw(meta.loc[control], ref, rng, match, ratio=ratio)
+        chosen, chosen_sets = matched_draw(meta.loc[pool], ref, rng, match)
         y_ref, y_pool = _labels(reference, controls), _labels(chosen, controls)
+        g_ref = _matched_groups(reference, ctrl_sets)
+        g_pool = _matched_groups(chosen_sets, ctrl_sets)
         floor = {"covariates": covariate_block(meta, plan)}
         return (
-            auc(y_ref, contrast_scores(blocks, y_ref, plan)),
-            auc(y_pool, contrast_scores(blocks, y_pool, plan)),
-            auc(y_ref, contrast_scores(floor, y_ref, plan)),
+            auc(y_ref, contrast_scores(blocks, y_ref, plan, groups=g_ref)),
+            auc(y_pool, contrast_scores(blocks, y_pool, plan, groups=g_pool)),
+            auc(y_ref, contrast_scores(floor, y_ref, plan, groups=g_ref)),
         )
 
     draws = np.array(Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws)))
@@ -239,11 +296,12 @@ def _direct(blocks, meta, positive, pool, plan, n_jobs):
 
     def one(draw):
         rng = np.random.default_rng(plan.random_state + 2000 + draw)
-        chosen = matched_draw(meta.loc[pool], meta.loc[positive], rng, plan.match)
+        chosen, chosen_sets = matched_draw(meta.loc[pool], meta.loc[positive], rng, plan.match)
         y = pd.Series(1, index=positive).combine_first(pd.Series(0, index=chosen)).astype(int)
+        g = _matched_groups(positive, chosen_sets)
         return (
-            auc(y, contrast_scores(blocks, y, plan)),
-            auc(y, contrast_scores({"covariates": covariate_block(meta, plan)}, y, plan)),
+            auc(y, contrast_scores(blocks, y, plan, groups=g)),
+            auc(y, contrast_scores({"covariates": covariate_block(meta, plan)}, y, plan, groups=g)),
         )
 
     draws = np.array(Parallel(n_jobs=n_jobs)(delayed(one)(d) for d in range(plan.n_draws)))
@@ -265,9 +323,12 @@ def _axis(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
     def axis(draw):
         rng = np.random.default_rng(plan.random_state + 3000 + draw)
         ref = meta.loc[unmedicated]
-        controls = matched_draw(meta.loc[control], ref, rng, plan.match, plan.control_ratio)
-        chosen = matched_draw(meta.loc[medicated], ref, rng, plan.match)
-        score = axis_scores(blocks, _labels(unmedicated, controls), chosen, plan)
+        controls, ctrl_sets = matched_draw(
+            meta.loc[control], ref, rng, plan.match, plan.control_ratio
+        )
+        chosen, _ = matched_draw(meta.loc[medicated], ref, rng, plan.match)
+        g = _matched_groups(unmedicated, ctrl_sets)
+        score = axis_scores(blocks, _labels(unmedicated, controls), chosen, plan, groups=g)
         return (
             normalisation_index(score, controls, unmedicated, chosen),
             auc(_labels(unmedicated, controls), score),
@@ -291,9 +352,14 @@ def _transfer(blocks, meta, unmedicated, medicated, control, plan, n_jobs):
     def transfer(draw):
         rng = np.random.default_rng(plan.random_state + 4000 + draw)
         ref = meta.loc[unmedicated]
-        controls = matched_draw(meta.loc[control], ref, rng, plan.match, plan.control_ratio)
-        chosen = matched_draw(meta.loc[medicated], ref, rng, plan.match, plan.control_ratio)
-        score = axis_scores(blocks, _labels(chosen, controls), unmedicated, plan)
+        controls, ctrl_sets = matched_draw(
+            meta.loc[control], ref, rng, plan.match, plan.control_ratio
+        )
+        chosen, chosen_sets = matched_draw(
+            meta.loc[medicated], ref, rng, plan.match, plan.control_ratio
+        )
+        g = _matched_groups(chosen_sets, ctrl_sets)
+        score = axis_scores(blocks, _labels(chosen, controls), unmedicated, plan, groups=g)
         return (
             normalisation_index(score, controls, chosen, unmedicated),
             auc(_labels(chosen, controls), score),
@@ -317,10 +383,24 @@ def _drug_transfer(blocks, meta, reference, other, control, plan, n_jobs, names)
     def transfer(draw):
         rng = np.random.default_rng(plan.random_state + 5000 + draw)
         ref = meta.loc[reference]
-        controls = matched_draw(meta.loc[control], ref, rng, plan.match, plan.control_ratio)
-        chosen = matched_draw(meta.loc[other], ref, rng, plan.match)
-        on_ref = axis_scores(blocks, _labels(reference, controls), chosen, plan)
-        on_other = axis_scores(blocks, _labels(chosen, controls), reference, plan)
+        controls, ctrl_sets = matched_draw(
+            meta.loc[control], ref, rng, plan.match, plan.control_ratio
+        )
+        chosen, chosen_sets = matched_draw(meta.loc[other], ref, rng, plan.match)
+        on_ref = axis_scores(
+            blocks,
+            _labels(reference, controls),
+            chosen,
+            plan,
+            groups=_matched_groups(reference, ctrl_sets),
+        )
+        on_other = axis_scores(
+            blocks,
+            _labels(chosen, controls),
+            reference,
+            plan,
+            groups=_matched_groups(chosen_sets, ctrl_sets),
+        )
         return (
             normalisation_index(on_ref, controls, reference, chosen),
             normalisation_index(on_other, controls, chosen, reference),

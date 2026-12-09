@@ -43,10 +43,11 @@ from coco_pipe.io import DataContainer, container_outline
 from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.analysis.dataset import (
+    MATCH_PAIR_COL,
     build_dataset,
-    eligible_rows,
     match_groups,
     pool_matched_containers_streaming,
+    select_eligible,
 )
 from eeg_adhd_epilepsy.analysis.utils.common import (
     apply_unit_qc,
@@ -259,6 +260,7 @@ def _build_selection_units(
     model_grids: dict[str, dict[str, Any]],
     random_state: int,
     overwrite: bool,
+    cv_group_key: str = "group_id",
 ):
     """Yield transform x reduction x feature-selection decoding units."""
     inner_n_jobs = max(1, int(config.get("inner_n_jobs", 1)))
@@ -362,7 +364,7 @@ def _build_selection_units(
                     n_splits=unit_n_splits,
                     shuffle=True,
                     random_state=random_state,
-                    group_key="group_id",
+                    group_key=cv_group_key,
                     # epochs: every metric also as "<metric>_by_recording"
                     score_by="recording" if config.get("representation") == "epoch" else None,
                 )
@@ -379,7 +381,7 @@ def _build_selection_units(
                             ),
                             shuffle=True,
                             random_state=random_state,
-                            group_key="group_id",
+                            group_key=cv_group_key,
                         ),
                         n_jobs=inner_n_jobs,
                         allow_nongroup_inner_cv=bool(
@@ -433,7 +435,7 @@ def _build_selection_units(
                     feature_names=names,
                     sample_ids=unit_metadata["sample_id"].astype(str),
                     sample_metadata=unit_metadata,
-                    inferential_unit="group",
+                    inferential_unit=("Group_id" if cv_group_key == MATCH_PAIR_COL else "group"),
                     overwrite=overwrite,
                     include_p_values=True,
                 )
@@ -526,7 +528,7 @@ def _enumerate_scope(
                         else None
                     )
                     try:
-                        rows = eligible_rows(
+                        unit_container, rows = select_eligible(
                             unit_container,
                             min_windows_per_child=min_windows,
                             matched=bool(config.get("matched", False)),
@@ -541,7 +543,6 @@ def _enumerate_scope(
                             "reason": f"{type(exc).__name__}: {exc}",
                         }
                         continue
-                    unit_container = unit_container.isel(obs=rows)
                     keep_indices = qc_keep[rows]
                 else:
                     keep_indices = qc_keep
@@ -549,6 +550,15 @@ def _enumerate_scope(
                 unit_y = pd.Series(y).iloc[keep_indices].reset_index(drop=True)
                 unit_groups = pd.Series(groups).iloc[keep_indices].reset_index(drop=True)
                 unit_metadata = sample_metadata.iloc[keep_indices].reset_index(drop=True)
+                if MATCH_PAIR_COL in unit_container.coords:
+                    cv_group_key = MATCH_PAIR_COL
+                    cv_groups = pd.Series(
+                        np.asarray(unit_container.coords[MATCH_PAIR_COL]).astype(str)
+                    )
+                    unit_metadata = unit_metadata.assign(**{MATCH_PAIR_COL: cv_groups.to_numpy()})
+                else:
+                    cv_group_key = "group_id"
+                    cv_groups = unit_groups
                 if unit_container.dims != ("obs", "feature"):
                     raise ValueError(
                         "Decoding units must use the ('obs', 'feature') layout; "
@@ -573,7 +583,7 @@ def _enumerate_scope(
                     unit_n_splits = _validate_unit_data(
                         X,
                         unit_y,
-                        unit_groups,
+                        cv_groups,
                         target_name,
                         requested_splits,
                         class_order=eval_spec.get("class_order"),
@@ -592,7 +602,7 @@ def _enumerate_scope(
                         unit=unit,
                         X=X,
                         unit_y=unit_y,
-                        unit_groups=unit_groups,
+                        unit_groups=cv_groups,
                         unit_n_splits=unit_n_splits,
                         unit_metadata=unit_metadata,
                         scope=scope,
@@ -604,6 +614,7 @@ def _enumerate_scope(
                         model_grids=model_grids,
                         random_state=random_state,
                         overwrite=overwrite,
+                        cv_group_key=cv_group_key,
                     )
                 except ValueError as exc:
                     yield {

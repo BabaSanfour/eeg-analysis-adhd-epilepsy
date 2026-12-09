@@ -8,7 +8,10 @@ from eeg_adhd_epilepsy.analysis import medication_contrast
 from eeg_adhd_epilepsy.analysis.dataset import matched_draw
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     _drug_transfer,
+    auc,
+    contrast_scores,
     contrasts,
+    covariate_block,
     widen_group_filters,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_medication_contrast_plan
@@ -70,8 +73,9 @@ def test_matched_draw_copies_the_reference_make_up():
     _, meta = _children()
     reference = meta[meta.psychostimulant_category == "unmedicated"]
     pool = meta[meta.psychostimulant == "1"]
-    chosen = matched_draw(pool, reference, np.random.default_rng(0), COVARIATES)
+    chosen, sets = matched_draw(pool, reference, np.random.default_rng(0), COVARIATES)
     assert chosen.is_unique and chosen.isin(pool.index).all()
+    assert sets is not None and sets.index.equals(chosen) and sets.isin(reference.index).all()
     pd.testing.assert_series_equal(
         meta.loc[chosen].groupby(COVARIATES).size(),
         reference.groupby(COVARIATES).size(),
@@ -170,8 +174,35 @@ def test_unmatched_draws_are_random_draws_of_the_reference_size():
     _, meta = _children()
     reference = meta[meta.psychostimulant_category == "unmedicated"]
     pool = meta[meta.psychostimulant == "1"]
-    chosen = matched_draw(pool, reference, np.random.default_rng(0), covariates=(), ratio=2)
-    assert len(chosen) == 2 * len(reference) and chosen.is_unique
+    chosen, sets = matched_draw(pool, reference, np.random.default_rng(0), covariates=(), ratio=2)
+    assert len(chosen) == 2 * len(reference) and chosen.is_unique and sets is None
     blocks, meta = _children()
     summary, _ = contrasts(blocks, meta, _plan(n_draws=2, match=[]))
     assert summary["matched_on"] == [] and "difference" in summary["unmedicated_vs_control"]
+
+
+def test_matched_set_grouping_keeps_medication_covariate_floor_near_chance():
+    rows = [
+        {"group": g, "epilepsy": ep, "asm_resistant": "0", "autism": au, "age_group": ag, "sex": sx}
+        for ep in ("0", "1")
+        for au in ("0", "1")
+        for ag in ("5-8", "9-12")
+        for sx in ("F", "M")
+        for g, count in (("ref", 2), ("ctrl", 10))
+        for _ in range(count)
+    ]
+    meta = pd.DataFrame(rows, index=[f"c{i:03d}" for i in range(len(rows))])
+    ref, ctrl = meta[meta.group == "ref"], meta[meta.group == "ctrl"]
+    plan = _plan(n_repeats=1, control_ratio=2)
+    plan.config["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
+    floor = {"covariates": covariate_block(meta, plan)}
+
+    aucs = []
+    for draw in range(6):
+        controls, ctrl_sets = matched_draw(
+            ctrl, ref, np.random.default_rng(100 + draw), COVARIATES, ratio=2
+        )
+        y = pd.Series(1, index=ref.index).combine_first(pd.Series(0, index=controls)).astype(int)
+        groups = pd.concat([pd.Series(ref.index, index=ref.index), ctrl_sets])
+        aucs.append(auc(y, contrast_scores(floor, y, plan, groups=groups)))
+    assert abs(float(np.mean(aucs)) - 0.5) < 0.06

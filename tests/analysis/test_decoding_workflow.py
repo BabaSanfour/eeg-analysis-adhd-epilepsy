@@ -1066,14 +1066,15 @@ def test_matched_descriptor_unit_balances_each_cell_after_qc(tmp_path, monkeypat
     preds = read_sweep(decoding.run(config)).predictions()
     sex_of = {s: sex for s, _, _, sex, _ in specs}
     age_of = {s: np.floor(age) for s, _, _, _, age in specs}
-    kept = preds.drop_duplicates("Group").assign(
-        sex=lambda d: d["Group"].map(sex_of),
-        age=lambda d: d["Group"].map(age_of),
+    kept = preds.drop_duplicates("Group_id").assign(
+        sex=lambda d: d["Group_id"].map(sex_of),
+        age=lambda d: d["Group_id"].map(age_of),
     )
     cells = kept.groupby(["sex", "age", "y_true"]).size().unstack("y_true")
     assert cells.to_dict("index") == {("F", 10.0): {0: 1, 1: 1}, ("M", 8.0): {0: 2, 1: 2}}
-    assert {"c0", "c1", "a2"}.isdisjoint(set(kept["Group"]))
-    assert preds.groupby("Group").size().ge(3).all()
+    assert {"c0", "c1", "a2"}.isdisjoint(set(kept["Group_id"]))
+    assert preds.groupby("Group_id").size().ge(3).all()
+    assert preds.groupby("match_pair")["Fold"].nunique().eq(1).all()
 
 
 def test_matched_pooled_unit_uses_same_children_in_eo_and_ec(tmp_path, monkeypatch):
@@ -1132,11 +1133,13 @@ def test_matched_pooled_unit_uses_same_children_in_eo_and_ec(tmp_path, monkeypat
     pooled_fit = sweep.results.loc[sweep.results["scope"] == "pooled", "fit"].iloc[0]
     preds = sweep.predictions()
     preds = preds[preds["fit"] == pooled_fit]
-    eo_children = set(preds.loc[preds["SampleID"].str.endswith("_EO_baseline"), "Group"])
-    ec_children = set(preds.loc[preds["SampleID"].str.endswith("_EC_baseline"), "Group"])
+    eo_children = set(preds.loc[preds["SampleID"].str.endswith("_EO_baseline"), "Group_id"])
+    ec_children = set(preds.loc[preds["SampleID"].str.endswith("_EC_baseline"), "Group_id"])
     assert eo_children == ec_children
     assert {"c0", "c1", "c5", "c6"}.isdisjoint(eo_children)
-    assert preds.drop_duplicates("Group")["y_true"].value_counts().to_dict() == {0: 3, 1: 3}
+    assert preds.drop_duplicates("Group_id")["y_true"].value_counts().to_dict() == {0: 3, 1: 3}
+    assert preds.groupby("Group_id")["match_pair"].nunique().eq(1).all()
+    assert preds.groupby("match_pair")["Fold"].nunique().eq(1).all()
 
 
 def test_matched_descriptor_skips_unit_when_class_order_class_is_dropped(tmp_path, monkeypatch):
@@ -1174,3 +1177,61 @@ def test_matched_descriptor_skips_unit_when_class_order_class_is_dropped(tmp_pat
     skipped = json.loads((output / "runs" / "run_summary.json").read_text())["skipped"]
     assert len(skipped) == 1
     assert "age_separation" in skipped[0]["reason"] and "2 of 3 classes" in skipped[0]["reason"]
+
+
+def test_matched_covariate_only_cv_is_near_chance_under_pair_grouping(tmp_path, monkeypatch):
+    from sklearn.metrics import roc_auc_score
+
+    from eeg_adhd_epilepsy.analysis.dataset import match_groups, metadata_container
+
+    rows = [
+        (f"c_{sex}_{age}_{ep}_{au}_{g}", "ADHD" if g else "Control", g, sex, float(age), ep, au)
+        for sex in ("F", "M")
+        for age in (6, 9, 12, 15, 18)
+        for ep in (0, 1)
+        for au in (0, 1)
+        for g in (0, 1)
+    ]
+    n = len(rows)
+    base = DataContainer(
+        X=np.zeros((n, 1)),
+        dims=("obs", "feature"),
+        coords={
+            "feature": ["dummy"],
+            "combined_diagnosis": np.asarray([r[1] for r in rows], dtype=object),
+            "adhd": np.asarray([r[2] for r in rows]),
+            "sex": np.asarray([r[3] for r in rows], dtype=object),
+            "age": np.asarray([r[4] for r in rows]),
+            "epilepsy": np.asarray([r[5] for r in rows]),
+            "autism": np.asarray([r[6] for r in rows]),
+            "patient_group_id": np.asarray([r[0] for r in rows], dtype=object),
+            "subject": np.asarray([r[0] for r in rows], dtype=object),
+            "session": np.asarray(["01"] * n, dtype=object),
+            "condition": np.asarray(["EO_baseline"] * n, dtype=object),
+        },
+        ids=np.asarray([r[0] for r in rows], dtype=object),
+    )
+    matched = match_groups(
+        metadata_container(base, ["sex", "age", "epilepsy", "autism"]),
+        [{"adhd": [0]}, {"adhd": [1]}],
+        covariates=["epilepsy", "autism"],
+        random_state=0,
+    )
+    monkeypatch.setattr(decoding, "build_dataset", lambda *args, **kwargs: matched)
+    base_cfg = _compact_config(tmp_path, input_mode="metadata", analysis_modes=["flat"]) | {
+        "matched": True,
+        "group_filters": [{"adhd": [0]}, {"adhd": [1]}],
+        "match_covariates": ["epilepsy", "autism"],
+        "cv": {"n_splits": 5},
+        "tuning": {"enabled": True, "scoring": "balanced_accuracy", "n_splits": 3},
+        "metrics": ["accuracy", "roc_auc"],
+        "write_shared_comparison_report": False,
+    }
+    base_cfg["models"]["logreg"]["grid"] = {"C": [0.1, 1.0]}
+
+    aucs = []
+    for seed in range(6):
+        preds = read_sweep(decoding.run({**base_cfg, "random_state": seed})).predictions()
+        assert preds.groupby("match_pair")["Fold"].nunique().eq(1).all()
+        aucs.append(roc_auc_score(preds["y_true"], preds["y_proba_1"]))
+    assert abs(float(np.mean(aucs)) - 0.5) < 0.06
