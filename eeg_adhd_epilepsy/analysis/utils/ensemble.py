@@ -13,7 +13,14 @@ from coco_pipe.decoding import aggregate_predictions_for_inference, rank_average
 from scipy.stats import rankdata
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
-__all__ = ["child_scores", "ensemble", "evaluate", "late_fusion"]
+__all__ = ["child_column", "child_scores", "ensemble", "evaluate", "late_fusion"]
+
+
+def child_column(predictions: pd.DataFrame) -> str:
+    """Child-ID column in *predictions*: ``Group_id`` when present, else ``Group``."""
+    if "Group_id" in predictions.columns and predictions["Group_id"].notna().any():
+        return "Group_id"
+    return "Group"
 
 
 def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
@@ -28,7 +35,7 @@ def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
         predictions,
         metric="roc_auc",
         task="classification",
-        unit_of_inference="group",
+        unit_of_inference=child_column(predictions),
         custom_aggregation="mean",
     )
     return pd.DataFrame(

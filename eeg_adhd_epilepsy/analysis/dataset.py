@@ -267,14 +267,14 @@ def filter_cohort_container(
                 [str(value) for value in values],
             )
     container = keep_first_recording(container.isel(obs=np.flatnonzero(keep)))
-    rows = eligible_rows(
+    selected, _ = select_eligible(
         container,
         min_windows_per_child=min_windows_per_child,
         matched=matched,
         group_filters=group_filters,
         covariates=covariates,
     )
-    return container.isel(obs=rows)
+    return selected
 
 
 def drop_children_with_few_windows(container: DataContainer, min_windows: int) -> DataContainer:
@@ -317,6 +317,48 @@ def metadata_container(container: DataContainer, covariates: list[str]) -> DataC
 
 # Matched on in every cohort; a cohort config adds its clinical ones (``match_covariates``).
 MATCH_COVARIATES = ("sex", "age")
+MATCH_PAIR_COL = "match_pair"
+
+
+def _assign_match_pairs(
+    matched: DataContainer,
+    cell_cols: list[str],
+    unit_cols: list[str],
+    *,
+    random_state: int,
+) -> np.ndarray:
+    """Pair units across groups within each matching cell at random."""
+    if matched.X.shape[0] == 0:
+        return np.asarray([], dtype=object)
+    frame = pd.DataFrame(
+        {
+            "_group": np.asarray(matched.coords["_group"]),
+            **{col: np.asarray(matched.coords[col]).astype(str) for col in cell_cols},
+            **{col: np.asarray(matched.coords[col]).astype(str) for col in unit_cols},
+        }
+    )
+    units = frame.drop_duplicates(unit_cols)
+    rng = np.random.default_rng(random_state)
+    pair_of: dict[tuple[str, ...], str] = {}
+    pair_idx = 0
+    cells = [(None, units)] if not cell_cols else units.groupby(cell_cols, sort=True, dropna=False)
+    for _, cell in cells:
+        by_group = [
+            sorted(grp[unit_cols].itertuples(index=False, name=None))
+            for _, grp in cell.groupby("_group", sort=True)
+        ]
+        shuffled = [by_group[0]] + [
+            [keys[i] for i in rng.permutation(len(keys))] for keys in by_group[1:]
+        ]
+        for matched_units in zip(*shuffled, strict=True):
+            pair_id = f"pair_{pair_idx:05d}"
+            for unit_key in matched_units:
+                pair_of[unit_key] = pair_id
+            pair_idx += 1
+    return np.asarray(
+        [pair_of[key] for key in frame[unit_cols].itertuples(index=False, name=None)],
+        dtype=object,
+    )
 
 
 def match_covariates(
@@ -368,16 +410,22 @@ def match_groups(
         # As text: balance bins numeric covariates into quantiles.
         coords[f"_{name}"] = values.astype(str)
     by_condition = [] if pooled else ["condition"]
+    cell_cols = [*by_condition, *(f"_{name}" for name in names)]
+    unit_cols = ["subject", *by_condition]
     matched = container.replace(coords=coords).balance(
         target="_group",
         strategy="undersample",
-        covariates=[*by_condition, *(f"_{name}" for name in names)],
-        groups=["subject", *by_condition],
+        covariates=cell_cols,
+        groups=unit_cols,
         random_state=random_state,
     )
+    pair_ids = _assign_match_pairs(matched, cell_cols, unit_cols, random_state=random_state)
     added = {"_group", *(f"_{name}" for name in names)}
     return matched.replace(
-        coords={key: value for key, value in matched.coords.items() if key not in added}
+        coords={
+            **{key: value for key, value in matched.coords.items() if key not in added},
+            MATCH_PAIR_COL: pair_ids,
+        }
     )
 
 
@@ -415,9 +463,56 @@ def pool_matched_containers_streaming(
         random_state=random_state,
         pooled=True,
     )
-    selected = sorted(set(np.asarray(matched.coords[subject_col]).astype(str)))
-    kept_outlines = [outline.select(**{subject_col: selected}) for outline in outlines]
+    pair_by_subject = dict(
+        zip(
+            np.asarray(matched.coords[subject_col]).astype(str),
+            np.asarray(matched.coords[MATCH_PAIR_COL]),
+            strict=True,
+        )
+    )
+    selected = sorted(pair_by_subject)
+    kept_outlines = []
+    for outline in outlines:
+        kept = outline.select(**{subject_col: selected})
+        pairs = np.asarray(
+            [pair_by_subject[s] for s in np.asarray(kept.coords[subject_col]).astype(str)],
+            dtype=object,
+        )
+        kept_outlines.append(kept.replace(coords={**kept.coords, MATCH_PAIR_COL: pairs}))
     return pool_containers_streaming(kept_outlines, loaders)
+
+
+def select_eligible(
+    container: DataContainer,
+    *,
+    min_windows_per_child: int | None = None,
+    matched: bool = False,
+    group_filters: list[dict[str, list[Any]]] | None = None,
+    covariates: list[str] | None = None,
+    pooled: bool = False,
+    random_state: int = 0,
+) -> tuple[DataContainer, np.ndarray]:
+    """Container restricted to rows surviving ``min_windows_per_child`` and optional
+    group matching (carrying ``MATCH_PAIR_COL`` when matched), with their row positions
+    in ``container``."""
+    tagged = container.replace(
+        coords={**container.coords, "_row_pos": np.arange(container.X.shape[0], dtype=int)}
+    )
+    if min_windows_per_child:
+        tagged = drop_children_with_few_windows(tagged, int(min_windows_per_child))
+    if matched:
+        tagged = match_groups(
+            tagged,
+            group_filters,
+            covariates,
+            random_state=random_state,
+            pooled=pooled,
+        )
+    rows = np.asarray(tagged.coords["_row_pos"], dtype=int)
+    selected = tagged.replace(
+        coords={key: value for key, value in tagged.coords.items() if key != "_row_pos"}
+    )
+    return selected, rows
 
 
 def eligible_rows(
@@ -431,14 +526,15 @@ def eligible_rows(
 ) -> np.ndarray:
     """Row positions of ``container`` kept after ``min_windows_per_child`` and, when
     ``matched``, group matching."""
-    tagged = container.replace(
-        coords={**container.coords, "_row_pos": np.arange(container.X.shape[0], dtype=int)}
+    _, rows = select_eligible(
+        container,
+        min_windows_per_child=min_windows_per_child,
+        matched=matched,
+        group_filters=group_filters,
+        covariates=covariates,
+        pooled=pooled,
     )
-    if min_windows_per_child:
-        tagged = drop_children_with_few_windows(tagged, int(min_windows_per_child))
-    if matched:
-        tagged = match_groups(tagged, group_filters, covariates, pooled=pooled)
-    return np.asarray(tagged.coords["_row_pos"], dtype=int)
+    return rows
 
 
 def matched_draw(
@@ -447,9 +543,10 @@ def matched_draw(
     rng: np.random.Generator,
     covariates: Sequence[str],
     ratio: int = 1,
-) -> pd.Index:
+) -> tuple[pd.Index, pd.Series | None]:
     """Children of ``pool``, ``ratio`` times as many as ``reference`` has in every cell of
-    ``covariates`` (columns of both frames).
+    ``covariates`` (columns of both frames), and a Series mapping each drawn child to the
+    reference child it was drawn for (``None`` when ``covariates`` is empty).
 
     Drops the last covariate (and so on) while a cell of the reference has more children
     than the pool has in it. Without covariates it is a random draw of that size. Unlike
@@ -458,7 +555,7 @@ def matched_draw(
     if not covariates:
         if len(pool) < len(reference) * ratio:
             raise ValueError("The pool is smaller than the reference.")
-        return pd.Index(rng.choice(pool.index, size=len(reference) * ratio, replace=False))
+        return pd.Index(rng.choice(pool.index, size=len(reference) * ratio, replace=False)), None
     for k in range(len(covariates), 0, -1):
         cols = list(covariates[:k])
         need = reference.groupby(cols).size() * ratio
@@ -468,11 +565,16 @@ def matched_draw(
     else:
         raise ValueError("The pool is smaller than the reference.")
     chosen = []
+    refs = []
     for cell, n in need.items():
         cell = cell if isinstance(cell, tuple) else (cell,)
-        members = pool.index[(pool[cols] == pd.Series(cell, index=cols)).all(axis=1)]
+        cell_series = pd.Series(cell, index=cols)
+        members = pool.index[(pool[cols] == cell_series).all(axis=1)]
+        ref_members = reference.index[(reference[cols] == cell_series).all(axis=1)]
         chosen.extend(rng.choice(members, size=n, replace=False))
-    return pd.Index(chosen)
+        refs.extend(np.repeat(ref_members.to_numpy(), ratio))
+    index = pd.Index(chosen)
+    return index, pd.Series(refs, index=index, name=MATCH_PAIR_COL)
 
 
 def condition_blocks(

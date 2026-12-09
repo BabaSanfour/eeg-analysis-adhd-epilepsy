@@ -5,6 +5,7 @@ from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis import consolidate_epochs
 from eeg_adhd_epilepsy.analysis.dataset import (
+    MATCH_PAIR_COL,
     attach_subject_metadata,
     build_container,
     build_dataset,
@@ -179,10 +180,20 @@ def test_match_groups_pooled_matches_children_with_both_conditions():
 
     pooled = match_groups(container, [{"adhd": [0]}, {"adhd": [1]}], pooled=True)
 
-    kept = pd.DataFrame({"subject": pooled.coords["subject"], "adhd": pooled.coords["adhd"]})
+    kept = pd.DataFrame(
+        {
+            "subject": pooled.coords["subject"],
+            "adhd": pooled.coords["adhd"],
+            MATCH_PAIR_COL: pooled.coords[MATCH_PAIR_COL],
+        }
+    )
     assert {"0006", "0007"}.isdisjoint(set(kept["subject"]))
     assert kept.groupby("subject").size().eq(2).all()  # both conditions of a kept child
+    assert kept.groupby("subject")[MATCH_PAIR_COL].nunique().eq(1).all()
     assert kept.drop_duplicates("subject")["adhd"].value_counts().to_dict() == {0: 2, 1: 2}
+    # Each pair holds one control and one ADHD child across EO and EC.
+    pair_classes = kept.drop_duplicates("subject").groupby(MATCH_PAIR_COL)["adhd"].apply(set)
+    assert (pair_classes == {0, 1}).all()
     with pytest.raises(ValueError, match="all conditions"):
         match_groups(container.isel(obs=[12, 13]), [{"adhd": [0]}, {"adhd": [1]}], pooled=True)
 

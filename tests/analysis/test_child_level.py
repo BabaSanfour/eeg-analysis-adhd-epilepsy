@@ -55,7 +55,7 @@ def child_run(tmp_path, monkeypatch):
     monkeypatch.setattr(
         child_level,
         "load_inputs",
-        lambda config, plan: (y, {"m": (X, child, condition)}, sources, []),
+        lambda config, plan: (y, {"m": (X, child, condition)}, sources, [], None),
     )
     config = load_yaml_config("configs/analyses/decoding/child_level.yaml")
     config |= {
@@ -98,13 +98,13 @@ def test_run_scores_each_method_on_every_child_with_its_inputs(child_run):
 
 
 def test_a_failed_model_is_left_out_and_the_run_finishes(child_run, monkeypatch):
-    labels, windows, sources, _ = child_level.load_inputs(child_run, None)
+    labels, windows, sources, _, _ = child_level.load_inputs(child_run, None)
     # a source whose features hold NaN: its logistic regressions fail inside the fit
     bad = {c: frame.assign(nan=np.nan) for c, frame in sources["m"].items()}
     monkeypatch.setattr(
         child_level,
         "load_inputs",
-        lambda config, plan: (labels, windows, sources | {"bad": bad}, []),
+        lambda config, plan: (labels, windows, sources | {"bad": bad}, [], None),
     )
     child_run["attention"] |= {"max_epochs": 5}
     root = child_level.run(child_run)
@@ -153,6 +153,9 @@ def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp
         child = np.repeat(children, windows)
         coords = {
             "combined_diagnosis": np.repeat(diagnosis, windows),
+            "adhd": np.repeat([0, 1] * 3, windows),
+            "sex": np.asarray(["M"] * len(child), dtype=object),
+            "age": np.asarray([9.2] * len(child)),
             "patient_group_id": child,
             "subject": child,
             "session": ["01"] * len(child),
@@ -199,7 +202,8 @@ def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp
     }
     plan = build_child_level_plan(config)
     assert plan.target["name"] == "ldx_vs_mph"
-    labels, windows, sources, _ = child_level.load_inputs(config, plan)
+    labels, windows, sources, _, pair_ids = child_level.load_inputs(config, plan)
+    assert pair_ids is None
     assert labels.to_dict() == {c: i % 2 for i, c in enumerate(children)}
     X, child, condition = windows["m"]
     assert X.shape == (36, 4) and set(condition) == set(CONDITIONS)  # 3 windows x 6 x 2
@@ -208,3 +212,27 @@ def test_load_inputs_reads_each_scope_through_the_shared_loader(monkeypatch, tmp
     assert sources["desc-summary"]["EO"].iloc[0].tolist() == [0.5, 2.5]
     # the unit QC drops p1's EC descriptors (flagged in 1 of 2 measures > 0.2)
     assert "p1" in sources["desc-pca"]["EO"].index and "p1" not in sources["desc-pca"]["EC"].index
+
+    # matched=True extracts per-child pair_ids aligned to labels, one control + one ADHD per pair
+    matched_cfg = config | {"matched": True, "group_filters": [{"adhd": [0]}, {"adhd": [1]}]}
+    m_labels, _, _, _, m_pair_ids = child_level.load_inputs(matched_cfg, plan)
+    assert m_pair_ids is not None and list(m_pair_ids.index) == list(m_labels.index)
+    assert m_labels.groupby(m_pair_ids).apply(set).eq({0, 1}).all()
+
+
+def test_child_folds_keeps_matched_pairs_together():
+    from eeg_adhd_epilepsy.analysis.utils.decoding import build_child_level_plan
+
+    config = load_yaml_config("configs/analyses/decoding/child_level.yaml") | {
+        "conditions": CONDITIONS,
+        "embedding_models": ["m"],
+        "evals": [{"name": "adhd", "target_col": "diagnosis"}],
+        "cv": {"n_splits": 5},
+    }
+    plan = build_child_level_plan(config)
+    labels = pd.Series([0, 1] * 10, index=[f"c{i:02d}" for i in range(20)])
+    pair_ids = pd.Series([f"pair_{i // 2:02d}" for i in range(20)], index=labels.index)
+
+    fold = child_level.child_folds(labels, plan, pair_ids=pair_ids)
+    assert fold.groupby(pair_ids).nunique().eq(1).all()
+    assert fold.nunique() == 5

@@ -43,13 +43,15 @@ from coco_pipe.decoding import (
     Sweep,
     execute_decoding_sweep_streaming,
     read_sweep,
+    safe_group_n_splits,
     stack_oof_predictions,
 )
 from coco_pipe.io import DataContainer
 from coco_pipe.utils import resolve_n_jobs, slug
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 
 from eeg_adhd_epilepsy.analysis.dataset import (
+    MATCH_PAIR_COL,
     children_in_all,
     condition_blocks,
     match_groups,
@@ -98,10 +100,17 @@ def _filter_loaded(
 
 def load_inputs(
     config: Mapping[str, Any], plan: ChildLevelPlan
-) -> tuple[pd.Series, dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], Sources, list[str]]:
+) -> tuple[
+    pd.Series,
+    dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
+    Sources,
+    list[str],
+    pd.Series | None,
+]:
     """Labels per child, each model's windows (X, child, condition), every source's
     condition blocks (each model's embeddings; with a descriptor table, the descriptors
-    summarised over sensors and whole) and the children left out for having two labels."""
+    summarised over sensors and whole), the children left out for having two labels,
+    and per-child match pair ids (``None`` when unmatched)."""
     matched = bool(config.get("matched", False))
     subject_col = str(config["subject_col"])
     load_base = {**config, "matched": False} if matched else config
@@ -125,6 +134,7 @@ def load_inputs(
             label = label[keep]
             desc_loaded.append((cond, container, meta, label))
 
+    pair_ids: pd.Series | None = None
     if matched:
         all_containers = [c for items in emb_loaded.values() for _, c, _, _ in items] + [
             c for _, c, _, _ in desc_loaded
@@ -137,6 +147,13 @@ def load_inputs(
             config.get("match_covariates"),
             pooled=True,
         )
+        group_col = str(plan.target.get("group_col") or config.get("group_col", "patient_group_id"))
+        pair_by_child = pd.Series(
+            np.asarray(matched_ref.coords[MATCH_PAIR_COL]).astype(str),
+            index=pd.Index(np.asarray(matched_ref.coords[group_col]).astype(str)),
+            name=MATCH_PAIR_COL,
+        )
+        pair_ids = pair_by_child[~pair_by_child.index.duplicated()]
         matched_subjects = set(np.asarray(matched_ref.coords[subject_col]).astype(str))
         emb_loaded = {
             model: [
@@ -201,14 +218,25 @@ def load_inputs(
             for source, blocks in sources.items()
         }
     labels = pd.Series(labels, name="y").sort_index().astype(int)
-    return labels, windows, sources, two_labels
+    if pair_ids is not None:
+        pair_ids = pair_ids.reindex(labels.index)
+    return labels, windows, sources, two_labels, pair_ids
 
 
-def child_folds(labels: pd.Series, plan: ChildLevelPlan) -> pd.Series:
-    """One stratified split of all the children, shared by every unit."""
+def child_folds(
+    labels: pd.Series, plan: ChildLevelPlan, pair_ids: pd.Series | None = None
+) -> pd.Series:
+    """One split of all the children, shared by every unit (pair-grouped when matched)."""
     fold = pd.Series(-1, index=labels.index)
-    splitter = StratifiedKFold(plan.n_splits, shuffle=True, random_state=plan.random_state)
-    for k, (_, test) in enumerate(splitter.split(np.zeros(len(labels)), labels)):
+    if pair_ids is not None:
+        groups = pair_ids.reindex(labels.index).to_numpy()
+        n_splits = safe_group_n_splits(labels, groups, requested=plan.n_splits)
+        splitter = StratifiedGroupKFold(n_splits, shuffle=True, random_state=plan.random_state)
+        splits = splitter.split(np.zeros(len(labels)), labels, groups)
+    else:
+        splitter = StratifiedKFold(plan.n_splits, shuffle=True, random_state=plan.random_state)
+        splits = splitter.split(np.zeros(len(labels)), labels)
+    for k, (_, test) in enumerate(splits):
         fold.iloc[test] = k
     return fold
 
@@ -625,11 +653,11 @@ def run(config: dict[str, Any]) -> Path:
     _, derivative_root, _, _, config_hash, _, _ = resolve_decoding_paths(
         config, input_mode="child_level"
     )
-    labels, windows, sources, two_labels = load_inputs(config, plan)
+    labels, windows, sources, two_labels, pair_ids = load_inputs(config, plan)
     for source, frames in sources.items():
         logger.info("%s children: %s", source, {c: len(f) for c, f in frames.items()})
     logger.info("%d children (%.2f positive)", len(labels), labels.mean())
-    fold = child_folds(labels, plan)
+    fold = child_folds(labels, plan, pair_ids=pair_ids)
 
     saved: Saved = {}
     failures: list[dict[str, Any]] = []

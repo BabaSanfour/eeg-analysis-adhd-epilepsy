@@ -369,13 +369,14 @@ def linear_experiment_config(
     n_components: int | None | dict[str, int | None],
     *,
     cv: CVConfig | None = None,
+    tuning_cv: CVConfig | None = None,
     return_estimator: bool = False,
 ) -> ExperimentConfig:
     """The config's one classical model on standardised, optionally PCA-reduced features.
 
     ``n_components`` is one PCA size, one per feature block, or ``None`` (no PCA). The
-    model's grid is tuned by an inner stratified CV (``tuning``); the outer CV defaults to
-    the predefined ``fold`` column.
+    model's grid is tuned by an inner CV (``tuning``, defaulting to stratified CV); the
+    outer CV defaults to the predefined ``fold`` column.
     """
     (name, spec), *rest = dict(config["models"]).items()
     if rest:
@@ -399,7 +400,8 @@ def linear_experiment_config(
             search_type="grid",
             scoring=tuning.get("scoring", "roc_auc"),
             n_jobs=1,
-            cv=CVConfig(
+            cv=tuning_cv
+            or CVConfig(
                 strategy="stratified",
                 n_splits=int(tuning.get("n_splits", 3)),
                 shuffle=True,
