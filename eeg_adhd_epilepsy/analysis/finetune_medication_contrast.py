@@ -56,17 +56,17 @@ from filelock import FileLock
 
 from eeg_adhd_epilepsy.analysis.dataset import build_dataset, matched_draw
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
-    _check_size,
-    _interval,
-    _labels,
-    _match_key,
-    _matched_groups,
-    _share,
     auc,
+    check_size,
     child_groups,
     contrast_scores,
     covariate_block,
+    interval,
+    labels,
+    match_key,
+    matched_groups,
     normalisation_index,
+    share,
     widen_group_filters,
 )
 from eeg_adhd_epilepsy.analysis.utils.common import require_config
@@ -456,7 +456,7 @@ def _build_contrast_draws(
 
     # 1 + 2 + 3: unmedicated_vs_control, medicated_vs_control, and axis (shared draw)
     try:
-        _check_size(plan, unmedicated, medicated, control)
+        check_size(plan, unmedicated, medicated, control)
         draws = []
         ref = meta.loc[unmedicated]
         for d in range(plan.n_draws):
@@ -465,10 +465,10 @@ def _build_contrast_draws(
                 meta.loc[control], ref, rng, match, ratio=ratio
             )
             chosen_med, chosen_sets, drawn_used = matched_draw(meta.loc[medicated], ref, rng, match)
-            y_ref = _labels(unmedicated, controls)
-            y_med = _labels(chosen_med, controls)
-            g_ref = _matched_groups(unmedicated, ctrl_sets)
-            g_med = _matched_groups(chosen_sets, ctrl_sets)
+            y_ref = labels(unmedicated, controls)
+            y_med = labels(chosen_med, controls)
+            g_ref = matched_groups(unmedicated, ctrl_sets)
+            g_med = matched_groups(chosen_sets, ctrl_sets)
             draws.append(
                 {
                     "controls": controls,
@@ -477,8 +477,8 @@ def _build_contrast_draws(
                     "y_med": y_med,
                     "g_ref": g_ref,
                     "g_med": g_med,
-                    "controls_used": _match_key(controls_used),
-                    "drawn_used": _match_key(drawn_used),
+                    "controls_used": match_key(controls_used),
+                    "drawn_used": match_key(drawn_used),
                     "fits": {
                         "unmed_vs_ctrl": (y_ref, g_ref, chosen_med, seed + 1000 + d),
                         "med_vs_ctrl": (y_med, g_med, None, seed + 1500 + d),
@@ -491,19 +491,19 @@ def _build_contrast_draws(
 
     # 6: direct medicated_vs_unmedicated
     try:
-        _check_size(plan, unmedicated, medicated)
+        check_size(plan, unmedicated, medicated)
         draws = []
         ref = meta.loc[unmedicated]
         for d in range(plan.n_draws):
             rng = np.random.default_rng(seed + 2000 + d)
             chosen, chosen_sets, used = matched_draw(meta.loc[medicated], ref, rng, match)
-            y = _labels(unmedicated, chosen)
-            g = _matched_groups(unmedicated, chosen_sets)
+            y = labels(unmedicated, chosen)
+            g = matched_groups(unmedicated, chosen_sets)
             draws.append(
                 {
                     "y": y,
                     "g": g,
-                    "used": _match_key(used),
+                    "used": match_key(used),
                     "fits": {"med_vs_unmed": (y, g, None, seed + 2000 + d)},
                 }
             )
@@ -513,7 +513,7 @@ def _build_contrast_draws(
 
     # 4: transfer (balanced 2:2 medicated vs controls scoring unmedicated)
     try:
-        _check_size(plan, unmedicated, medicated, control)
+        check_size(plan, unmedicated, medicated, control)
         draws = []
         ref = meta.loc[unmedicated]
         for d in range(plan.n_draws):
@@ -524,17 +524,17 @@ def _build_contrast_draws(
             chosen, chosen_sets, drawn_used = matched_draw(
                 meta.loc[medicated], ref, rng, match, ratio=ratio
             )
-            y_med = _labels(chosen, controls)
-            y_unmed = _labels(unmedicated, controls)
-            g = _matched_groups(chosen_sets, ctrl_sets)
+            y_med = labels(chosen, controls)
+            y_unmed = labels(unmedicated, controls)
+            g = matched_groups(chosen_sets, ctrl_sets)
             draws.append(
                 {
                     "controls": controls,
                     "chosen": chosen,
                     "y_med": y_med,
                     "y_unmed": y_unmed,
-                    "controls_used": _match_key(controls_used),
-                    "drawn_used": _match_key(drawn_used),
+                    "controls_used": match_key(controls_used),
+                    "drawn_used": match_key(drawn_used),
                     "fits": {"transfer": (y_med, g, unmedicated, seed + 4000 + d)},
                 }
             )
@@ -544,7 +544,7 @@ def _build_contrast_draws(
 
     # 5: drug_transfer (lisdexamfetamine <-> methylphenidate via controls)
     try:
-        _check_size(plan, ref_drug, other_drug, control)
+        check_size(plan, ref_drug, other_drug, control)
         draws = []
         ref = meta.loc[ref_drug]
         for d in range(plan.n_draws):
@@ -553,18 +553,18 @@ def _build_contrast_draws(
                 meta.loc[control], ref, rng, match, ratio=ratio
             )
             chosen, chosen_sets, drawn_used = matched_draw(meta.loc[other_drug], ref, rng, match)
-            y_ref = _labels(ref_drug, controls)
-            y_other = _labels(chosen, controls)
-            g_ref = _matched_groups(ref_drug, ctrl_sets)
-            g_other = _matched_groups(chosen_sets, ctrl_sets)
+            y_ref = labels(ref_drug, controls)
+            y_other = labels(chosen, controls)
+            g_ref = matched_groups(ref_drug, ctrl_sets)
+            g_other = matched_groups(chosen_sets, ctrl_sets)
             draws.append(
                 {
                     "controls": controls,
                     "chosen": chosen,
                     "y_ref": y_ref,
                     "y_other": y_other,
-                    "controls_used": _match_key(controls_used),
-                    "drawn_used": _match_key(drawn_used),
+                    "controls_used": match_key(controls_used),
+                    "drawn_used": match_key(drawn_used),
                     "fits": {
                         "ref_drug_vs_ctrl": (y_ref, g_ref, chosen, seed + 5000 + d),
                         "other_drug_vs_ctrl": (y_other, g_other, ref_drug, seed + 5500 + d),
@@ -651,20 +651,20 @@ def _summarize(
         diff = np.asarray(ref_aucs, dtype=float) - np.asarray(med_aucs, dtype=float)
         shares = {"controls": _match_shares(ctrl_used), "drawn": _match_shares(drawn_used)}
         summary["unmedicated_vs_control"] = {
-            "reference_auc": _interval(ref_aucs),
-            "drawn_auc": _interval(med_aucs),
-            "difference": _interval(diff),
-            "share_of_draws_reference_higher": _share(diff, 0.0),
-            "covariates_auc": _interval(floor_aucs),
+            "reference_auc": interval(ref_aucs),
+            "drawn_auc": interval(med_aucs),
+            "difference": interval(diff),
+            "share_of_draws_reference_higher": share(diff, 0.0),
+            "covariates_auc": interval(floor_aucs),
             "n_reference": int(len(unmedicated)),
             "n_controls": int(plan.control_ratio * len(unmedicated)),
             "n_draws": int(len(ref_aucs)),
             "realised_match_shares": shares,
         }
         summary["axis"] = {
-            "normalisation_index": _interval(norm_idx),
-            "unmedicated_vs_control_auc": _interval(axis_unmed_aucs),
-            "medicated_vs_control_auc": _interval(axis_med_aucs),
+            "normalisation_index": interval(norm_idx),
+            "unmedicated_vs_control_auc": interval(axis_unmed_aucs),
+            "medicated_vs_control_auc": interval(axis_med_aucs),
             "realised_match_shares": shares,
         }
         draws_df["unmedicated_vs_control"] = ref_aucs
@@ -690,12 +690,12 @@ def _summarize(
                 auc(row["y"], contrast_scores(floor, row["y"], plan.floor_plan, groups=row["g"]))
             )
             used.append(row["used"])
-        interval = _interval(aucs)
+        auc_interval = interval(aucs)
         summary["medicated_vs_unmedicated"] = {
-            "auc_median": interval["median"],
-            "auc_95": interval["95"],
-            "share_of_draws_above_chance": _share(aucs, 0.5),
-            "covariates_auc_median": _interval(floor_aucs)["median"],
+            "auc_median": auc_interval["median"],
+            "auc_95": auc_interval["95"],
+            "share_of_draws_above_chance": share(aucs, 0.5),
+            "covariates_auc_median": interval(floor_aucs)["median"],
             "n_positive": int(len(unmedicated)),
             "n_draws": int(len(aucs)),
             "realised_match_shares": _match_shares(used),
@@ -720,9 +720,9 @@ def _summarize(
             drawn_used.append(row["drawn_used"])
         shares = {"controls": _match_shares(ctrl_used), "drawn": _match_shares(drawn_used)}
         summary["transfer"] = {
-            "adhd_index": _interval(adhd_idx),
-            "medicated_vs_control_auc": _interval(med_aucs),
-            "unmedicated_vs_control_auc": _interval(unmed_aucs),
+            "adhd_index": interval(adhd_idx),
+            "medicated_vs_control_auc": interval(med_aucs),
+            "unmedicated_vs_control_auc": interval(unmed_aucs),
             "realised_match_shares": shares,
         }
         draws_df["adhd_index"] = adhd_idx
@@ -756,10 +756,10 @@ def _summarize(
             drawn_used.append(row["drawn_used"])
         shares = {"controls": _match_shares(ctrl_used), "drawn": _match_shares(drawn_used)}
         summary["drug_transfer"] = {
-            f"{other_name}_on_{ref_name}_axis_index": _interval(other_on_ref),
-            f"{ref_name}_on_{other_name}_axis_index": _interval(ref_on_other),
-            f"{ref_name}_vs_control_auc": _interval(ref_aucs),
-            f"{other_name}_vs_control_auc": _interval(other_aucs),
+            f"{other_name}_on_{ref_name}_axis_index": interval(other_on_ref),
+            f"{ref_name}_on_{other_name}_axis_index": interval(ref_on_other),
+            f"{ref_name}_vs_control_auc": interval(ref_aucs),
+            f"{other_name}_vs_control_auc": interval(other_aucs),
             "realised_match_shares": shares,
         }
         draws_df[f"{other_name}_on_{ref_name}_axis"] = other_on_ref
