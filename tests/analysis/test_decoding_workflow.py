@@ -1310,3 +1310,43 @@ def test_classical_primary_flag_excludes_feature_selection_fits(tmp_path, monkey
         "baseline": True,
         "sfs": False,
     }
+
+
+def test_foundation_matched_folds_keep_match_pairs_together(tmp_path, monkeypatch):
+    from coco_pipe.decoding import get_foundation_model_spec
+    from coco_pipe.decoding.foundation_models import unregister_backend
+
+    from eeg_adhd_epilepsy.analysis import foundation_decoding as fdn
+    from eeg_adhd_epilepsy.analysis.dataset import match_groups
+
+    backend_name = "test_dummy_matched_folds"
+    _register_dummy_foundation_backend(backend_name)
+    try:
+        sfreq = float(get_foundation_model_spec("cbramod").pretrained_sfreq)
+        base = _raw_epoch_container(sfreq, segment_duration=1.0)
+        n = base.X.shape[0]
+        base = base.replace(
+            coords={
+                **base.coords,
+                "adhd": (np.asarray(base.coords["combined_diagnosis"]) == "ADHD").astype(int),
+                "sex": np.full(n, "M", dtype=object),
+                "age": np.full(n, 10.0),
+            }
+        )
+        matched = match_groups(base, [{"adhd": [0]}, {"adhd": [1]}], random_state=0)
+        monkeypatch.setattr(fdn, "build_dataset", lambda *args, **kwargs: matched)
+
+        config = _foundation_run_config(
+            tmp_path,
+            dataset_name="synthetic_matched_folds",
+            model_key="cbramod",
+            backend=backend_name,
+            train_modes=["full"],
+        ) | {"matched": True, "group_filters": [{"adhd": [0]}, {"adhd": [1]}]}
+        preds = read_sweep(fdn.run(config)).predictions()
+        assert preds["Group_id"].nunique() == 12 and preds["match_pair"].nunique() == 6
+        assert (preds["Group"] == preds["match_pair"]).all()
+        assert preds.groupby("match_pair")["Fold"].nunique().eq(1).all()
+        assert preds.groupby("match_pair")["y_true"].nunique().eq(2).all()
+    finally:
+        unregister_backend(backend_name)
