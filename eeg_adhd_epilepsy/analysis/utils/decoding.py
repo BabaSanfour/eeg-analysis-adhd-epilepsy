@@ -7,7 +7,7 @@ classical, foundation, child-level and medication-contrast entry points.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -138,6 +138,16 @@ def foundation_provenance(
         "use_derivatives": bool(model_cfg["use_derivatives"]),
         "expected_sfreq": float(spec.pretrained_sfreq),
     }
+
+
+def two_label_children(children: Iterable[Any], labels: Iterable[Any]) -> list[str]:
+    """Children whose rows carry more than one label, sorted."""
+    counts = (
+        pd.Series(list(labels), dtype=object)
+        .groupby(pd.Series(list(children), dtype=object).astype(str))
+        .nunique()
+    )
+    return sorted(counts.index[counts > 1])
 
 
 def prepare_decoding_scope(
@@ -652,4 +662,5 @@ __all__ = [
     "prepare_decoding_scope",
     "resolve_decoding_paths",
     "scientific_config",
+    "two_label_children",
 ]

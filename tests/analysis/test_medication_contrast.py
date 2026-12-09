@@ -360,3 +360,26 @@ def test_descriptors_and_per_source_contrasts_share_draws(tmp_path, monkeypatch)
     assert draws["unmedicated_vs_control_controls_matched_on"].tolist() == [full, full]
     assert draws["unmedicated_vs_control_drawn_matched_on"].tolist() == [dropped, dropped]
     assert {full, dropped} <= set(summary["realised_match_shares"])
+
+
+def test_load_children_drops_two_label_children(monkeypatch):
+    def scope(config, condition, target):
+        med = ["0", "0", "1"] if condition == "EO_baseline" else ["1", "0", "1"]
+        cat = ["none", "none", "Methylphenidate"]
+        if condition == "EC_baseline":
+            cat[0] = "Lisdexamfetamine"
+        coords = {
+            "adhd": ["1", "0", "1"],
+            "psychostimulant": med,
+            "psychostimulant_category": cat,
+            **{c: ["0"] * 3 for c in COVARIATES},
+        }
+        container = DataContainer(X=np.ones((3, 2)), dims=("obs", "feature"), coords=coords)
+        return container, pd.DataFrame({"group_id": ["p0", "p1", "p2"]}), np.array([1, 0, 1])
+
+    monkeypatch.setattr(medication_contrast, "load_condition_scope", scope)
+    plan = _plan(embedding_models=["m"], embeddings={"input_mode": "foundation_embeddings"})
+    blocks, meta = medication_contrast.load_children(plan.config, plan)
+    assert list(meta.index) == ["p1", "p2"]
+    assert all(list(frame.index) == ["p1", "p2"] for frame in blocks.values())
+    assert meta.attrs["n_children_two_labels"] == 1

@@ -61,6 +61,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     prepare_decoding_scope,
     resolve_decoding_paths,
     scientific_config,
+    two_label_children,
 )
 from eeg_adhd_epilepsy.reports.decoding import (
     descriptor_feature_metadata,
@@ -447,6 +448,7 @@ def _enumerate_scope(
     full_container: DataContainer,
     config: Mapping[str, Any],
     derivative_root: Path,
+    dropped_two_labels: dict[str, int] | None = None,
 ):
     """Yield DecodingUnit objects or failure dicts for a single scope."""
     from coco_pipe.io import iter_analysis_units
@@ -479,6 +481,23 @@ def _enumerate_scope(
                 "reason": f"{type(exc).__name__}: {exc}",
             }
             continue
+
+        if scope == "pooled" and eval_spec.get("target_col") != "condition":
+            two_labels = two_label_children(groups, y)
+            if dropped_two_labels is not None:
+                dropped_two_labels[target_name] = len(two_labels)
+            if two_labels:
+                LOGGER.warning(
+                    "Pooled scope (%s): %d children with two labels left out: %s",
+                    target_name,
+                    len(two_labels),
+                    two_labels,
+                )
+                keep = np.flatnonzero(~np.isin(np.asarray(groups).astype(str), two_labels))
+                target_container = target_container.isel(obs=keep)
+                y = np.asarray(y)[keep]
+                groups = np.asarray(groups)[keep]
+                sample_metadata = sample_metadata.iloc[keep].reset_index(drop=True)
 
         for analysis_mode in plan.analysis_modes:
             model_configs, model_grids = _mode_models(plan, analysis_mode)
@@ -638,6 +657,7 @@ def _classical_scope_units(
     config: Mapping[str, Any],
     derivative_root: Path,
     failures: list[dict[str, Any]],
+    dropped_two_labels: dict[str, int] | None = None,
 ) -> list[DecodingUnit]:
     """Build one scope's decoding units; append enumeration skips to *failures*."""
     units: list[DecodingUnit] = []
@@ -647,6 +667,7 @@ def _classical_scope_units(
         full_container=full_container,
         config=config,
         derivative_root=derivative_root,
+        dropped_two_labels=dropped_two_labels,
     ):
         if isinstance(item, DecodingUnit):
             units.append(item)
@@ -667,6 +688,7 @@ def _iter_classical_unit_batches(
     enum_failures: list[dict[str, Any]],
     qc_report_results: list[tuple[str, Any]],
     stats: dict[str, int],
+    run_metadata: dict[str, Any] | None = None,
 ) -> Iterator[list[DecodingUnit]]:
     """Yield one scope's decoding units at a time, streaming data per condition.
 
@@ -734,6 +756,7 @@ def _iter_classical_unit_batches(
         else:
             pooled = pool_containers_streaming(pool_outlines, pool_loaders)
         n_before = len(failures)
+        pooled_dropped: dict[str, int] = {}
         units = _classical_scope_units(
             plan,
             "pooled",
@@ -741,7 +764,10 @@ def _iter_classical_unit_batches(
             config=config,
             derivative_root=derivative_root,
             failures=failures,
+            dropped_two_labels=pooled_dropped,
         )
+        if run_metadata is not None and pooled_dropped:
+            run_metadata["pooled_two_label_children_dropped"] = pooled_dropped
         enum_failures.extend(failures[n_before:])
         stats["units"] += len(units)
         yield units
@@ -807,6 +833,12 @@ def run(config: dict[str, Any]) -> Path:
             failures: list[dict[str, Any]] = []
             enum_failures: list[dict[str, Any]] = []
             stats = {"units": 0}
+            run_metadata: dict[str, Any] = {
+                "dataset_name": config["dataset_name"],
+                "input_mode": plan.input_mode,
+                "config_hash": config_hash,
+                "run_variant": derivative_root.name,
+            }
             records, _ = execute_decoding_sweep_streaming(
                 _iter_classical_unit_batches(
                     plan,
@@ -819,6 +851,7 @@ def run(config: dict[str, Any]) -> Path:
                     enum_failures=enum_failures,
                     qc_report_results=qc_report_results,
                     stats=stats,
+                    run_metadata=run_metadata,
                 ),
                 failures,
                 config=config,
@@ -828,12 +861,7 @@ def run(config: dict[str, Any]) -> Path:
                 frame_post=lambda frame: (
                     correct_sweep_pvalues(frame) if "p_value" in frame else frame
                 ),
-                run_metadata={
-                    "dataset_name": config["dataset_name"],
-                    "input_mode": plan.input_mode,
-                    "config_hash": config_hash,
-                    "run_variant": derivative_root.name,
-                },
+                run_metadata=run_metadata,
             )
             _log_enumeration_failures(
                 enum_failures,
