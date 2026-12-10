@@ -7,7 +7,7 @@ classical, foundation, child-level and medication-contrast entry points.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -138,6 +138,21 @@ def foundation_provenance(
         "use_derivatives": bool(model_cfg["use_derivatives"]),
         "expected_sfreq": float(spec.pretrained_sfreq),
     }
+
+
+def class_order_skip_reason(
+    values: Any, target_name: str, class_order: Sequence[Any] | None
+) -> str | None:
+    """Reason to skip a categorical target whose observed classes dropped below ``class_order``."""
+    if not class_order:
+        return None
+    n_classes = int(pd.Series(values).dropna().nunique())
+    if n_classes != len(class_order):
+        return (
+            f"Target '{target_name}' has {n_classes} of {len(class_order)} classes "
+            f"(class_order={list(class_order)})."
+        )
+    return None
 
 
 def two_label_children(children: Iterable[Any], labels: Iterable[Any]) -> list[str]:
@@ -659,6 +674,7 @@ __all__ = [
     "build_descriptor_effects_plan",
     "build_loader_args",
     "build_medication_contrast_plan",
+    "class_order_skip_reason",
     "linear_experiment_config",
     "load_condition_scope",
     "oof_predictions",

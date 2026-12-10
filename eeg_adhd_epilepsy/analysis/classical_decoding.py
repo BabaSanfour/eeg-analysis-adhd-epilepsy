@@ -58,6 +58,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     ClassicalPlan,
     build_classical_plan,
     build_loader_args,
+    class_order_skip_reason,
     prepare_decoding_scope,
     resolve_decoding_paths,
     scientific_config,
@@ -130,11 +131,8 @@ def _validate_unit_data(
     if X.shape[0] == 0:
         raise ValueError(f"No valid observations for {target_name}.")
     if is_classifier:
-        if class_order and y.nunique() != len(class_order):
-            raise ValueError(
-                f"Target '{target_name}' has {y.nunique()} of {len(class_order)} classes "
-                f"(class_order={list(class_order)})."
-            )
+        if reason := class_order_skip_reason(y, target_name, class_order):
+            raise ValueError(reason)
         counts = y.value_counts()
         if len(counts) < 2:
             raise ValueError(
