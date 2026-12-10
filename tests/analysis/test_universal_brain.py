@@ -456,7 +456,7 @@ def test_ubm_configs_match_foundation_policy_and_provenance():
         assert "probe_epochs" not in ubm_cfg["training_defaults"][mode]
 
     for key in UNIVERSAL_BRAIN_MODEL_KEYS:
-        assert extract_cfg["models"][key]["random_seeds"] == []
+        assert extract_cfg["models"][key]["random_seeds"] == list(range(10))
 
     prov = ubm_upstream_provenance()
     assert "CAR" in prov["upstream_reference"]

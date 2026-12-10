@@ -45,7 +45,7 @@ models:
     store_tokens: false
     backend_kwargs:
       already_preprocessed: true
-    random_seeds: []
+    random_seeds: *seeds
   universal_brain_tiny: *universal_brain_extract
   universal_brain_small: *universal_brain_extract
   universal_brain_base: *universal_brain_extract
