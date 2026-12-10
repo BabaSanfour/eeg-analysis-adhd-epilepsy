@@ -105,7 +105,7 @@ def child_groups(meta: pd.DataFrame, plan: MedicationContrastPlan) -> dict[str, 
     return members
 
 
-def check_size(plan: MedicationContrastPlan, *groups) -> None:
+def _check_size(plan: MedicationContrastPlan, *groups) -> None:
     if min(len(g) for g in groups) < plan.min_group:
         raise ValueError(
             f"A group has fewer than {plan.min_group} children: {[len(g) for g in groups]}"
@@ -151,7 +151,7 @@ def _contrast_cv(
     )
 
 
-def matched_groups(positive: pd.Index | pd.Series, negative: pd.Series | None) -> pd.Series | None:
+def _matched_groups(positive: pd.Index | pd.Series, negative: pd.Series | None) -> pd.Series | None:
     """Matched-set id per child for a contrast, or ``None`` when unmatched."""
     if negative is None:
         return None
@@ -292,18 +292,6 @@ def _score_contrast(
     return {key: pd.concat(series, axis=1).mean(axis=1) for key, series in runs.items()}
 
 
-def _grouped_contrast_scores(
-    blocks: dict[str, pd.DataFrame],
-    y: pd.Series,
-    plan: MedicationContrastPlan,
-    block_groups: Mapping[str, Sequence[str]],
-    *,
-    groups: pd.Series | None = None,
-) -> dict[str, pd.Series]:
-    """Out-of-fold scores per block group, fitting each block once per repeat."""
-    return _score_contrast(blocks, y, plan, block_groups, groups=groups)
-
-
 def contrast_scores(
     blocks: dict[str, pd.DataFrame],
     y: pd.Series,
@@ -312,7 +300,7 @@ def contrast_scores(
     groups: pd.Series | None = None,
 ) -> pd.Series:
     """Out-of-fold scores of ``y``'s children, late-fused over blocks, mean over repeats."""
-    return _grouped_contrast_scores(blocks, y, plan, {"": list(blocks)}, groups=groups)[""]
+    return _score_contrast(blocks, y, plan, {"": list(blocks)}, groups=groups)[""]
 
 
 def covariate_block(meta: pd.DataFrame, plan: MedicationContrastPlan) -> pd.DataFrame:
@@ -329,19 +317,6 @@ def auc(y: pd.Series, score: pd.Series) -> float:
     return float(roc_auc_score(y[keep], score[keep]))
 
 
-def _grouped_axis_scores(
-    blocks: dict[str, pd.DataFrame],
-    y: pd.Series,
-    others: pd.Index,
-    plan: MedicationContrastPlan,
-    block_groups: Mapping[str, Sequence[str]],
-    *,
-    groups: pd.Series | None = None,
-) -> dict[str, pd.Series]:
-    """Axis scores per block group, fitting each block once."""
-    return _score_contrast(blocks, y, plan, block_groups, groups=groups, outside=others)
-
-
 def axis_scores(
     blocks: dict[str, pd.DataFrame],
     y: pd.Series,
@@ -352,7 +327,7 @@ def axis_scores(
 ) -> pd.Series:
     """Out-of-fold scores of ``y``'s children and, averaged over the folds' models, of the
     ``others`` (never in training), late-fused over blocks."""
-    return _grouped_axis_scores(blocks, y, others, plan, {"": list(blocks)}, groups=groups)[""]
+    return _score_contrast(blocks, y, plan, {"": list(blocks)}, groups=groups, outside=others)[""]
 
 
 def normalisation_index(score: pd.Series, control, unmedicated, medicated) -> float:
@@ -366,11 +341,11 @@ def normalisation_index(score: pd.Series, control, unmedicated, medicated) -> fl
     return float((m - c) / (u - c))
 
 
-def labels(positive, negative) -> pd.Series:
+def _labels(positive, negative) -> pd.Series:
     return pd.Series(1, index=positive).combine_first(pd.Series(0, index=negative)).astype(int)
 
 
-def interval(values) -> dict:
+def _interval(values) -> dict:
     values = np.asarray(values, dtype=float)
     finite = values[np.isfinite(values)]
     if not len(finite):
@@ -381,13 +356,13 @@ def interval(values) -> dict:
     }
 
 
-def share(values, threshold: float) -> float:
+def _share(values, threshold: float) -> float:
     values = np.asarray(values, dtype=float)
     finite = values[np.isfinite(values)]
     return float((finite > threshold).mean()) if len(finite) else float("nan")
 
 
-def match_key(covariates: Sequence[str]) -> str:
+def _match_key(covariates: Sequence[str]) -> str:
     return ",".join(covariates) if covariates else "none"
 
 
@@ -430,7 +405,7 @@ def _against_draws(
     """Per draw, controls matched to ``reference`` and a matched draw of ``pool``: AUC of
     ``reference`` and of the drawn ``pool`` children, each vs those controls, and of the
     covariates alone."""
-    check_size(plan, reference, pool, control)
+    _check_size(plan, reference, pool, control)
     seed, match, ratio = plan.random_state, plan.match, plan.control_ratio
     block_groups = _resolve_block_groups(blocks, plan)
     ref_fit = f"{fit_prefix}_ref" if fit_prefix else "ref"
@@ -443,9 +418,9 @@ def _against_draws(
             meta.loc[control], ref, rng, match, ratio=ratio
         )
         chosen, chosen_sets, drawn_used = matched_draw(meta.loc[pool], ref, rng, match)
-        y_ref, y_pool = labels(reference, controls), labels(chosen, controls)
-        g_ref = matched_groups(reference, ctrl_sets)
-        g_pool = matched_groups(chosen_sets, ctrl_sets)
+        y_ref, y_pool = _labels(reference, controls), _labels(chosen, controls)
+        g_ref = _matched_groups(reference, ctrl_sets)
+        g_pool = _matched_groups(chosen_sets, ctrl_sets)
         floor = {"covariates": covariate_block(meta, plan)}
         floor_auc = auc(y_ref, contrast_scores(floor, y_ref, plan, groups=g_ref))
         ref_scores = _score_contrast(
@@ -465,16 +440,16 @@ def _against_draws(
             key: (auc(y_ref, ref_scores[key]), auc(y_pool, pool_scores[key]), floor_auc)
             for key in block_groups
         }
-        return scores, (match_key(controls_used), match_key(drawn_used))
+        return scores, (_match_key(controls_used), _match_key(drawn_used))
 
     def summarize(draw_arr, shares):
         difference = draw_arr[:, 0] - draw_arr[:, 1]
         return {
-            "reference_auc": interval(draw_arr[:, 0]),
-            "drawn_auc": interval(draw_arr[:, 1]),
-            "difference": interval(difference),
-            "share_of_draws_reference_higher": share(difference, 0.0),
-            "covariates_auc": interval(draw_arr[:, 2]),
+            "reference_auc": _interval(draw_arr[:, 0]),
+            "drawn_auc": _interval(draw_arr[:, 1]),
+            "difference": _interval(difference),
+            "share_of_draws_reference_higher": _share(difference, 0.0),
+            "covariates_auc": _interval(draw_arr[:, 2]),
             "n_reference": int(len(reference)),
             "n_controls": int(ratio * len(reference)),
             "n_draws": int(len(draw_arr)),
@@ -500,7 +475,7 @@ def _direct(
 ):
     """Matched draws of ``pool`` (label 0) vs ``positive`` (label 1): AUC per draw, and
     of the covariates alone."""
-    check_size(plan, positive, pool)
+    _check_size(plan, positive, pool)
     block_groups = _resolve_block_groups(blocks, plan)
 
     def one(draw):
@@ -508,23 +483,23 @@ def _direct(
         chosen, chosen_sets, used = matched_draw(
             meta.loc[pool], meta.loc[positive], rng, plan.match
         )
-        y = labels(positive, chosen)
-        g = matched_groups(positive, chosen_sets)
+        y = _labels(positive, chosen)
+        g = _matched_groups(positive, chosen_sets)
         floor = {"covariates": covariate_block(meta, plan)}
         floor_auc = auc(y, contrast_scores(floor, y, plan, groups=g))
         scored = _score_contrast(
             blocks, y, plan, block_groups, groups=g, draw=draw, fit=fit_name, scorer=scorer
         )
         scores = {key: (auc(y, scored[key]), floor_auc) for key in block_groups}
-        return scores, match_key(used)
+        return scores, _match_key(used)
 
     def summarize(draw_arr, shares):
-        aucs = interval(draw_arr[:, 0])
+        aucs = _interval(draw_arr[:, 0])
         return {
             "auc_median": aucs["median"],
             "auc_95": aucs["95"],
-            "share_of_draws_above_chance": share(draw_arr[:, 0], 0.5),
-            "covariates_auc_median": interval(draw_arr[:, 1])["median"],
+            "share_of_draws_above_chance": _share(draw_arr[:, 0], 0.5),
+            "covariates_auc_median": _interval(draw_arr[:, 1])["median"],
             "n_positive": int(len(positive)),
             "n_draws": int(len(draw_arr)),
             "realised_match_shares": shares,
@@ -549,7 +524,7 @@ def _axis(
 ):
     """Normalisation index of matched draws of medicated children on the axis of
     unmedicated ADHD vs matched controls."""
-    check_size(plan, unmedicated, medicated, control)
+    _check_size(plan, unmedicated, medicated, control)
     block_groups = _resolve_block_groups(blocks, plan)
 
     def axis(draw):
@@ -559,8 +534,8 @@ def _axis(
             meta.loc[control], ref, rng, plan.match, plan.control_ratio
         )
         chosen, _, drawn_used = matched_draw(meta.loc[medicated], ref, rng, plan.match)
-        y_unmed, y_med = labels(unmedicated, controls), labels(chosen, controls)
-        g = matched_groups(unmedicated, ctrl_sets)
+        y_unmed, y_med = _labels(unmedicated, controls), _labels(chosen, controls)
+        g = _matched_groups(unmedicated, ctrl_sets)
         scored = _score_contrast(
             blocks,
             y_unmed,
@@ -580,13 +555,13 @@ def _axis(
             )
             for key in block_groups
         }
-        return scores, (match_key(controls_used), match_key(drawn_used))
+        return scores, (_match_key(controls_used), _match_key(drawn_used))
 
     def summarize(axes, shares):
         return {
-            "normalisation_index": interval(axes[:, 0]),
-            "unmedicated_vs_control_auc": interval(axes[:, 1]),
-            "medicated_vs_control_auc": interval(axes[:, 2]),
+            "normalisation_index": _interval(axes[:, 0]),
+            "unmedicated_vs_control_auc": _interval(axes[:, 1]),
+            "medicated_vs_control_auc": _interval(axes[:, 2]),
             "realised_match_shares": shares,
         }
 
@@ -610,7 +585,7 @@ def _transfer(
     """ADHD index of the unmedicated children on the axis of medicated ADHD vs controls,
     both drawn with the unmedicated children's make-up and at ``control_ratio`` times their
     size, so the classifier is trained on balanced groups."""
-    check_size(plan, unmedicated, medicated, control)
+    _check_size(plan, unmedicated, medicated, control)
     block_groups = _resolve_block_groups(blocks, plan)
 
     def transfer(draw):
@@ -622,8 +597,8 @@ def _transfer(
         chosen, chosen_sets, drawn_used = matched_draw(
             meta.loc[medicated], ref, rng, plan.match, plan.control_ratio
         )
-        y_med, y_unmed = labels(chosen, controls), labels(unmedicated, controls)
-        g = matched_groups(chosen_sets, ctrl_sets)
+        y_med, y_unmed = _labels(chosen, controls), _labels(unmedicated, controls)
+        g = _matched_groups(chosen_sets, ctrl_sets)
         scored = _score_contrast(
             blocks,
             y_med,
@@ -643,13 +618,13 @@ def _transfer(
             )
             for key in block_groups
         }
-        return scores, (match_key(controls_used), match_key(drawn_used))
+        return scores, (_match_key(controls_used), _match_key(drawn_used))
 
     def summarize(values, shares):
         return {
-            "adhd_index": interval(values[:, 0]),
-            "medicated_vs_control_auc": interval(values[:, 1]),
-            "unmedicated_vs_control_auc": interval(values[:, 2]),
+            "adhd_index": _interval(values[:, 0]),
+            "medicated_vs_control_auc": _interval(values[:, 1]),
+            "unmedicated_vs_control_auc": _interval(values[:, 2]),
             "realised_match_shares": shares,
         }
 
@@ -673,7 +648,7 @@ def _drug_transfer(
 ):
     """Each drug's classifier (vs controls) scoring the other drug's children, all drawn with
     the reference drug's children's make-up."""
-    check_size(plan, reference, other, control)
+    _check_size(plan, reference, other, control)
     ref_name, other_name = names
     block_groups = _resolve_block_groups(blocks, plan)
 
@@ -684,13 +659,13 @@ def _drug_transfer(
             meta.loc[control], ref, rng, plan.match, plan.control_ratio
         )
         chosen, chosen_sets, drawn_used = matched_draw(meta.loc[other], ref, rng, plan.match)
-        y_ref, y_other = labels(reference, controls), labels(chosen, controls)
+        y_ref, y_other = _labels(reference, controls), _labels(chosen, controls)
         on_ref = _score_contrast(
             blocks,
             y_ref,
             plan,
             block_groups,
-            groups=matched_groups(reference, ctrl_sets),
+            groups=_matched_groups(reference, ctrl_sets),
             outside=chosen,
             draw=draw,
             fit="drug_transfer_ref",
@@ -701,7 +676,7 @@ def _drug_transfer(
             y_other,
             plan,
             block_groups,
-            groups=matched_groups(chosen_sets, ctrl_sets),
+            groups=_matched_groups(chosen_sets, ctrl_sets),
             outside=reference,
             draw=draw,
             fit="drug_transfer_other",
@@ -716,14 +691,14 @@ def _drug_transfer(
             )
             for key in block_groups
         }
-        return scores, (match_key(controls_used), match_key(drawn_used))
+        return scores, (_match_key(controls_used), _match_key(drawn_used))
 
     def summarize(values, shares):
         return {
-            f"{other_name}_on_{ref_name}_axis_index": interval(values[:, 0]),
-            f"{ref_name}_on_{other_name}_axis_index": interval(values[:, 1]),
-            f"{ref_name}_vs_control_auc": interval(values[:, 2]),
-            f"{other_name}_vs_control_auc": interval(values[:, 3]),
+            f"{other_name}_on_{ref_name}_axis_index": _interval(values[:, 0]),
+            f"{ref_name}_on_{other_name}_axis_index": _interval(values[:, 1]),
+            f"{ref_name}_vs_control_auc": _interval(values[:, 2]),
+            f"{other_name}_vs_control_auc": _interval(values[:, 3]),
             "realised_match_shares": shares,
         }
 

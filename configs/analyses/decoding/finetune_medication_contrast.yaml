@@ -104,11 +104,6 @@ min_windows_per_child: 3
 cv:
   n_splits: 5
 
-metrics:
-  - accuracy
-  - balanced_accuracy
-  - roc_auc
-
 # CPU-only logistic regression for the covariate floor (identical to Stage 22).
 covariate_model:
   logreg:
@@ -125,7 +120,6 @@ covariate_tuning:
   n_splits: 3
 
 device: auto
-on_unsupported: error
 units: uV
 
 session_col: session

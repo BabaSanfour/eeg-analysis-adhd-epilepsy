@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=eeg_ft_med_contrast
-#SBATCH --time=04:00:00
+#SBATCH --time=12:00:00
 #SBATCH --array=1-24
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca

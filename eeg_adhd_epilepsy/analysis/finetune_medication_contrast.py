@@ -396,7 +396,7 @@ def _make_scorer(
             return _unpack_part(pd.read_parquet(part_path))
         if cache_only:
             raise _MissingPart(f"missing {part_path.name}")
-        fit_seed = plan.random_state + _FIT_OFFSETS.get(fit, 6000) + draw
+        fit_seed = plan.random_state + _FIT_OFFSETS[fit] + draw
         try:
             frame = _fit_condition(windows[cond], y, groups, outside, plan, fit_seed)
         except Exception as exc:
