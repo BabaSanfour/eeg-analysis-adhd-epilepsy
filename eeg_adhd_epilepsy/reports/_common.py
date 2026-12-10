@@ -19,6 +19,7 @@ from coco_pipe.report import select_subject_alignment_diagnostics
 from coco_pipe.report.core import ImageElement, Section, TableElement
 from coco_pipe.utils import slug
 
+from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.formatting import format_duration_hms
 
 MODE_TITLES = {
@@ -70,7 +71,7 @@ def load_alignment_diagnostics(spec: AlignmentDiagnosticsSpec) -> pd.DataFrame:
     )
     if not path.exists():
         raise FileNotFoundError(f"Requested alignment diagnostics do not exist: {path}")
-    diagnostics = pd.read_csv(path)
+    diagnostics = pd.read_csv(path, dtype=CSV_TEXT_DTYPES)
     try:
         return select_subject_alignment_diagnostics(
             diagnostics,

@@ -42,6 +42,7 @@ from threadpoolctl import threadpool_info
 
 from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container, foundation_embedding_file
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root, read_participants
+from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 LOGGER = logging.getLogger(__name__)
@@ -348,7 +349,7 @@ def write_variance_diagnostics(
     output_path = diagnostics_root / "variance_diagnostics.csv"
     incoming = pd.DataFrame(rows)
     if output_path.exists():
-        existing = pd.read_csv(output_path)
+        existing = pd.read_csv(output_path, dtype=CSV_TEXT_DTYPES)
         incoming_assessments = pd.MultiIndex.from_frame(incoming.loc[:, _ASSESSMENT_KEY_COLUMNS])
         existing_assessments = pd.MultiIndex.from_frame(existing.loc[:, _ASSESSMENT_KEY_COLUMNS])
         existing = existing[~existing_assessments.isin(incoming_assessments)]

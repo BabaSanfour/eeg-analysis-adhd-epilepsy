@@ -35,6 +35,7 @@ from eeg_adhd_epilepsy.reports._common import (
     AlignmentDiagnosticsSpec,
     load_alignment_diagnostics,
 )
+from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 
 
 def descriptor_feature_metadata(config: Mapping[str, Any]) -> pd.DataFrame | None:
@@ -198,7 +199,7 @@ def generate_foundation_decoding_comparison(
         runs[str(root)] = sweep
     for path in sorted(decoding_root.glob("foundation*/capability_matrix.csv")):
         try:
-            frame = pd.read_csv(path)
+            frame = pd.read_csv(path, dtype=CSV_TEXT_DTYPES)
         except pd.errors.EmptyDataError:
             continue
         if not frame.empty:

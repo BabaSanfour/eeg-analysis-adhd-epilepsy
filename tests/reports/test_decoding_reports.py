@@ -388,6 +388,42 @@ def test_foundation_comparison_aggregates_models_modes_and_capabilities(tmp_path
     assert "Foundation Capability Matrix" in html
 
 
+def test_capability_matrix_preserves_scientific_notation_config_hash(tmp_path):
+    from eeg_adhd_epilepsy.analysis.foundation_decoding import _load_capability_matrix
+
+    decoding_base = tmp_path / "decoding"
+    run_root = decoding_base / "dataset" / "foundation_cfg-1e6901662335"
+    _run_sweep(run_root, _foundation_unit_specs(model_keys=("luna",)))
+    pd.DataFrame(
+        [
+            {
+                "condition": "EO",
+                "target": "adhd",
+                "config_hash": "1e6901662335",
+                "model_key": "luna",
+                "train_mode": "full",
+                "status": "available",
+                "reason": "",
+            }
+        ]
+    ).to_csv(run_root / "capability_matrix.csv", index=False)
+
+    assert _load_capability_matrix(run_root)[0]["config_hash"] == "1e6901662335"
+
+    outputs = generate_foundation_decoding_comparison(
+        bids_root=tmp_path / "BIDS",
+        reports_root=tmp_path / "reports",
+        dataset_name="dataset",
+        config={"report_asset_urls": _asset_urls()},
+        derivative_root=decoding_base,
+    )
+    assert outputs is not None
+    _, _, capability_csv = outputs
+    assert capability_csv is not None
+    caps = pd.read_csv(capability_csv, dtype={"config_hash": str})
+    assert caps["config_hash"].tolist() == ["1e6901662335"]
+
+
 def test_decoding_summary_is_grouped_by_scope_and_analysis_plan(tmp_path):
     records = []
     modes = [
