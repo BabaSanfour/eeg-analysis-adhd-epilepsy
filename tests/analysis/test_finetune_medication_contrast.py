@@ -58,7 +58,9 @@ class _FakeBackend(BackendBase):
         return lambda backend, output_dim: backend._model
 
 
-def _synthetic_containers(seed: int = 0) -> dict[str, DataContainer]:
+def _synthetic_containers(
+    seed: int = 0, *, n_times: int = 16, ubm_preprocessed: bool = False
+) -> dict[str, DataContainer]:
     rng = np.random.default_rng(seed)
     rows, sigs = [], []
     groups = [("control", 60, 0.0), ("unmedicated", 12, 2.0)]
@@ -81,7 +83,7 @@ def _synthetic_containers(seed: int = 0) -> dict[str, DataContainer]:
                     "_flip": name == "flip",
                 }
             )
-            x = rng.normal(scale=0.3, size=(3, 2, 16)).astype(np.float32)
+            x = rng.normal(scale=0.3, size=(3, 2, n_times)).astype(np.float32)
             x[:, 0, :] += shift
             sigs.append(x)
     df = pd.DataFrame(rows)
@@ -114,11 +116,12 @@ def _synthetic_containers(seed: int = 0) -> dict[str, DataContainer]:
             "channel": np.asarray(["C3", "C4"]),
             **{col: rep[col].to_numpy() for col in cols},
         }
+        meta = {"sfreq": 200.0, **({"ubm_preprocessed": True} if ubm_preprocessed else {})}
         containers[cond] = DataContainer(
             X=X_base + rng.normal(scale=0.1, size=X_base.shape).astype(np.float32),
             dims=("obs", "channel", "time"),
             coords=coords,
-            meta={"sfreq": 200.0},
+            meta=meta,
         )
     return containers
 
@@ -213,3 +216,99 @@ def test_finetune_medication_contrast_end_to_end(tmp_path, monkeypatch):
         assert not list((tmp_path / "fail").rglob("*.parquet"))
     finally:
         unregister_backend("fake_fmc")
+
+
+def test_finetune_medication_contrast_universal_brain(tmp_path, monkeypatch):
+    import torch.nn as nn
+    from coco_pipe.decoding import get_foundation_model_spec
+    from coco_pipe.decoding.foundation_models._loader import _BACKEND_MAP
+
+    from eeg_adhd_epilepsy.analysis import universal_brain_backend as ubm
+
+    cfg = load_yaml_config(COHORT) | load_yaml_config(CONFIG)
+    ubm_ref = {
+        m["model_key"]: m
+        for m in load_yaml_config("configs/analyses/decoding/universal_brain.yaml")["models"]
+    }
+    by_key = {m["model_key"]: m for m in cfg["models"]}
+    assert ubm.UNIVERSAL_BRAIN_BACKEND in _BACKEND_MAP
+    for key in ubm.UNIVERSAL_BRAIN_MODEL_KEYS:
+        assert get_foundation_model_spec(key).name == key
+        assert by_key[key]["units"] == "V"
+        assert {k: v for k, v in by_key[key].items() if k != "units"} == ubm_ref[key]
+
+    class _TinyUBMEncoder(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.wq = nn.Linear(100, 128, bias=False)
+            self.wk = nn.Linear(100, 128, bias=False)
+            self.wv = nn.Linear(100, 128, bias=False)
+            self.wo = nn.Linear(128, 128, bias=False)
+            self.w1 = nn.Linear(128, 128, bias=False)
+            self.w2 = nn.Linear(128, 128, bias=False)
+            self.w3 = nn.Linear(128, 128, bias=False)
+
+        def forward(self, x, channel_positions):
+            b, c, t = x.shape
+            h = x[:, :, : (t // 100) * 100].reshape(b, c * (t // 100), 100)
+            h = self.wo(self.wq(h) + self.wk(h) + self.wv(h))
+            return h + 0.01 * self.w2(self.w1(h) * self.w3(h))
+
+    seen_args = []
+    bad = _synthetic_containers(n_times=200, ubm_preprocessed=False)
+    monkeypatch.setattr(
+        fmc, "build_dataset", lambda args, meta, cond, **kw: (seen_args.append(args), bad[cond])[1]
+    )
+    trainer = {
+        "max_epochs": 1,
+        "batch_size": 16,
+        "precision": "fp32",
+        "validation_fraction": 0.2,
+        "early_stopping_patience": 1,
+        "lr": 1e-2,
+    }
+    ubm_model = {
+        **by_key["universal_brain_xtiny"],
+        "segment_duration": 1.0,
+        "device": "cpu",
+        "trainer": {"full": {}, "lora": trainer},
+    }
+    ubm_cfg = {
+        **cfg,
+        "models": [ubm_model],
+        "train_modes": ["lora"],
+        "bids_root": str(tmp_path),
+        "derivative_root": str(tmp_path / "decoding"),
+        "ubm_epochs_root": str(tmp_path / "ubm"),
+        "min_group": 10,
+        "n_draws": 1,
+        "cv": {"n_splits": 3},
+        "device": "cpu",
+        "verbose": False,
+    }
+    ubm_cfg["covariate_model"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
+    ubm_cfg["covariate_tuning"]["n_splits"] = 2
+
+    with pytest.raises(ValueError, match="ubm_preprocessed"):
+        fmc.run(ubm_cfg)
+    assert seen_args[-1].units == "V" and seen_args[-1].ubm_epochs_root == str(tmp_path / "ubm")
+
+    # Non-UBM models never receive ubm_epochs_root even when set in config.
+    seen_args.clear()
+    non_ubm = fmc.widen_group_filters(
+        {**ubm_cfg, "models": [{**by_key["cbramod"], "segment_duration": 1.0}]}
+    )
+    fmc.load_condition_windows(non_ubm, fmc._extend_plan(non_ubm))
+    assert all(a.units == "uV" and a.ubm_epochs_root is None for a in seen_args)
+
+    good = _synthetic_containers(n_times=200, ubm_preprocessed=True)
+    monkeypatch.setattr(fmc, "build_dataset", lambda args, meta, cond, **kw: good[cond])
+    monkeypatch.setattr(ubm.UniversalBrainBackend, "is_available", classmethod(lambda cls: True))
+    monkeypatch.setattr(ubm, "resolve_revision", lambda repo, rev, **kw: rev)
+    monkeypatch.setattr(ubm, "_load_ubm_encoder", lambda **kw: _TinyUBMEncoder())
+    root = fmc.run(ubm_cfg)
+    assert (root / "_SUCCESS").is_file()
+    summary = json.loads((root / "summary.json").read_text())
+    assert summary["model_key"] == "universal_brain_xtiny" and summary["train_mode"] == "lora"
+    assert np.isfinite(summary["unmedicated_vs_control"]["reference_auc"]["median"])
+    assert np.isfinite(summary["axis"]["normalisation_index"]["median"])

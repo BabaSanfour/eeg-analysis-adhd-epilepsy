@@ -55,6 +55,11 @@ from eeg_adhd_epilepsy.analysis.medication_contrast import (
     contrasts,
     widen_group_filters,
 )
+from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
+    is_universal_brain_model,
+    register_universal_brain,
+    validate_ubm_container,
+)
 from eeg_adhd_epilepsy.analysis.utils.common import require_config
 from eeg_adhd_epilepsy.analysis.utils.decoding import (
     MedicationContrastPlan,
@@ -70,6 +75,7 @@ from eeg_adhd_epilepsy.utils.artifacts import write_text_atomic
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 logger = logging.getLogger(__name__)
+register_universal_brain()
 
 _PART_COLUMNS = ["child", "role", "score"]
 CORE_CONTRASTS = (
@@ -178,6 +184,10 @@ def load_condition_windows(
     )
     loader_args.representation = "epoch"
     loader_args.matched = False
+    if "units" in model_cfg:
+        loader_args.units = str(model_cfg["units"])
+    if not is_universal_brain_model(model_key):
+        loader_args.ubm_epochs_root = None
 
     windows: dict[str, ConditionWindows] = {}
     rows: list[pd.DataFrame] = []
@@ -185,6 +195,8 @@ def load_condition_windows(
 
     for condition in plan.conditions:
         container = build_dataset(loader_args, metadata, condition, target_col=None)
+        if is_universal_brain_model(model_key):
+            validate_ubm_container(container)
         sfreq = float(container.meta["sfreq"])
         container, window_reason = normalize_inclusive_endpoint(
             container,
@@ -516,6 +528,11 @@ def main() -> None:
         help="Comma-separated covariates to match draws on, or 'none' for random draws.",
     )
     parser.add_argument(
+        "--ubm_epochs_root",
+        default=None,
+        help="Optional directory holding pre-adapted consolidated 8 s Universal Brain epochs.",
+    )
+    parser.add_argument(
         "--overwrite",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -545,6 +562,8 @@ def main() -> None:
             if args.match.strip().lower() in ("", "none")
             else [c.strip() for c in args.match.split(",") if c.strip()]
         )
+    if args.ubm_epochs_root:
+        config["ubm_epochs_root"] = args.ubm_epochs_root
 
     models = list(config["models"])
     if args.model_key:
