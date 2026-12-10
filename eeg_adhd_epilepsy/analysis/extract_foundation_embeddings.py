@@ -27,7 +27,6 @@ from coco_pipe.decoding.foundation_models import (
     extract_weight_sets,
     normalize_inclusive_endpoint,
 )
-from coco_pipe.decoding.foundation_models._channels import normalize_channel_names
 from coco_pipe.io import (
     DataContainer,
     NoDataError,
@@ -260,17 +259,7 @@ def embed_recording(
         return records
 
     if any(is_universal_brain_model(extractors[seed].model_key) for seed in todo):
-        ch_names = validate_ubm_container(recording)
-        normalized = normalize_channel_names(ch_names)
-        for seed in todo:
-            loaded_model = getattr(extractors[seed], "model", None)
-            if loaded_model is not None and hasattr(loaded_model, "electrode_names"):
-                expected = list(loaded_model.electrode_names)
-                if normalized != expected:
-                    raise ValueError(
-                        f"Universal Brain channel order mismatch for {recording_id}: "
-                        f"data channels {normalized} != MNI305 electrode_names {expected}."
-                    )
+        validate_ubm_container(recording)
 
     def failed(seed: int | None, error: Exception) -> dict[str, Any]:
         if isinstance(error, torch.cuda.OutOfMemoryError):
