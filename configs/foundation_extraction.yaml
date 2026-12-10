@@ -35,6 +35,20 @@ models:
     segment_duration: 10.0
     batch_size: 16
     random_seeds: []
+  # Meta FAIR Universal Brain Model (xtiny, tiny, small, base; EEG device layer).
+  # Uses 8 s windows (200 Hz, 0.1-75 Hz, notch 50/60 Hz, per-recording RobustScaler
+  # clipped at +/-20, MNI305 channel positions in metres). Each size pins its HF revision
+  # in universal_brain_backend.UNIVERSAL_BRAIN_SIZES.
+  universal_brain_xtiny: &universal_brain_extract
+    segment_duration: 8.0
+    batch_size: 32
+    store_tokens: false
+    backend_kwargs:
+      already_preprocessed: true
+    random_seeds: *seeds
+  universal_brain_tiny: *universal_brain_extract
+  universal_brain_small: *universal_brain_extract
+  universal_brain_base: *universal_brain_extract
 
 # align_subject_embeddings: each weight set's window vectors with subject identity erased
 # by LEACE, fitted on every window of the label, one file holding every recording, on the

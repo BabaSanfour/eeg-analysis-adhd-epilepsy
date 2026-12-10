@@ -35,6 +35,11 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     match_groups,
     pool_matched_containers_streaming,
 )
+from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
+    is_universal_brain_model,
+    register_universal_brain,
+    validate_ubm_container,
+)
 from eeg_adhd_epilepsy.analysis.utils.common import (
     pool_containers_streaming,
     require_config,
@@ -54,6 +59,7 @@ from eeg_adhd_epilepsy.reports.decoding import (
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 LOGGER = logging.getLogger(__name__)
+register_universal_brain()
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +146,8 @@ def _build_foundation_unit(
         }
 
     backend_kwargs = dict(model_cfg["backend_kwargs"])
+    if is_universal_brain_model(str(model_cfg["model_key"])):
+        validate_ubm_container(target_container, expected_channels=channels)
     if seed is not None:
         backend_kwargs["seed"] = int(seed)
 
@@ -154,7 +162,11 @@ def _build_foundation_unit(
         train_mode=train_mode,
         trainer=TrainerConfig(**trainer),
         device=DeviceConfig(device=model_cfg.get("device", config["device"])),
-        checkpoints=CheckpointConfig(output_dir=output_dir / "checkpoints"),
+        checkpoints=(
+            CheckpointConfig(output_dir=output_dir / "checkpoints")
+            if config.get("save_checkpoints", True)
+            else CheckpointConfig(output_dir=None)
+        ),
         lora=(LoRAConfig(**model_cfg["lora"]) if train_mode == "lora" else None),
         sfreq=sfreq,
         ch_names=channels,
@@ -271,6 +283,8 @@ def _enumerate_foundation_scope(
         return
 
     channels = [str(value) for value in container.coords["channel"]]
+    if is_universal_brain_model(model_key):
+        validate_ubm_container(container, expected_channels=channels)
     for eval_spec in evals:
         target_name = eval_spec.get("name", eval_spec["target_col"])
         if target_name == "condition_separation" and condition != "pooled":
@@ -669,6 +683,11 @@ def main() -> None:
         help="Fit EO and EC pooled only (the single-condition fits ran in a run of their own).",
     )
     parser.add_argument(
+        "--ubm_epochs_root",
+        default=None,
+        help="Optional directory holding pre-adapted consolidated 8 s Universal Brain epochs.",
+    )
+    parser.add_argument(
         "--overwrite",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -711,6 +730,8 @@ def main() -> None:
     )
     if args.pooled_only:
         config["pooled_only"] = True
+    if args.ubm_epochs_root:
+        config["ubm_epochs_root"] = args.ubm_epochs_root
     if args.targets:
         config["targets"] = list(args.targets)
     if args.model_key:

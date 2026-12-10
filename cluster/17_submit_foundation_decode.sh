@@ -64,6 +64,7 @@ python -m eeg_adhd_epilepsy.analysis.foundation_decoding \
     --reports_root "$REPORTS_ROOT" \
     --model_key "$model" \
     --n_jobs "${FOUNDATION_N_JOBS:-1}" \
+    ${UBM_EPOCHS_ROOT:+--ubm_epochs_root "$UBM_EPOCHS_ROOT"} \
     ${POOLED_ONLY:+--pooled_only} \
     ${TARGETS:+--targets $TARGETS} \
     --no-write-shared-comparison-report

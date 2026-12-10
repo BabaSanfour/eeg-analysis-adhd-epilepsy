@@ -1,0 +1,93 @@
+# Meta FAIR Universal Brain Model (xtiny, tiny, small, base; EEG device layer), fine-tuned
+# from pinned pretrained weights (facebook/universal-brain-<size>) in full and LoRA modes.
+# Uses pre-adapted 8 s windows (200 Hz, 0.1-75 Hz, notch 50/60 Hz, continuous per-recording
+# RobustScaler clipped at +/-20, 19-channel MNI305 coordinates in metres).
+# No linear probe here: the frozen embeddings are decoded with foundation_embeddings.yaml.
+
+x-universal-brain: &universal_brain
+  segment_duration: 8.0
+  overlap: 0.0
+  use_derivatives: true
+  window_mismatch_policy: raise
+  backend: universal_brain
+  backend_kwargs:
+    already_preprocessed: true
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.0
+    target_modules: [wq, wk, wv, wo, w1, w2, w3]
+  trainer:
+    full: {}
+    lora: {}
+
+models:
+  - {<<: *universal_brain, model_key: universal_brain_xtiny}
+  - {<<: *universal_brain, model_key: universal_brain_tiny}
+  - {<<: *universal_brain, model_key: universal_brain_small}
+  - {<<: *universal_brain, model_key: universal_brain_base}
+
+# Window-level fits keep the children with at least this many windows in a condition.
+min_windows_per_child: 3
+
+# --- Training regime --------------------------------------------------------
+train_modes: [full, lora]
+training_defaults:
+  full:
+    max_epochs: 10
+    lr: 0.00002
+    weight_decay: 0.01
+    batch_size: 32
+    precision: bf16
+    early_stopping_patience: 3
+    validation_fraction: 0.1
+  lora:
+    max_epochs: 15
+    lr: 0.0002
+    weight_decay: 0.01
+    batch_size: 32
+    precision: bf16
+    early_stopping_patience: 4
+    validation_fraction: 0.1
+
+# --- Evaluation -------------------------------------------------------------
+cv:
+  n_splits: 5
+
+# The binomial test for now (decided 2026-11-29); the permutation test (labels shuffled
+# within groups, the whole pipeline refit `n_permutations` times) comes later.
+chance_method: binomial
+n_permutations: 100
+store_null_distribution: false
+
+metrics:
+  - accuracy
+  - balanced_accuracy
+  - roc_auc
+
+# --- Hardware / runtime -----------------------------------------------------
+device: auto
+on_unsupported: skip
+# Pre-adapted UBM epochs are dimensionless RobustScaler-normalized values (no volt rescaling).
+units: V
+# Do not persist fold .pt checkpoints to disk (early stopping restores best weights in RAM).
+save_checkpoints: false
+
+# --- Column identity --------------------------------------------------------
+session_col: session
+subject_col: subject
+
+# --- Run controls -----------------------------------------------------------
+random_state: 42
+verbose: true
+overwrite: false
+n_jobs: 1
+# Each child counts once within its class in every training fold, however many windows it
+# has (coco-pipe's sample_weight="group"); the weights balance the classes, so no class_weight.
+sample_weight: group
+class_weight: null
+run_pooled: true
+
+# --- Reporting --------------------------------------------------------------
+detailed_unit_reports: false
+report_asset_urls: inline
