@@ -206,11 +206,34 @@ def _compute_x_axis(
     return x_lo, x_hi, ticks
 
 
+def _row_positions(
+    n_rows: int, blocks: Sequence[Mapping[str, Any]]
+) -> tuple[list[float], tuple[float, float], list[tuple[float, str]]]:
+    """Compute row y-centres, axis y-limits, and any inline per-block count headers."""
+    hdr_by_start = {
+        int(b["start"]): str(b["count_header"])
+        for b in blocks
+        if int(b["start"]) > 0 and b.get("count_header")
+    }
+    gap = 0.78
+    offsets: list[float] = []
+    acc = 0.0
+    for idx in range(n_rows):
+        if idx in hdr_by_start:
+            acc += gap
+        offsets.append(acc)
+    top = float(n_rows - 1) + acc
+    y_pos = [top - float(idx) - offsets[idx] for idx in range(n_rows)]
+    inline_hdrs = [(y_pos[s] + 0.56, hdr) for s, hdr in sorted(hdr_by_start.items())]
+    return y_pos, (-0.55, top + 0.55), inline_hdrs
+
+
 def _style_scope_axis(
     ax_p: Axes,
     c_idx: int,
     n_scopes: int,
     rows: Sequence[Mapping[str, Any]],
+    y_pos: Sequence[float],
     xticks: Sequence[float],
 ) -> None:
     ax_p.set_xticks(xticks)
@@ -218,8 +241,7 @@ def _style_scope_axis(
     ax_p.tick_params(axis="x", pad=1.6, colors=INK)
     ax_p.spines["left"].set_visible(False)
     if c_idx == 0:
-        n_rows = len(rows)
-        ax_p.set_yticks([float(n_rows - 1 - i) for i in range(n_rows)])
+        ax_p.set_yticks(list(y_pos))
         ax_p.set_yticklabels([str(r["label"]) for r in rows], fontsize=6.4, color=INK)
         ax_p.tick_params(axis="y", length=0.0, pad=3.5)
         ax_p.annotate(
@@ -239,30 +261,14 @@ def _style_scope_axis(
         ax_p.set_xlabel("AUC per child", color=INK, labelpad=2.2)
 
 
-def _draw_scope_column(
-    fig: Figure,
-    subspec: SubplotSpec,
-    c_idx: int,
-    scope_pair: tuple[str, str],
-    panel_data: Mapping[str, Any],
-    x_cfg: tuple[float, float, list[float]],
-    *,
-    show_fair: bool,
-) -> Axes:
-    scope, scope_lbl = scope_pair
-    x_lo, x_hi, xticks = x_cfg
-    rows: Sequence[Mapping[str, Any]] = panel_data["rows"]
-    n_rows, y_lim = len(rows), (-0.55, len(rows) - 0.45)
-    mark_cov = bool(panel_data.get("mark_cov_ge_eeg", False))
-
-    sub_c = gridspec.GridSpecFromSubplotSpec(
-        1, 3, subplot_spec=subspec, width_ratios=[1.76, 0.48, 0.76], wspace=0.05
-    )
-    ax_p, ax_a, ax_n = (fig.add_subplot(sub_c[0, i]) for i in range(3))
-    for ax_t, hdr in (
-        (ax_a, "AUC"),
-        (ax_n, str(panel_data.get("count_header", "ADHD /\nnon-ADHD"))),
-    ):
+def _draw_column_headers(
+    ax_a: Axes,
+    ax_n: Axes,
+    y_lim: tuple[float, float],
+    top_count_hdr: str,
+    inline_hdrs: Sequence[tuple[float, str]],
+) -> None:
+    for ax_t, hdr in ((ax_a, "AUC"), (ax_n, top_count_hdr)):
         ax_t.set(xlim=(0.0, 1.0), ylim=y_lim)
         ax_t.axis("off")
         ax_t.text(
@@ -270,7 +276,7 @@ def _draw_scope_column(
             1.015,
             hdr,
             transform=ax_t.transAxes,
-            fontsize=6.2,
+            fontsize=6.0,
             fontweight="bold",
             color=INK_SEC,
             ha="center",
@@ -278,18 +284,61 @@ def _draw_scope_column(
             linespacing=0.95,
             clip_on=False,
         )
+    for y_hdr, hdr_txt in inline_hdrs:
+        ax_n.text(
+            0.50,
+            y_hdr,
+            hdr_txt,
+            fontsize=6.0,
+            fontweight="bold",
+            color=INK_SEC,
+            ha="center",
+            va="bottom",
+            linespacing=0.95,
+            clip_on=False,
+        )
+
+
+def _draw_scope_column(
+    fig: Figure,
+    subspec: SubplotSpec,
+    c_idx: int,
+    scope_pair: tuple[str, str],
+    panel_data: Mapping[str, Any],
+    x_cfg: tuple[float, float, list[float]],
+    row_layout: tuple[list[float], tuple[float, float], list[tuple[float, str]]],
+    *,
+    show_fair: bool,
+) -> Axes:
+    scope, scope_lbl = scope_pair
+    x_lo, x_hi, xticks = x_cfg
+    rows: Sequence[Mapping[str, Any]] = panel_data["rows"]
+    blocks: Sequence[Mapping[str, Any]] = panel_data.get("blocks", ())
+    y_pos, y_lim, inline_hdrs = row_layout
+    mark_cov = bool(panel_data.get("mark_cov_ge_eeg", False))
+    top_count_hdr = next(
+        (str(b["count_header"]) for b in blocks if int(b["start"]) == 0 and b.get("count_header")),
+        str(panel_data.get("count_header", "ADHD /\nnon-ADHD")),
+    )
+    ratios = list(panel_data.get("col_width_ratios", (1.76, 0.48, 0.76)))
+
+    sub_c = gridspec.GridSpecFromSubplotSpec(
+        1, 3, subplot_spec=subspec, width_ratios=ratios, wspace=0.05
+    )
+    ax_p, ax_a, ax_n = (fig.add_subplot(sub_c[0, i]) for i in range(3))
+    _draw_column_headers(ax_a, ax_n, y_lim, top_count_hdr, inline_hdrs)
     ax_p.set(xlim=(x_lo, x_hi), ylim=y_lim)
     ax_p.axvline(0.50, color=COL_SLATE, ls="--", lw=0.65, zorder=1.0)
     ax_p.set_title(scope_lbl, fontsize=6.6, pad=4.0)
 
     for r_idx, spec in enumerate(rows):
-        y_base = float(n_rows - 1 - r_idx)
-        if r_idx < n_rows - 1:
-            div_col, div_lw = (
-                (COL_LIGHT_GREY, 0.75) if spec.get("block_after") else (COL_DIVIDER, 0.45)
-            )
+        y_base = y_pos[r_idx]
+        if r_idx < len(rows) - 1:
+            is_blk = bool(spec.get("block_after"))
+            div_col, div_lw = (COL_LIGHT_GREY, 0.75) if is_blk else (COL_DIVIDER, 0.45)
+            y_div = y_base - 0.50 if is_blk else 0.5 * (y_base + y_pos[r_idx + 1])
             for ax_i in (ax_p, ax_a, ax_n):
-                ax_i.axhline(y_base - 0.50, color=div_col, lw=div_lw, zorder=0.5)
+                ax_i.axhline(y_div, color=div_col, lw=div_lw, zorder=0.5)
         entries = panel_data["cells"][(r_idx, scope)]
         if not entries:
             _draw_not_run((ax_p, ax_a, ax_n), y_base, 0.5 * (x_lo + x_hi))
@@ -309,16 +358,20 @@ def _draw_scope_column(
         ):
             _draw_not_run((ax_p, ax_a, ax_n), y_base - 0.24, 0.5 * (x_lo + x_hi))
 
-    _style_scope_axis(ax_p, c_idx, len(panel_data["scopes"]), rows, xticks)
+    _style_scope_axis(ax_p, c_idx, len(panel_data["scopes"]), rows, y_pos, xticks)
     return ax_p
 
 
 def _draw_block_labels(
-    fig: Figure, ax_p: Axes, n_rows: int, blocks: Sequence[Mapping[str, Any]], x_fig: float
+    fig: Figure,
+    ax_p: Axes,
+    y_pos: Sequence[float],
+    blocks: Sequence[Mapping[str, Any]],
+    x_fig: float,
 ) -> None:
     trans = blended_transform_factory(fig.transFigure, ax_p.transData)
     for blk in blocks:
-        y_mid = 0.5 * (float(n_rows - 1 - int(blk["start"])) + float(n_rows - 1 - int(blk["end"])))
+        y_mid = 0.5 * (y_pos[int(blk["start"])] + y_pos[int(blk["end"])])
         ax_p.text(
             x_fig,
             y_mid,
@@ -344,6 +397,8 @@ def draw_score_panel(
     """Draw a multi-column score panel from precomputed ``panel_data``."""
     use_fair = bool(panel_data.get("show_fair", False)) if show_fair is None else show_fair
     n_rows = len(panel_data["rows"])
+    blocks = panel_data.get("blocks", ())
+    row_layout = _row_positions(n_rows, blocks)
     hdr_ratio = 0.088 if n_rows <= 4 else (0.072 if n_rows <= 6 else 0.055)
     outer = gridspec.GridSpecFromSubplotSpec(
         2, 1, subplot_spec=subspec, height_ratios=[hdr_ratio, 1.0 - hdr_ratio], hspace=0.16
@@ -364,15 +419,22 @@ def draw_score_panel(
     first_ax: Axes | None = None
     for c_idx, scope_pair in enumerate(scopes):
         ax_p = _draw_scope_column(
-            fig, gs_cols[0, c_idx], c_idx, scope_pair, panel_data, x_cfg, show_fair=use_fair
+            fig,
+            gs_cols[0, c_idx],
+            c_idx,
+            scope_pair,
+            panel_data,
+            x_cfg,
+            row_layout,
+            show_fair=use_fair,
         )
         if c_idx == 0:
             first_ax = ax_p
-    if panel_data.get("blocks") and first_ax is not None:
+    if blocks and first_ax is not None:
         _draw_block_labels(
             fig,
             first_ax,
-            n_rows,
-            panel_data["blocks"],
+            row_layout[0],
+            blocks,
             float(panel_data.get("block_label_x", 0.025)),
         )

@@ -42,14 +42,14 @@ panels:
   - id: "d"
     type: "score"
     title: "d   Direct comparisons"
-    box: [0.220, 0.986, 0.355, 0.055]
+    box: [0.220, 0.976, 0.365, 0.045]
     title_left: 0.025
     block_label_x: 0.025
-    count_header: "Group 1 /\nGroup 2"
+    col_width_ratios: [1.36, 0.48, 1.16]
     mark_cov_ge_eeg: true
     blocks:
-      - {start: 0, end: 3, label: "Methylphenidate vs\nlisdexamfetamine"}
-      - {start: 4, end: 5, label: "Medicated vs\nunmedicated"}
+      - {start: 0, end: 3, label: "Methylphenidate vs\nlisdexamfetamine", count_header: "Methylphenidate /\nlisdexamfetamine"}
+      - {start: 4, end: 5, label: "Medicated vs\nunmedicated", count_header: "Medicated /\nunmedicated"}
     rows:
       - {label: "All children", cohort: "mphldx_01_all_subjects_total", target: "ldx_vs_mph", color: "mph_vs_ldx", group_key: "mph_vs_ldx_all"}
       - {label: "Without autism", cohort: "mphldx_03_no_autism_total", target: "ldx_vs_mph", color: "mph_vs_ldx", group_key: "mph_vs_ldx_no_autism"}
