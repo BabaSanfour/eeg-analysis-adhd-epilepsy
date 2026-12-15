@@ -303,7 +303,7 @@ _COMPARISON_FAMILIES = {
 }
 
 
-def _child_auc_from_predictions(predictions: pd.DataFrame) -> tuple[float, float]:
+def child_auc_from_predictions(predictions: pd.DataFrame) -> tuple[float, float]:
     """Child-level ROC-AUC and one-sided permutation p-value for binary between-child fits."""
     frame = predictions.dropna(axis=1, how="all")
     child_col = child_column(frame)
@@ -327,7 +327,7 @@ def _child_auc_from_predictions(predictions: pd.DataFrame) -> tuple[float, float
     return float(metrics["auc"]), float(metrics["auc_p"])
 
 
-def _add_child_auc_significance(
+def add_child_auc_significance(
     comparison: pd.DataFrame,
     sweeps: Mapping[str, Sweep],
 ) -> pd.DataFrame:
@@ -364,7 +364,7 @@ def _add_child_auc_significance(
             if pd.notna(source_run) and pd.notna(fit_id) and pd.notna(model)
             else None
         )
-        auc_val, p_val = _child_auc_from_predictions(part) if part is not None else (np.nan, np.nan)
+        auc_val, p_val = child_auc_from_predictions(part) if part is not None else (np.nan, np.nan)
         aucs.append(auc_val)
         ps.append(p_val)
     enriched["child_auc"] = aucs
@@ -603,7 +603,7 @@ def generate_head_to_head_report(
         for run_dir in sorted({Path(p) for p in comparison["source_run"].dropna().astype(str)})
         if (run_dir / "runs" / "sweep_runs.json").is_file()
     }
-    comparison = _add_child_auc_significance(comparison, sweeps)
+    comparison = add_child_auc_significance(comparison, sweeps)
 
     display_columns = (
         "representation",

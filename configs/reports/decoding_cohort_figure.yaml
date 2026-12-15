@@ -1,0 +1,26 @@
+# Configuration for the cohort and comorbidity decoding figure (eeg-decoding-figure).
+# Replace the relative paths below with paths to your local or cluster derived tables.
+
+paths:
+  analysis_summary_glob: "derived/summaries/shard_*_summary.parquet"
+  chance_summary_parquet: "derived/chance_summary.parquet"
+  upset_counts_csv: "derived/cohort_upset_counts.csv"
+  upset_totals_json: "derived/cohort_upset_totals.json"
+  exclusion_counts_json: "derived/cohort_exclusion_counts.json"
+  cohort_covariates_json: "derived/cohort_covariates.json"
+  histogram_meta_json: "derived/histograms/metadata.json"
+  fits_parquet: "derived/fits.parquet"
+  feature_summary_parquet: "derived/feature_summary.parquet"
+  classical_config_yaml: "../analyses/decoding/classical.yaml"
+
+parameters:
+  window_seconds: 10
+  coverage_fraction: 0.80
+  n_shuffles: 1000
+
+outputs:
+  output_dir: "figures"
+  figure_stem: "decoding_cohort_summary"
+  numbers_csv: "figures/decoding_cohort_summary_numbers.csv"
+  write_fair_twin: false
+  fair_twin_stem: "decoding_cohort_fair"
