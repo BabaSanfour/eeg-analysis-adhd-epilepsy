@@ -22,7 +22,7 @@ panels:
     title_left: 0.025
     block_label_x: 0.025
     count_header: "ADHD /\nnon-ADHD"
-    mark_cov_ge_eeg: true
+    color_dot_by_sig: true
     blocks:
       - {start: 0, end: 3, label: "Methylphenidate"}
       - {start: 4, end: 7, label: "Lisdexamfetamine"}
@@ -46,7 +46,7 @@ panels:
     title_left: 0.025
     block_label_x: 0.025
     col_width_ratios: [1.36, 0.48, 1.16]
-    mark_cov_ge_eeg: true
+    color_dot_by_sig: true
     blocks:
       - {start: 0, end: 3, label: "Methylphenidate vs\nlisdexamfetamine", count_header: "Methylphenidate /\nlisdexamfetamine"}
       - {start: 4, end: 5, label: "Medicated vs\nunmedicated", count_header: "Medicated /\nunmedicated"}

@@ -10,13 +10,13 @@ import yaml
 
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
+    assert_no_identifiers,
     chance_band_for_highest_auc,
     drop_incomplete_pairs,
     five_part_fair_score,
     highest_score_over_analyses,
     summarize_score_matrix,
 )
-from eeg_adhd_epilepsy.io.decoding_tables import write_table
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
 
 _META = {
@@ -52,7 +52,9 @@ def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
             {**_META, "analysis_mode": "sensor", "unit_name": "Fz", "coverage_frac": 0.9},
         ]
     )
-    npz_p = write_table("score_matrix", (scores, meta), tmp_path / "m.npz")
+    npz_p = tmp_path / "m.npz"
+    meta.to_parquet(tmp_path / "m_meta.parquet", index=False)
+    np.savez_compressed(npz_p, S=scores.to_numpy(), y=labels, **{MATCH_PAIR_COL: pairs})
     task = {"npz_path": npz_p, "n_shuffles": 50, "n_repeats": 5, "n_bootstrap": 5, "n_parts": 2}
     summary = summarize_score_matrix(task)
     assert summary["highest_auc"] == pytest.approx(1.0)
@@ -102,7 +104,7 @@ def test_highest_score_respects_eighty_percent_coverage():
 
 
 @pytest.mark.unit
-def test_five_part_fair_score_and_identifier_guard(tmp_path):
+def test_five_part_fair_score_and_identifier_guard():
     rng, n_pairs = np.random.default_rng(42), 20
     labels = np.tile([0, 1], n_pairs).astype(np.int8)
     arr = rng.normal(0.0, 1.0, size=(4, 2 * n_pairs))
@@ -112,9 +114,8 @@ def test_five_part_fair_score_and_identifier_guard(tmp_path):
     fair = five_part_fair_score(da, n_parts=5, n_repeats=20, n_bootstrap=20, seed=3)
     assert 0.5 < fair["fair_auc"] <= 1.0 and fair["fair_ci95_low"] <= fair["fair_ci95_high"]
 
-    bad = pd.DataFrame([{"panel": "a", "participant_id": "sub-0001"}])
     with pytest.raises(ValueError, match="Identifier columns"):
-        write_table("figure_numbers", bad, tmp_path / "out.csv")
+        assert_no_identifiers(["panel", "participant_id"], "figure_numbers")
 
 
 @pytest.mark.unit
@@ -144,7 +145,8 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         fair_ci95_low=0.49,
         fair_ci95_high=0.63,
     )
-    chance_p = write_table("chance_summary", chance, tmp_path / "c.parquet")
+    chance_p = tmp_path / "c.parquet"
+    chance.to_parquet(chance_p, index=False)
     rows = [
         {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"},
         {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism"},
@@ -155,22 +157,19 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         "title": "c   Scores",
         "box": [0.14, 0.98, 0.88, 0.16],
         "title_left": 0.03,
+        "color_dot_by_sig": True,
         "scopes": [["EC_baseline", "Eyes closed"]],
         "rows": rows,
     }
     out = {"output_dir": str(tmp_path / "out"), "figure_stem": "smoke", "write_fair_twin": True}
+    cfg = {
+        "paths": {"chance_summary": str(chance_p)},
+        "figure": {"width_mm": 183.0, "height_mm": 90.0},
+        "outputs": out,
+        "panels": [panel],
+    }
     cfg_p = tmp_path / "smoke.yaml"
-    cfg_p.write_text(
-        yaml.safe_dump(
-            {
-                "paths": {"chance_summary": str(chance_p)},
-                "figure": {"height_mm": 90.0},
-                "outputs": out,
-                "panels": [panel],
-            }
-        ),
-        encoding="utf-8",
-    )
+    cfg_p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     pdf_p, png_p, csv_p = figure_cli_main(["--config", str(cfg_p)])
     assert pdf_p.is_file() and png_p.is_file() and (tmp_path / "out" / "smoke_fair.png").is_file()
     out_df = pd.read_csv(csv_p)
