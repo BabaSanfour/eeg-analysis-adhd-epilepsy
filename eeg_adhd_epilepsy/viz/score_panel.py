@@ -46,6 +46,14 @@ _MARKERS: dict[str, dict[str, Any]] = {
     "fair": {"marker": "D", "ls": "None", "ms": 3.1, "mew": 0.75},
 }
 _CTR: dict[str, Any] = {"ha": "center", "va": "center"}
+_CHANCE_KW: dict[str, Any] = {
+    "xycoords": ("data", "axes fraction"),
+    "textcoords": "offset points",
+    "color": INK_SEC,
+    "ha": "center",
+    "va": "top",
+    "annotation_clip": False,
+}
 _HDR: dict[str, Any] = {
     "fontsize": 6.0,
     "fontweight": "bold",
@@ -66,17 +74,6 @@ def _style(series: str, color: str, *, ms: float | None = None) -> dict[str, Any
     return {**st, "mfc": face, "mec": edge}
 
 
-def _cell_rows(indexed: pd.DataFrame, coh: str, tgt: str, scope: str) -> list[tuple[Any, ...]]:
-    found = []
-    for dy, is_mat, kind, s_name in _SERIES:
-        key = (coh, tgt, is_mat, scope, kind)
-        if key in indexed.index:
-            hit = indexed.loc[key]
-            row = hit.iloc[0] if isinstance(hit, pd.DataFrame) else hit
-            found.append((dy, s_name, is_mat, kind, row))
-    return found
-
-
 def _draw_not_run(axes: tuple[Axes, Axes, Axes], y: float, x_mid: float) -> None:
     axes[0].text(x_mid, y, "not run", color=INK_SEC, style="italic", **_CTR)
     axes[1].text(0.50, y, "\u2014", color=INK_SEC, **_CTR)
@@ -84,13 +81,7 @@ def _draw_not_run(axes: tuple[Axes, Axes, Axes], y: float, x_mid: float) -> None
 
 
 def _draw_header(
-    fig: Figure,
-    subspec: SubplotSpec,
-    title: str,
-    title_x: float,
-    *,
-    show_fair: bool,
-    mark_cov: bool,
+    fig: Figure, subspec: SubplotSpec, title: str, title_x: float, *, show_fair: bool
 ) -> None:
     ax = fig.add_subplot(subspec)
     ax.axis("off")
@@ -111,9 +102,6 @@ def _draw_header(
     if show_fair:
         fair_kw = {**_style("fair", INK, ms=3.0), "ls": "-", "lw": 0.85, "color": INK}
         handles.append(mlines.Line2D([], [], **fair_kw, label="5-part fair (95% CI)"))
-    if mark_cov:
-        cov_kw = {"marker": r"$\dagger$", "ls": "None", "ms": 4.4, "color": INK_SEC, "mew": 0.25}
-        handles.append(mlines.Line2D([], [], **cov_kw, label="Covariates as high"))
     ax.legend(
         handles=handles,
         loc="upper left",
@@ -121,7 +109,7 @@ def _draw_header(
         ncol=len(handles),
         handlelength=1.0,
         handletextpad=0.32,
-        columnspacing=0.90 if mark_cov else 1.0,
+        columnspacing=1.0,
         borderpad=0.0,
         borderaxespad=0.0,
         labelcolor=INK_SEC,
@@ -133,10 +121,9 @@ def _draw_point(
     y: float,
     entry: tuple[Any, ...],
     color: str,
-    cov_auc: float,
     *,
     show_fair: bool,
-    mark_cov: bool,
+    color_dot_by_sig: bool,
 ) -> None:
     ax_p, ax_a, ax_n = axes
     _, s_name, is_mat, kind, row = entry
@@ -163,15 +150,14 @@ def _draw_point(
         if np.isfinite(lo) and np.isfinite(hi_ci):
             ax_p.plot([lo, hi_ci], [y, y], color=f_col, lw=0.85, zorder=3.0)
         ax_p.plot(f_auc, y, **_style("fair", f_col), zorder=3.8)
+    dot_col = color if (kind == "metadata" or not color_dot_by_sig or above) else INK_SEC
     z = 4.2 if kind == "metadata" else (4.6 if is_mat else 4.4)
-    ax_p.plot(hi, y, **_style(s_name, color), zorder=z)
+    ax_p.plot(hi, y, **_style(s_name, dot_col), zorder=z)
     is_hi = kind == "descriptors" and above
-    cov_ge = kind == "descriptors" and np.isfinite(cov_auc) and cov_auc >= hi - 1e-12
-    txt = f"{hi:.3f}\u2020" if (mark_cov and cov_ge) else f"{hi:.3f}"
     ax_a.text(
         0.50,
         y,
-        txt,
+        f"{hi:.3f}",
         fontsize=6.3,
         fontweight="bold" if is_hi else "normal",
         color=color if is_hi else INK_SEC,
@@ -179,76 +165,6 @@ def _draw_point(
     )
     cnt = f"{int(round(row['n_pos_best']))}/{int(round(row['n_neg_best']))}"
     ax_n.text(0.50, y, cnt, fontsize=6.3, color=INK_SEC if kind == "metadata" else INK, **_CTR)
-
-
-def _row_positions(
-    n_rows: int, blocks: Sequence[Mapping[str, Any]]
-) -> tuple[list[float], tuple[float, float], list[tuple[float, str]]]:
-    hdrs = {
-        int(b["start"]): str(b["count_header"])
-        for b in blocks
-        if int(b["start"]) > 0 and b.get("count_header")
-    }
-    offsets, acc = [], 0.0
-    for idx in range(n_rows):
-        acc += 0.78 if idx in hdrs else 0.0
-        offsets.append(acc)
-    top = float(n_rows - 1) + acc
-    y_pos = [top - float(idx) - offsets[idx] for idx in range(n_rows)]
-    return y_pos, (-0.55, top + 0.55), [(y_pos[s] + 0.56, h) for s, h in sorted(hdrs.items())]
-
-
-def _x_axis(
-    cells: Mapping[tuple[int, str], list[tuple[Any, ...]]], *, show_fair: bool
-) -> tuple[float, float, list[float]]:
-    vals: list[float] = []
-    for entries in cells.values():
-        for _, _, _, kind, row in entries:
-            vals.append(float(row["highest_auc"]))
-            if kind == "descriptors" and np.isfinite(p95 := float(row.get("chance_p95", np.nan))):
-                vals.append(p95)
-            if show_fair:
-                for k in ("fair_auc", "fair_ci95_low", "fair_ci95_high"):
-                    if np.isfinite(v := float(row.get(k, np.nan))):
-                        vals.append(v)
-    vmin, vmax = (min(vals), max(vals)) if vals else (0.45, 0.75)
-    x_lo, x_hi = round(min(vmin, 0.485) - 0.016, 3), round(max(vmax, 0.705) + 0.016, 3)
-    ticks = ([0.4] if vmin <= 0.405 else []) + [0.5, 0.6, 0.7]
-    ticks.extend(t for t, thr in ((0.8, 0.785), (0.9, 0.885)) if vmax >= thr)
-    return x_lo, x_hi, ticks
-
-
-def _style_scope_axis(
-    ax_p: Axes,
-    c_idx: int,
-    n_scopes: int,
-    rows: Sequence[Mapping[str, Any]],
-    y_pos: Sequence[float],
-    xticks: Sequence[float],
-) -> None:
-    ax_p.set_xticks(xticks)
-    ax_p.set_xticklabels([f"{v:.1f}" for v in xticks], color=INK)
-    ax_p.tick_params(axis="x", pad=1.6, colors=INK)
-    ax_p.spines["left"].set_visible(False)
-    if c_idx == 0:
-        ax_p.set_yticks(list(y_pos))
-        ax_p.set_yticklabels([str(r["label"]) for r in rows], fontsize=6.4, color=INK)
-        ax_p.tick_params(axis="y", length=0.0, pad=3.5)
-        ax_p.annotate(
-            "Chance",
-            xy=(0.50, 0.0),
-            xycoords=("data", "axes fraction"),
-            xytext=(0.0, -13.5),
-            textcoords="offset points",
-            color=INK_SEC,
-            ha="center",
-            va="top",
-            annotation_clip=False,
-        )
-    else:
-        ax_p.set_yticks([])
-    if c_idx == n_scopes // 2:
-        ax_p.set_xlabel("AUC per child", color=INK, labelpad=2.2)
 
 
 def _draw_scope(
@@ -266,12 +182,9 @@ def _draw_scope(
 ) -> Axes:
     scope, scope_lbl = scope_pair
     x_lo, x_hi, xticks = x_cfg
-    rows, blocks, (y_pos, y_lim, inline_hdrs) = (
-        panel_cfg["rows"],
-        panel_cfg.get("blocks", ()),
-        layout,
-    )
-    mark_cov = bool(panel_cfg.get("mark_cov_ge_eeg", False))
+    rows, blocks = panel_cfg["rows"], panel_cfg.get("blocks", ())
+    y_pos, y_lim, inline_hdrs = layout
+    dot_by_sig = bool(panel_cfg.get("color_dot_by_sig", False))
     top_hdr = next(
         (str(b["count_header"]) for b in blocks if int(b["start"]) == 0 and b.get("count_header")),
         str(panel_cfg.get("count_header", "ADHD /\nnon-ADHD")),
@@ -287,47 +200,92 @@ def _draw_scope(
         ax_t.text(0.50, 1.015, hdr, transform=ax_t.transAxes, **_HDR)
     for y_h, txt in inline_hdrs:
         ax_n.text(0.50, y_h, txt, **_HDR)
-    ax_p.set(xlim=(x_lo, x_hi), ylim=y_lim)
+    ax_p.set(xlim=(x_lo, x_hi), ylim=y_lim, xticks=xticks)
     ax_p.axvline(0.50, color=COL_SLATE, ls="--", lw=0.65, zorder=1.0)
     ax_p.set_title(scope_lbl, fontsize=6.6, pad=4.0)
-
     for r_i, spec in enumerate(rows):
         y_b = y_pos[r_i]
         if r_i < len(rows) - 1:
             is_blk = bool(spec.get("block_after"))
             y_d = y_b - 0.50 if is_blk else 0.5 * (y_b + y_pos[r_i + 1])
+            dc, dlw = (COL_LIGHT_GREY, 0.75) if is_blk else (COL_DIVIDER, 0.45)
             for ax_i in (ax_p, ax_a, ax_n):
-                ax_i.axhline(
-                    y_d,
-                    color=COL_LIGHT_GREY if is_blk else COL_DIVIDER,
-                    lw=0.75 if is_blk else 0.45,
-                    zorder=0.5,
-                )
+                ax_i.axhline(y_d, color=dc, lw=dlw, zorder=0.5)
         entries = cells[(r_i, scope)]
         if not entries:
             _draw_not_run((ax_p, ax_a, ax_n), y_b, 0.5 * (x_lo + x_hi))
             continue
         col = resolve_color(str(spec["color"]))
-        cov_auc = next(
-            (float(r["highest_auc"]) for _, _, _, k, r in entries if k == "metadata"), float("nan")
-        )
-        for entry in entries:
+        for e in entries:
             _draw_point(
                 (ax_p, ax_a, ax_n),
-                y_b + float(entry[0]),
-                entry,
+                y_b + float(e[0]),
+                e,
                 col,
-                cov_auc,
                 show_fair=show_fair,
-                mark_cov=mark_cov,
+                color_dot_by_sig=dot_by_sig,
             )
         if not any(e[1] == "covariates_only" for e in entries) and not spec.get(
             "skip_cov_not_run_label"
         ):
             _draw_not_run((ax_p, ax_a, ax_n), y_b - 0.24, 0.5 * (x_lo + x_hi))
-
-    _style_scope_axis(ax_p, c_idx, n_scopes, rows, y_pos, xticks)
+    ax_p.set_xticklabels([f"{v:.1f}" for v in xticks], color=INK)
+    ax_p.tick_params(axis="x", pad=1.6, colors=INK)
+    ax_p.spines["left"].set_visible(False)
+    if c_idx == 0:
+        ax_p.set_yticks(list(y_pos))
+        ax_p.set_yticklabels([str(r["label"]) for r in rows], fontsize=6.4, color=INK)
+        ax_p.tick_params(axis="y", length=0.0, pad=3.5)
+        ax_p.annotate("Chance", xy=(0.50, 0.0), xytext=(0.0, -13.5), **_CHANCE_KW)
+    else:
+        ax_p.set_yticks([])
+    if c_idx == n_scopes // 2:
+        ax_p.set_xlabel("AUC per child", color=INK, labelpad=2.2)
     return ax_p
+
+
+def _compute_layout(
+    rows: Sequence[Mapping[str, Any]],
+    blocks: Sequence[Mapping[str, Any]],
+    cells: Mapping[tuple[int, str], list[tuple[Any, ...]]],
+    *,
+    show_fair: bool,
+) -> tuple[
+    tuple[list[float], tuple[float, float], list[tuple[float, str]]],
+    tuple[float, float, list[float]],
+]:
+    hdrs = {
+        int(b["start"]): str(b["count_header"])
+        for b in blocks
+        if int(b["start"]) > 0 and b.get("count_header")
+    }
+    offsets, acc = [], 0.0
+    for idx in range(len(rows)):
+        acc += 0.78 if idx in hdrs else 0.0
+        offsets.append(acc)
+    top = float(len(rows) - 1) + acc
+    y_pos = [top - float(idx) - offsets[idx] for idx in range(len(rows))]
+    layout = (y_pos, (-0.55, top + 0.55), [(y_pos[s] + 0.56, h) for s, h in sorted(hdrs.items())])
+    vals: list[float] = []
+    for entries in cells.values():
+        for _, _, _, kind, row in entries:
+            vals.append(float(row["highest_auc"]))
+            if kind == "descriptors" and np.isfinite(p95 := float(row.get("chance_p95", np.nan))):
+                vals.append(p95)
+            if show_fair:
+                vals.extend(
+                    float(v)
+                    for k in ("fair_auc", "fair_ci95_low", "fair_ci95_high")
+                    if np.isfinite(v := float(row.get(k, np.nan)))
+                )
+    vmin, vmax = (min(vals), max(vals)) if vals else (0.45, 0.75)
+    x_lo, x_hi = round(min(vmin, 0.485) - 0.016, 3), round(max(vmax, 0.705) + 0.016, 3)
+    ticks = (
+        ([0.4] if vmin <= 0.405 else [])
+        + [0.5, 0.6, 0.7]
+        + [t for t, thr in ((0.8, 0.785), (0.9, 0.885)) if vmax >= thr]
+    )
+    return layout, (x_lo, x_hi, ticks)
 
 
 def draw_score_panel(
@@ -343,27 +301,37 @@ def draw_score_panel(
     use_fair = bool(panel_cfg.get("show_fair", False)) if show_fair is None else show_fair
     rows, blocks = list(panel_cfg["rows"]), list(panel_cfg.get("blocks", ()))
     scopes = [tuple(s) for s in panel_cfg.get("scopes", _SCOPES)]
-    indexed = chance_df.set_index(["cohort", "target", "matched", "scope", "kind"])
-    cells = {
-        (r_i, sc): []
-        if (spec.get("cohort") is None or sc in set(spec.get("scopes_not_run", ())))
-        else _cell_rows(indexed, str(spec["cohort"]), str(spec["target"]), sc)
-        for r_i, spec in enumerate(rows)
-        for sc, _ in scopes
-    }
-    layout, x_cfg = _row_positions(len(rows), blocks), _x_axis(cells, show_fair=use_fair)
+    idx = chance_df.set_index(["cohort", "target", "matched", "scope", "kind"])
+    cells: dict[tuple[int, str], list[tuple[Any, ...]]] = {}
+    for r_i, spec in enumerate(rows):
+        coh, tgt, skip = (
+            spec.get("cohort"),
+            str(spec["target"]),
+            set(spec.get("scopes_not_run", ())),
+        )
+        for sc, _ in scopes:
+            found = []
+            if coh is not None and sc not in skip:
+                for dy, is_mat, kind, s_name in _SERIES:
+                    key = (str(coh), tgt, is_mat, sc, kind)
+                    if key in idx.index:
+                        hit = idx.loc[key]
+                        found.append(
+                            (
+                                dy,
+                                s_name,
+                                is_mat,
+                                kind,
+                                hit.iloc[0] if isinstance(hit, pd.DataFrame) else hit,
+                            )
+                        )
+            cells[(r_i, sc)] = found
+    layout, x_cfg = _compute_layout(rows, blocks, cells, show_fair=use_fair)
     hdr_r = 0.088 if len(rows) <= 4 else (0.072 if len(rows) <= 6 else 0.055)
     outer = gridspec.GridSpecFromSubplotSpec(
         2, 1, subplot_spec=subspec, height_ratios=[hdr_r, 1.0 - hdr_r], hspace=0.16
     )
-    _draw_header(
-        fig,
-        outer[0, 0],
-        str(panel_cfg.get("title", "")),
-        title_x,
-        show_fair=use_fair,
-        mark_cov=bool(panel_cfg.get("mark_cov_ge_eeg", False)),
-    )
+    _draw_header(fig, outer[0, 0], str(panel_cfg.get("title", "")), title_x, show_fair=use_fair)
     gs_cols = gridspec.GridSpecFromSubplotSpec(
         1, len(scopes), subplot_spec=outer[1, 0], wspace=0.11
     )
