@@ -13,7 +13,7 @@ from coco_pipe.decoding import aggregate_predictions_for_inference, rank_average
 from scipy.stats import rankdata
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
-__all__ = ["child_column", "child_scores", "ensemble", "evaluate", "late_fusion"]
+__all__ = ["child_column", "child_scores", "ensemble", "evaluate", "late_fusion", "ranked_auc"]
 
 
 def child_column(predictions: pd.DataFrame) -> str:
@@ -56,6 +56,24 @@ def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:
     return out.reset_index()[["child", "y", "score", "n_fits"]]
 
 
+def ranked_auc(scores: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Tie-averaged Mann-Whitney ROC-AUC for 1D/2D score rows and 1D/2D binary label vectors."""
+    arr, lab = np.asarray(scores, dtype=np.float64), np.asarray(labels, dtype=np.float64)
+    ranks = rankdata(np.atleast_2d(arr), axis=-1, nan_policy="omit")
+    y_t = np.atleast_2d(lab).T
+    finite = np.isfinite(ranks)
+    n1, n0 = finite @ y_t, finite @ (1.0 - y_t)
+    denom = n1 * n0
+    out = np.where(
+        denom > 0,
+        (np.where(finite, ranks, 0.0) @ y_t - n1 * (n1 + 1.0) / 2.0) / np.maximum(denom, 1.0),
+        np.nan,
+    )
+    if arr.ndim == 1:
+        out = out[0]
+    return out[..., 0] if lab.ndim == 1 else out
+
+
 def evaluate(
     children: pd.DataFrame, n_permutations: int = 2000, n_bootstrap: int = 1000, seed: int = 0
 ) -> dict[str, float]:
@@ -65,15 +83,12 @@ def evaluate(
     if set(np.unique(y)) != {0, 1}:
         raise ValueError("evaluate needs both labels 0 and 1.")
     rng = np.random.default_rng(seed)
-    n1 = int(y.sum())
-    n0 = len(y) - n1
-    ranks = rankdata(score)
-
-    def auc(labels: np.ndarray) -> np.ndarray:  # Mann-Whitney U / (n1 n0), ties count half
-        return ((labels * ranks).sum(axis=-1) - n1 * (n1 + 1) / 2) / (n1 * n0)
-
-    observed = float(auc(y))
-    null = auc(rng.permuted(np.tile(y, (n_permutations, 1)), axis=1))
+    observed = float(ranked_auc(score, y))
+    null = (
+        ranked_auc(score, rng.permuted(np.tile(y, (n_permutations, 1)), axis=1))
+        if n_permutations > 0
+        else np.array([], dtype=float)
+    )
     boots = []
     for _ in range(n_bootstrap):
         idx = rng.integers(0, len(y), len(y))

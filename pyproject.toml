@@ -64,6 +64,7 @@ eeg-dim-reduce = "eeg_adhd_epilepsy.analysis.dimensionality_reduction:main"
 eeg-classical-decode = "eeg_adhd_epilepsy.analysis.classical_decoding:main"
 eeg-foundation-decode = "eeg_adhd_epilepsy.analysis.foundation_decoding:main"
 eeg-align-subject-embeddings = "eeg_adhd_epilepsy.analysis.align_subject_embeddings:main"
+eeg-decoding-figure = "eeg_adhd_epilepsy.reports.decoding_figure:main"
 
 [tool.setuptools]
 packages = { find = { where = ["."], include = ["eeg_adhd_epilepsy*"], exclude = ["tests*"] } }

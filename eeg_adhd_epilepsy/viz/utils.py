@@ -15,13 +15,17 @@ matplotlib.use("Agg")
 plt.style.use("seaborn-v0_8-whitegrid")
 
 
-def save_fig(fig: plt.Figure, out_path: Path, dpi: int = 150) -> Path:
-    """Standardized figure saving helper.
-
-    Thin wrapper around :func:`coco_pipe.viz.save_figure` that also creates
-    the parent directory and closes the figure afterwards.
-    """
+def save_fig(
+    fig: plt.Figure,
+    out_path: Path,
+    dpi: int = 150,
+    *,
+    bbox_inches: str | None = "tight",
+    close: bool = True,
+) -> Path:
+    """Save ``fig`` via :func:`coco_pipe.viz.save_figure`, creating parent directories."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    save_figure(fig, str(out_path), dpi=dpi)
-    plt.close(fig)
+    save_figure(fig, str(out_path), dpi=dpi, bbox_inches=bbox_inches)
+    if close:
+        plt.close(fig)
     return out_path

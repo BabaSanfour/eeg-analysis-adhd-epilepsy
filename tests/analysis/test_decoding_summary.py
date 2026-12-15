@@ -1,0 +1,176 @@
+"""Unit tests for public child-level decoding summary and figure-rendering contracts."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+import yaml
+
+from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
+from eeg_adhd_epilepsy.analysis.decoding_summary import (
+    assert_no_identifiers,
+    chance_band_for_highest_auc,
+    drop_incomplete_pairs,
+    five_part_fair_score,
+    highest_score_over_analyses,
+    summarize_score_matrix,
+)
+from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
+
+_META = {
+    "cohort": "c1",
+    "target": "t1",
+    "scope": "EC_baseline",
+    "kind": "descriptors",
+    "variant": "base",
+    "representation": "epoch",
+    "selection_mode": "baseline",
+    "reduction_mode": "all_dimensions",
+    "model": "logreg",
+}
+
+
+@pytest.mark.unit
+def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
+    labels = np.array([1, 0, 1, 1, 0, 0, 0, 1, 0], dtype=np.int8)
+    pairs = np.array(["p1", "p1", "p2", "p3", "p3", "p4", "p4", "p5", "p5"])
+    row0 = [0.6, 0.5, 0.8, 0.4, 0.7, 0.3, 0.4, 0.5, 0.6]
+    row1 = [0.9, 0.1, 0.5, 0.2, np.nan, 0.1, 0.2, 0.8, 0.2]
+    coords = {"y": ("child", labels), MATCH_PAIR_COL: ("child", pairs)}
+    scores = xr.DataArray(np.array([row0, row1]), dims=("analysis", "child"), coords=coords)
+
+    masked = drop_incomplete_pairs(scores)
+    assert masked.shape == (2, 6)
+    assert masked.coords[MATCH_PAIR_COL].values.tolist() == ["p1", "p1", "p3", "p3", "p5", "p5"]
+    assert np.all(np.isfinite(masked.values[0])) and np.all(np.isnan(masked.values[1, 2:4]))
+
+    meta = pd.DataFrame(
+        [
+            {**_META, "analysis_mode": "flat", "unit_name": "all", "coverage_frac": 1.0},
+            {**_META, "analysis_mode": "sensor", "unit_name": "Fz", "coverage_frac": 0.9},
+        ]
+    )
+    npz_p = tmp_path / "m.npz"
+    meta.to_parquet(tmp_path / "m_meta.parquet", index=False)
+    np.savez_compressed(npz_p, S=scores.to_numpy(), y=labels, **{MATCH_PAIR_COL: pairs})
+    task = {"npz_path": npz_p, "n_shuffles": 50, "n_repeats": 5, "n_bootstrap": 5, "n_parts": 2}
+    summary = summarize_score_matrix(task)
+    assert summary["highest_auc"] == pytest.approx(1.0)
+    assert (summary["n_pos_best"], summary["n_neg_best"], summary["n_children_best"]) == (2, 2, 4)
+
+
+@pytest.mark.unit
+def test_chance_band_p_value_and_above_band_equivalence():
+    rng, n_pairs = np.random.default_rng(12), 25
+    labels = np.tile([0, 1], n_pairs).astype(np.int8)
+    coords = {"y": ("child", labels), MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_pairs), 2))}
+
+    arr_sig = rng.normal(0.0, 1.0, size=(5, 2 * n_pairs))
+    arr_sig[0] = labels * 2.5 + rng.normal(0.0, 0.4, size=2 * n_pairs)
+    res_sig = chance_band_for_highest_auc(
+        xr.DataArray(arr_sig, dims=("analysis", "child"), coords=coords), n_shuffles=1000, seed=7
+    )
+    k_sig = int(np.sum(res_sig["null_highest"] >= res_sig["highest_auc"]))
+    assert res_sig["p_value"] == pytest.approx((k_sig + 1) / 1001.0)
+    assert res_sig["above_chance"] is True and res_sig["p_value"] <= 0.05
+
+    base = np.repeat(np.linspace(0.0, 1.0, n_pairs), 2)
+    arr_null = np.tile(base, (3, 1)) + rng.normal(0.0, 0.05, size=(3, 2 * n_pairs))
+    res_null = chance_band_for_highest_auc(
+        xr.DataArray(arr_null, dims=("analysis", "child"), coords=coords), n_shuffles=1000, seed=9
+    )
+    k_null = int(np.sum(res_null["null_highest"] >= res_null["highest_auc"]))
+    assert res_null["p_value"] == pytest.approx((k_null + 1) / 1001.0)
+    assert res_null["above_chance"] is False and res_null["p_value"] > 0.05
+
+
+@pytest.mark.unit
+def test_highest_score_respects_eighty_percent_coverage():
+    cols = ["n_children", "n_pos", "n_neg", "child_auc", "analysis_mode", "unit_name"]
+    rows = [
+        (79, 40, 39, 0.99, "flat", "all"),
+        (80, 40, 40, 0.72, "sensor", "Fz"),
+        (100, 50, 50, 0.65, "subfamily", "aperiodic"),
+        (100, 50, 50, np.nan, "descriptor", "alpha"),
+    ]
+    df = pd.DataFrame([{**_META, "matched": True, **dict(zip(cols, r))} for r in rows])
+    res = highest_score_over_analyses(
+        df, cohort="c1", target="t1", matched=True, scope="EC_baseline", kind="descriptors"
+    )
+    assert res is not None and (res["n_total"], res["n_kept"], res["n_children_best"]) == (4, 2, 80)
+    assert res["highest_auc"] == pytest.approx(0.72)
+
+
+@pytest.mark.unit
+def test_five_part_fair_score_and_identifier_guard():
+    rng, n_pairs = np.random.default_rng(42), 20
+    labels = np.tile([0, 1], n_pairs).astype(np.int8)
+    arr = rng.normal(0.0, 1.0, size=(4, 2 * n_pairs))
+    arr[1] = labels * 2.0 + rng.normal(0.0, 0.5, size=2 * n_pairs)
+    coords = {"y": ("child", labels), MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_pairs), 2))}
+    da = xr.DataArray(arr, dims=("analysis", "child"), coords=coords)
+    fair = five_part_fair_score(da, n_parts=5, n_repeats=20, n_bootstrap=20, seed=3)
+    assert 0.5 < fair["fair_auc"] <= 1.0 and fair["fair_ci95_low"] <= fair["fair_ci95_high"]
+
+    with pytest.raises(ValueError, match="Identifier columns"):
+        assert_no_identifiers(["panel", "participant_id"], "figure_numbers")
+
+
+@pytest.mark.unit
+def test_cli_smoke_render_four_row_score_panel(tmp_path):
+    specs = [
+        ("c1", True, "descriptors", 0.62, 0.59, 0.01, True, 40, 40),
+        ("c1", False, "descriptors", 0.64, 0.58, 0.005, True, 50, 60),
+        ("c1", False, "metadata", 0.61, np.nan, np.nan, False, 50, 60),
+        ("c2", True, "descriptors", 0.54, 0.60, 0.40, False, 25, 25),
+    ]
+    cols = [
+        "cohort",
+        "matched",
+        "kind",
+        "highest_auc",
+        "chance_p95",
+        "p_highest",
+        "above_chance",
+        "n_pos_best",
+        "n_neg_best",
+    ]
+    chance = pd.DataFrame(specs, columns=cols).assign(
+        target="t1",
+        scope="EC_baseline",
+        n_children_best=lambda d: d["n_pos_best"] + d["n_neg_best"],
+        fair_auc=0.56,
+        fair_ci95_low=0.49,
+        fair_ci95_high=0.63,
+    )
+    chance_p = tmp_path / "c.parquet"
+    chance.to_parquet(chance_p, index=False)
+    rows = [
+        {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"},
+        {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism"},
+    ]
+    panel = {
+        "id": "c",
+        "type": "score",
+        "title": "c   Scores",
+        "box": [0.14, 0.98, 0.88, 0.16],
+        "title_left": 0.03,
+        "color_dot_by_sig": True,
+        "scopes": [["EC_baseline", "Eyes closed"]],
+        "rows": rows,
+    }
+    out = {"output_dir": str(tmp_path / "out"), "figure_stem": "smoke", "write_fair_twin": True}
+    cfg = {
+        "paths": {"chance_summary": str(chance_p)},
+        "figure": {"width_mm": 183.0, "height_mm": 90.0},
+        "outputs": out,
+        "panels": [panel],
+    }
+    cfg_p = tmp_path / "smoke.yaml"
+    cfg_p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    pdf_p, png_p, csv_p = figure_cli_main(["--config", str(cfg_p)])
+    assert pdf_p.is_file() and png_p.is_file() and (tmp_path / "out" / "smoke_fair.png").is_file()
+    out_df = pd.read_csv(csv_p)
+    assert len(out_df) == 4 and set(out_df["panel"]) == {"c"}

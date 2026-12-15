@@ -1,0 +1,84 @@
+# Configuration for the cohort and comorbidity decoding figure (eeg-decoding-figure).
+# Replace the relative paths below with paths to your local or cluster derived tables.
+
+paths:
+  analysis_summaries: "derived/analysis_summaries.parquet"
+  chance_summary: "derived/chance_summary.parquet"
+  cohort_counts: "derived/cohort_counts.json"
+  histogram_data: "derived/histogram_data.json"
+  schematic_counts: "derived/schematic_counts.json"
+
+figure:
+  width_mm: 183.0
+  height_mm: 204.0
+
+outputs:
+  output_dir: "figures"
+  figure_stem: "decoding_cohort_summary"
+  numbers_csv: "figures/decoding_cohort_summary_numbers.csv"
+  write_fair_twin: false
+  fair_twin_stem: "decoding_cohort_fair"
+
+panels:
+  - id: "a"
+    type: "cohort"
+    title: "a   Cohort"
+    subtitle_template: "Medicated ADHD and non-ADHD children ({cohort_total:,} of {analysed_total:,})"
+    box: [0.025, 0.464, 0.976, 0.676]
+    min_bar_count: 10
+    dividers: [1.5, 3.5]
+    sets:
+      - {key: "adhd", label: "ADHD", color: "adhd"}
+      - {key: "non_adhd", label: "Non-ADHD", color: "non_adhd"}
+      - {key: "epilepsy", label: "Epilepsy", color: "comorbidity"}
+      - {key: "autism", label: "Autism", color: "comorbidity"}
+      - {key: "methylphenidate", label: "Methylphenidate", color: "methylphenidate"}
+      - {key: "lisdexamfetamine", label: "Lisdexamfetamine", color: "lisdexamfetamine"}
+      - {key: "other_stimulant", label: "Other stimulant", color: "other_stimulant"}
+
+  - id: "b"
+    type: "workflow"
+    title: "b   Analysis"
+    box: [0.492, 0.986, 0.976, 0.676]
+
+  - id: "c"
+    type: "score"
+    title: "c   Medicated ADHD against non-ADHD children, by comorbidity"
+    box: [0.128, 0.986, 0.634, 0.314]
+    title_left: 0.025
+    count_header: "ADHD /\nnon-ADHD"
+    rows:
+      - {label: "All children", cohort: "pooled_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "all", group_key: "all"}
+      - {label: "Without autism", cohort: "pooled_03_no_autism_total", target: "med_adhd_vs_ctrl", color: "no_autism", group_key: "no_autism"}
+      - {label: "With epilepsy", cohort: "pooled_07_epilepsy_only_total", target: "med_adhd_vs_ctrl", color: "with_epilepsy", group_key: "with_epilepsy"}
+      - {label: "Without epilepsy", cohort: "pooled_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", color: "no_epilepsy", group_key: "no_epilepsy"}
+      - {label: "Neither epilepsy\nnor autism", cohort: "pooled_04_no_comorbidities_total", target: "med_adhd_vs_ctrl", color: "neither", group_key: "neither"}
+
+  - id: "d"
+    type: "histograms"
+    title: "d   Scores of individual children"
+    box: [0.070, 0.618, 0.236, 0.052]
+    title_left: 0.025
+    n_bins: 12
+    groups:
+      - {group_key: "all", label: "All children", cohort: "pooled_01_all_subjects_total", color: "all"}
+      - {group_key: "no_autism", label: "Without autism", cohort: "pooled_03_no_autism_total", color: "no_autism"}
+      - {group_key: "with_epilepsy", label: "With epilepsy", cohort: "pooled_07_epilepsy_only_total", color: "with_epilepsy"}
+      - {group_key: "no_epilepsy", label: "Without epilepsy", cohort: "pooled_02_no_epilepsy_total", color: "no_epilepsy"}
+      - {group_key: "neither", label: "Neither epilepsy\nnor autism", cohort: "pooled_04_no_comorbidities_total", color: "neither"}
+
+  - id: "e"
+    type: "cloud"
+    title: "e   All analyses by number of children"
+    box: [0.680, 0.986, 0.236, 0.052]
+    target: "med_adhd_vs_ctrl"
+    kind: "descriptors"
+    peaks_from_panel: "c"
+    other_key: "other_05_06"
+    other_label: "Other subgroups (05/06)"
+    cohort_groups:
+      "01_all_subjects": {key: "all", label: "All children", color: "all"}
+      "03_no_autism": {key: "no_autism", label: "Without autism", color: "no_autism"}
+      "07_epilepsy_only": {key: "with_epilepsy", label: "With epilepsy", color: "with_epilepsy"}
+      "02_no_epilepsy": {key: "no_epilepsy", label: "Without epilepsy", color: "no_epilepsy"}
+      "04_no_comorbidities": {key: "neither", label: "Neither epilepsy nor autism", color: "neither"}
