@@ -157,7 +157,6 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         "title": "c   Scores",
         "box": [0.14, 0.98, 0.88, 0.16],
         "title_left": 0.03,
-        "color_dot_by_sig": True,
         "scopes": [["EC_baseline", "Eyes closed"]],
         "rows": rows,
     }
