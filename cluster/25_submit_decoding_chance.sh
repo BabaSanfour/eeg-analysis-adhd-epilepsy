@@ -4,7 +4,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=32G
 #SBATCH --array=0-23
-#SBATCH --mail-type=FAIL,END
+#SBATCH --mail-type=NONE
 set -euo pipefail
 
 PROJECT_ROOT=${PROJECT_ROOT:-$PWD}

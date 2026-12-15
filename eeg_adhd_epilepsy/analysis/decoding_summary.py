@@ -12,29 +12,37 @@ import pandas as pd
 import xarray as xr
 from coco_pipe.decoding import safe_group_n_splits
 from coco_pipe.utils import permute_labels_within_strata, resolve_n_jobs, run_task_batch
-from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold
 
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.utils.ensemble import ranked_auc
+from eeg_adhd_epilepsy.io.decoding_tables import read_score_matrix, write_chance_summary
 
 __all__ = [
+    "ANALYSIS_KEY_COLS",
     "DEFAULT_COVERAGE_FRACTION",
+    "DEFAULT_N_BOOTSTRAP",
     "DEFAULT_N_PARTS",
+    "DEFAULT_N_REPEATS",
     "DEFAULT_N_SHUFFLES",
+    "analysis_key",
     "chance_band_for_highest_auc",
+    "classify_guessing_position",
     "drop_incomplete_pairs",
     "five_part_fair_score",
     "guessing_bounds_auc",
     "highest_score_over_analyses",
+    "summarize_histogram_group",
     "summarize_score_matrix",
 ]
 
 DEFAULT_COVERAGE_FRACTION: float = 0.80
 DEFAULT_N_SHUFFLES: int = 1000
 DEFAULT_N_PARTS: int = 5
+DEFAULT_N_REPEATS: int = 200
+DEFAULT_N_BOOTSTRAP: int = 200
 
-_ANALYSIS_KEY_COLS: tuple[str, ...] = (
+ANALYSIS_KEY_COLS: tuple[str, ...] = (
     "variant",
     "representation",
     "analysis_mode",
@@ -45,6 +53,13 @@ _ANALYSIS_KEY_COLS: tuple[str, ...] = (
 )
 
 
+def analysis_key(row: Mapping[str, Any] | pd.Series) -> str:
+    """Build the canonical pipe-delimited analysis identifier for a summary row."""
+    return "|".join(
+        str(row[col]) if (col in row and pd.notna(row[col])) else "" for col in ANALYSIS_KEY_COLS
+    )
+
+
 def guessing_bounds_auc(n_children: np.ndarray | float) -> tuple[np.ndarray, np.ndarray]:
     """Return 95% analytical guessing bounds for equal-group AUC at total size ``n_children``."""
     n = np.asarray(n_children, dtype=float)
@@ -52,24 +67,31 @@ def guessing_bounds_auc(n_children: np.ndarray | float) -> tuple[np.ndarray, np.
     return 0.5 - half, 0.5 + half
 
 
-def drop_incomplete_pairs(
-    scores: xr.DataArray,
-    *,
-    require_finite: bool = False,
-) -> xr.DataArray:
-    """Drop whole matched pairs with unequal class counts (or non-finite scores if requested)."""
+def classify_guessing_position(n_children: np.ndarray, aucs: np.ndarray) -> np.ndarray:
+    """Classify each analysis AUC as ``'above'``, ``'below'``, or ``'inside'`` guessing bounds."""
+    lo, hi = guessing_bounds_auc(n_children)
+    vals = np.asarray(aucs, dtype=float)
+    return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
+
+
+def drop_incomplete_pairs(scores: xr.DataArray) -> xr.DataArray:
+    """Drop unbalanced matched pairs and mask half-missing pairs to NaN per analysis row."""
     y = np.asarray(scores.coords["y"], dtype=int)
     pairs = np.asarray(scores.coords[MATCH_PAIR_COL])
-    ok = np.isin(y, [0, 1])
-    if require_finite:
-        arr = scores.to_numpy()
-        ok = ok & (np.all(np.isfinite(arr), axis=0) if scores.ndim == 2 else np.isfinite(arr))
-    frame = pd.DataFrame({"pair": pairs, "pos": y == 1, "neg": y == 0, "ok": ok})
+    frame = pd.DataFrame({"pair": pairs, "pos": y == 1, "neg": y == 0, "ok": np.isin(y, [0, 1])})
     stats = frame.groupby("pair", sort=False).agg(
         ok=("ok", "all"), pos=("pos", "sum"), neg=("neg", "sum")
     )
     valid = stats.index[stats["ok"] & (stats["pos"] > 0) & (stats["pos"] == stats["neg"])]
-    return scores.isel(child=frame["pair"].isin(valid).to_numpy())
+    kept = scores.isel(child=frame["pair"].isin(valid).to_numpy())
+    if kept.sizes["child"] == 0:
+        return kept
+    _, inv = np.unique(np.asarray(kept.coords[MATCH_PAIR_COL]), return_inverse=True)
+    arr = np.atleast_2d(kept.to_numpy().astype(np.float64, copy=False))
+    bad = np.zeros((int(inv.max()) + 1, arr.shape[0]), dtype=np.int32)
+    np.add.at(bad, inv, (~np.isfinite(arr)).T)
+    masked = np.where(bad[inv].T > 0, np.nan, arr)
+    return kept.copy(data=masked[0] if kept.ndim == 1 else masked)
 
 
 def highest_score_over_analyses(
@@ -101,10 +123,6 @@ def highest_score_over_analyses(
     if kept.empty:
         return None
     best = kept.loc[kept["child_auc"].idxmax()]
-    parts = [
-        str(best[col]) if (col in best.index and pd.notna(best[col])) else ""
-        for col in _ANALYSIS_KEY_COLS
-    ]
     return {
         "cohort": cohort,
         "target": target,
@@ -117,7 +135,7 @@ def highest_score_over_analyses(
         "n_pos_best": int(best["n_pos"]),
         "n_neg_best": int(best["n_neg"]),
         "highest_auc": float(best["child_auc"]),
-        "highest_analysis": "|".join(parts),
+        "highest_analysis": analysis_key(best),
     }
 
 
@@ -127,12 +145,7 @@ def chance_band_for_highest_auc(
     n_shuffles: int = DEFAULT_N_SHUFFLES,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Compute highest observed AUC, 95th-percentile chance ceiling, and permutation p-value.
-
-    Permutes diagnoses within matched pairs when ``match_pair`` is present on ``scores``
-    (or across all children otherwise) via ``coco_pipe.utils.permute_labels_within_strata``,
-    and evaluates all shuffles at once with ``ensemble.ranked_auc``.
-    """
+    """Compute highest observed AUC, 95th-percentile chance ceiling, and permutation p-value."""
     data = drop_incomplete_pairs(scores) if MATCH_PAIR_COL in scores.coords else scores
     y = np.asarray(data.coords["y"], dtype=np.int8)
     strata = (
@@ -148,13 +161,21 @@ def chance_band_for_highest_auc(
     obs_aucs = aucs[:, 0]
     best_index = int(np.nanargmax(obs_aucs))
     highest_auc = float(obs_aucs[best_index])
+    if n_shuffles <= 0:
+        return {
+            "highest_auc": highest_auc,
+            "best_index": best_index,
+            "chance_p95": float("nan"),
+            "p_value": float("nan"),
+            "above_chance": False,
+            "null_highest": np.array([], dtype=np.float64),
+        }
     null_highest = np.nanmax(aucs[:, 1:], axis=0)
     chance_p95 = float(np.percentile(null_highest, 95, method="higher"))
     p_value = float((int(np.sum(null_highest >= highest_auc)) + 1) / (n_shuffles + 1))
     return {
         "highest_auc": highest_auc,
         "best_index": best_index,
-        "chance_median": float(np.median(null_highest)),
         "chance_p95": chance_p95,
         "p_value": p_value,
         "above_chance": bool(highest_auc > chance_p95),
@@ -175,18 +196,15 @@ def _oof_selection_auc(
     for train_idx, test_idx in splitter.split(np.zeros(len(y)), y, groups):
         best_row = int(np.nanargmax(ranked_auc(arr[:, train_idx], y[train_idx])))
         oof[test_idx] = arr[best_row, test_idx]
-    valid = np.isfinite(oof)
-    if len(np.unique(y[valid])) < 2:
-        return float("nan")
-    return float(roc_auc_score(y[valid], oof[valid]))
+    return float(ranked_auc(oof, y))
 
 
 def five_part_fair_score(
     scores: xr.DataArray,
     *,
     n_parts: int = DEFAULT_N_PARTS,
-    n_repeats: int = 200,
-    n_bootstrap: int = 200,
+    n_repeats: int = DEFAULT_N_REPEATS,
+    n_bootstrap: int = DEFAULT_N_BOOTSTRAP,
     seed: int = 0,
 ) -> dict[str, float]:
     """Compute k-part out-of-fold selection AUC and unit-level bootstrap 95% CI."""
@@ -207,8 +225,7 @@ def five_part_fair_score(
         ],
         dtype=np.float64,
     )
-    uniq_groups = np.unique(groups)
-    group_indices = [np.flatnonzero(groups == g) for g in uniq_groups]
+    group_indices = [np.flatnonzero(groups == g) for g in np.unique(groups)]
     boot_aucs = np.full(n_bootstrap, np.nan, dtype=np.float64)
     for b in range(n_bootstrap):
         picks = rng.integers(0, len(group_indices), size=len(group_indices))
@@ -223,17 +240,36 @@ def five_part_fair_score(
     return {
         "fair_auc": float(np.nanmean(repeat_aucs)),
         "fair_ci95_low": float(np.percentile(valid_boot, 2.5)) if len(valid_boot) else float("nan"),
-        "fair_ci95_high": float(np.percentile(valid_boot, 97.5))
-        if len(valid_boot)
-        else float("nan"),
-        "fair_split_sd": float(np.nanstd(repeat_aucs)),
+        "fair_ci95_high": (
+            float(np.percentile(valid_boot, 97.5)) if len(valid_boot) else float("nan")
+        ),
+    }
+
+
+def summarize_histogram_group(
+    labels: np.ndarray,
+    scores: np.ndarray,
+    *,
+    non_adhd_quantile: float = 0.80,
+) -> dict[str, float | int]:
+    """Compute per-child histogram AUC, non-ADHD quantile threshold, and ADHD flag share."""
+    y = np.asarray(labels, dtype=int)
+    sc = np.asarray(scores, dtype=float)
+    ok = np.isfinite(sc) & np.isin(y, [0, 1])
+    s_neg, s_pos = sc[ok & (y == 0)], sc[ok & (y == 1)]
+    threshold = float(np.quantile(s_neg, non_adhd_quantile, method="higher"))
+    return {
+        "n_adhd": int(len(s_pos)),
+        "n_non_adhd": int(len(s_neg)),
+        "auc": float(ranked_auc(sc[ok], y[ok])),
+        "threshold_at_80_non_adhd": threshold,
+        "actual_non_adhd_cleared_pct": 100.0 * float(np.mean(s_neg <= threshold)),
+        "pct_adhd_flagged": 100.0 * float(np.mean(s_pos > threshold)),
     }
 
 
 def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
-    """Compute highest AUC, chance band, and five-part fair score for one saved score matrix."""
-    from eeg_adhd_epilepsy.io.decoding_tables import read_score_matrix
-
+    """Compute highest AUC, chance band, best-row finite counts, and five-part fair score."""
     scores, meta = read_score_matrix(Path(task["npz_path"]), Path(task["meta_path"]))
     cov = float(task.get("coverage_fraction", DEFAULT_COVERAGE_FRACTION))
     kept_mask = meta["coverage_frac"].to_numpy(dtype=float) >= cov
@@ -242,26 +278,24 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
     if meta_kept.empty:
         raise ValueError(f"No analyses meet coverage >= {cov} in {task['npz_path']}.")
 
+    matched = MATCH_PAIR_COL in scores_kept.coords
+    data = drop_incomplete_pairs(scores_kept) if matched else scores_kept
     seed = int(task.get("seed", 0))
     chance = chance_band_for_highest_auc(
-        scores_kept, n_shuffles=int(task.get("n_shuffles", DEFAULT_N_SHUFFLES)), seed=seed
+        data, n_shuffles=int(task.get("n_shuffles", DEFAULT_N_SHUFFLES)), seed=seed
     )
     fair = five_part_fair_score(
-        scores_kept,
+        data,
         n_parts=int(task.get("n_parts", DEFAULT_N_PARTS)),
-        n_repeats=int(task.get("n_repeats", 200)),
-        n_bootstrap=int(task.get("n_bootstrap", 200)),
+        n_repeats=int(task.get("n_repeats", DEFAULT_N_REPEATS)),
+        n_bootstrap=int(task.get("n_bootstrap", DEFAULT_N_BOOTSTRAP)),
         seed=seed,
     )
-    best = meta_kept.iloc[chance["best_index"]]
-    matched = MATCH_PAIR_COL in scores_kept.coords
-    y_kept = np.asarray(
-        (drop_incomplete_pairs(scores_kept) if matched else scores_kept).coords["y"], dtype=int
-    )
-    n_pos, n_neg = int(np.sum(y_kept == 1)), int(np.sum(y_kept == 0))
-    best_key = "|".join(
-        str(best[c]) if (c in best.index and pd.notna(best[c])) else "" for c in _ANALYSIS_KEY_COLS
-    )
+    best_idx = chance["best_index"]
+    best = meta_kept.iloc[best_idx]
+    best_finite = np.isfinite(data.to_numpy()[best_idx])
+    y_best = np.asarray(data.coords["y"], dtype=int)[best_finite]
+    n_pos, n_neg = int(np.sum(y_best == 1)), int(np.sum(y_best == 0))
     return {
         "cohort": str(best["cohort"]),
         "target": str(best["target"]),
@@ -274,19 +308,16 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
         "n_pos_best": n_pos,
         "n_neg_best": n_neg,
         "highest_auc": chance["highest_auc"],
-        "chance_median": chance["chance_median"],
         "chance_p95": chance["chance_p95"],
         "p_highest": chance["p_value"],
         "above_chance": chance["above_chance"],
-        "best_analysis": best_key,
+        "best_analysis": analysis_key(best),
         **fair,
     }
 
 
 def main(argv: Sequence[str] | None = None) -> Path:
     """CLI entry point for cluster sharded chance-band and fair-score computation."""
-    from eeg_adhd_epilepsy.io.decoding_tables import write_chance_summary
-
     parser = argparse.ArgumentParser(
         description="Compute chance bands and five-part fair scores on saved child-score matrices."
     )
@@ -296,8 +327,8 @@ def main(argv: Sequence[str] | None = None) -> Path:
     parser.add_argument("--n-shards", type=int, default=1)
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--n-shuffles", type=int, default=DEFAULT_N_SHUFFLES)
-    parser.add_argument("--n-repeats", type=int, default=200)
-    parser.add_argument("--n-bootstrap", type=int, default=200)
+    parser.add_argument("--n-repeats", type=int, default=DEFAULT_N_REPEATS)
+    parser.add_argument("--n-bootstrap", type=int, default=DEFAULT_N_BOOTSTRAP)
     parser.add_argument("--coverage-fraction", type=float, default=DEFAULT_COVERAGE_FRACTION)
     args = parser.parse_args(argv)
 
