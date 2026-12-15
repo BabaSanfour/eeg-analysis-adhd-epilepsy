@@ -688,6 +688,8 @@ def _drug_transfer(
                 normalisation_index(on_other[key], controls, chosen, reference),
                 auc(y_ref, on_ref[key]),
                 auc(y_other, on_other[key]),
+                auc(y_other, on_ref[key]),
+                auc(y_ref, on_other[key]),
             )
             for key in block_groups
         }
@@ -699,6 +701,8 @@ def _drug_transfer(
             f"{ref_name}_on_{other_name}_axis_index": _interval(values[:, 1]),
             f"{ref_name}_vs_control_auc": _interval(values[:, 2]),
             f"{other_name}_vs_control_auc": _interval(values[:, 3]),
+            f"{ref_name}_model_on_{other_name}_auc": _interval(values[:, 4]),
+            f"{other_name}_model_on_{ref_name}_auc": _interval(values[:, 5]),
             "realised_match_shares": shares,
         }
 
@@ -938,7 +942,8 @@ def load_children(
 
 def run(config: dict[str, Any]) -> Path:
     config = widen_group_filters({"session_col": "session", "n_jobs": 1, **config})
-    plan = build_medication_contrast_plan(config)
+    desc_only = bool(config.get("descriptor_table_path") and not config.get("embedding_models"))
+    plan = build_medication_contrast_plan(config, require_embedding_models=not desc_only)
     _, derivative_root, *_ = resolve_decoding_paths(config, input_mode="medication_contrast")
     derivative_root.mkdir(parents=True, exist_ok=True)
     # the cohort as run: its ADHD group widened to every ADHD child
@@ -967,12 +972,15 @@ def main() -> None:
     parser.add_argument("--metadata", default=None)
     parser.add_argument("--desc", default="base", choices=["base", "baserejected"])
     parser.add_argument("--target", default=None, help="Override the config's target eval.")
-    parser.add_argument("--embedding_derivative_root", required=True)
+    parser.add_argument("--embedding_derivative_root", default=None)
     parser.add_argument(
         "--embedding_models",
-        nargs="+",
+        nargs="*",
         default=None,
-        help="Override the config's embedding_models list (e.g. cbramod_seed-0 ...).",
+        help=(
+            "Override the config's embedding_models list "
+            "(empty with --descriptor_table_path for descriptors only)."
+        ),
     )
     parser.add_argument(
         "--descriptor_table_path", default=None, help="sensor_recording_features.parquet"
