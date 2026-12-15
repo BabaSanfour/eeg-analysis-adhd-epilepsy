@@ -57,40 +57,21 @@ def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:
 
 
 def ranked_auc(scores: np.ndarray, labels: np.ndarray) -> np.ndarray:
-    """Tie-averaged ROC-AUC via Mann-Whitney U for one or more score rows and label vectors.
-
-    Parameters
-    ----------
-    scores : ndarray, shape (N,) or (M, N)
-        Per-child scores; NaNs are omitted without imputation.
-    labels : ndarray, shape (N,) or (K, N)
-        Binary 0/1 labels.
-
-    Returns
-    -------
-    auc : ndarray
-        Shape ``()`` for 1D/1D, ``(K,)`` for 1D/2D, ``(M,)`` for 2D/1D, or ``(M, K)`` for 2D/2D.
-    """
-    arr = np.asarray(scores, dtype=np.float64)
-    lab = np.asarray(labels, dtype=np.float64)
-    s_2d = np.atleast_2d(arr)
-    y_2d = np.atleast_2d(lab)
-    ranks = rankdata(s_2d, axis=-1, nan_policy="omit")
+    """Tie-averaged Mann-Whitney ROC-AUC for 1D/2D score rows and 1D/2D binary label vectors."""
+    arr, lab = np.asarray(scores, dtype=np.float64), np.asarray(labels, dtype=np.float64)
+    ranks = rankdata(np.atleast_2d(arr), axis=-1, nan_policy="omit")
+    y_t = np.atleast_2d(lab).T
     finite = np.isfinite(ranks)
-    r_zero = np.where(finite, ranks, 0.0)
-    n1 = finite @ y_2d.T
-    n0 = finite @ (1.0 - y_2d).T
+    n1, n0 = finite @ y_t, finite @ (1.0 - y_t)
     denom = n1 * n0
     out = np.where(
-        denom > 0, (r_zero @ y_2d.T - n1 * (n1 + 1.0) / 2.0) / np.maximum(denom, 1.0), np.nan
+        denom > 0,
+        (np.where(finite, ranks, 0.0) @ y_t - n1 * (n1 + 1.0) / 2.0) / np.maximum(denom, 1.0),
+        np.nan,
     )
-    if arr.ndim == 1 and lab.ndim == 1:
-        return np.asarray(out[0, 0])
     if arr.ndim == 1:
-        return out[0]
-    if lab.ndim == 1:
-        return out[:, 0]
-    return out
+        out = out[0]
+    return out[..., 0] if lab.ndim == 1 else out
 
 
 def evaluate(

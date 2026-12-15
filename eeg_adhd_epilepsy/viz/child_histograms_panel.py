@@ -1,4 +1,4 @@
-"""Mirrored per-child model score histograms for configured groups."""
+"""Mirrored per-child model score histograms reading directly from ``histogram_data``."""
 
 from __future__ import annotations
 
@@ -25,40 +25,34 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
 __all__ = ["draw_child_histograms_panel"]
 
 
-def _draw_histogram_header(ax_h: Axes, item: Mapping[str, Any]) -> None:
-    ax_h.axis("off")
-    ax_h.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0))
-    above = bool(item["above_chance"])
-    grp_lines = str(item["label"]).split("\n")
-    hdr_col = INK if above else INK_SEC
-    if len(grp_lines) >= 2:
+def _draw_header(ax: Axes, spec: Mapping[str, Any], dist: Mapping[str, Any]) -> None:
+    ax.axis("off")
+    ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0))
+    above, grp = bool(dist["above_chance"]), str(spec["label"]).split("\n")
+    hcol = INK if above else INK_SEC
+    if len(grp) >= 2:
         lines = [
-            (0.90, grp_lines[0], "bold", hdr_col),
-            (0.65, grp_lines[1], "bold", hdr_col),
-            (0.40, str(item["cell_label"]), "normal", INK_SEC),
+            (0.90, grp[0], "bold", hcol),
+            (0.65, grp[1], "bold", hcol),
+            (0.40, str(dist["cell_label"]), "normal", INK_SEC),
         ]
     else:
-        match_lbl = "matched" if item["matched"] else "not matched"
+        m_lbl = "matched" if dist["matched"] else "not matched"
         lines = [
-            (0.90, grp_lines[0], "bold", hdr_col),
-            (0.65, f"{item['scope_label']},", "normal", INK_SEC),
-            (0.40, match_lbl, "normal", INK_SEC),
+            (0.90, grp[0], "bold", hcol),
+            (0.65, f"{dist['scope_label']},", "normal", INK_SEC),
+            (0.40, m_lbl, "normal", INK_SEC),
         ]
-    lines.append(
-        (
-            0.13,
-            f"{round(float(item['pct_adhd_flagged'])):d}% flagged" if above else "not above chance",
-            "bold",
-            resolve_color(str(item["color"])) if above else COL_GREY,
-        )
-    )
+    flag = f"{round(float(dist['pct_adhd_flagged'])):d}% flagged" if above else "not above chance"
+    lines.append((0.13, flag, "bold", resolve_color(str(spec["color"])) if above else COL_GREY))
     for y_l, txt, fw, col in lines:
-        ax_h.text(0.50, y_l, txt, fontweight=fw, color=col, ha="center", va="center", clip_on=False)
+        ax.text(0.50, y_l, txt, fontweight=fw, color=col, ha="center", va="center", clip_on=False)
 
 
-def _draw_histogram_bars(
+def _draw_bars(
     ax: Axes,
-    item: Mapping[str, Any],
+    spec: Mapping[str, Any],
+    dist: Mapping[str, Any],
     p_pos: np.ndarray,
     p_neg: np.ndarray,
     geom: Mapping[str, Any],
@@ -66,15 +60,16 @@ def _draw_histogram_bars(
     n_cols: int,
     xlabel: str,
 ) -> None:
-    above = bool(item["above_chance"])
+    above = bool(dist["above_chance"])
     ax.set(xlim=(geom["lo_x"], geom["hi_x"]), ylim=(-geom["y_half"], geom["y_half"]))
+    pos_fc = resolve_color(str(spec["color"])) if above else COL_MID_GREY
     ax.bar(
         geom["centers"],
         p_pos,
         width=geom["bw"] * 0.90,
-        color=resolve_color(str(item["color"])) if above else COL_MID_GREY,
+        color=pos_fc,
         edgecolor=INK if above else COL_SLATE,
-        linewidth=0.30,
+        lw=0.30,
         zorder=2.5,
     )
     ax.bar(
@@ -83,12 +78,12 @@ def _draw_histogram_bars(
         width=geom["bw"] * 0.90,
         color=COL_HIST_NEG,
         edgecolor=COL_GREY,
-        linewidth=0.30,
+        lw=0.30,
         zorder=2.5,
     )
     ax.axhline(0.0, color=INK, lw=0.55, zorder=3.0)
     ax.axvline(
-        float(item["threshold_at_80_non_adhd"]),
+        float(dist["threshold_at_80_non_adhd"]),
         color=INK if above else COL_MID_GREY,
         ls="--",
         lw=0.80,
@@ -118,30 +113,29 @@ def _draw_histogram_bars(
 def draw_child_histograms_panel(
     fig: Figure,
     subspec: SubplotSpec,
-    panel_data: Mapping[str, Any],
+    panel_cfg: Mapping[str, Any],
+    histograms: Mapping[str, Mapping[str, Any]],
     *,
     title_x: float = 0.0,
 ) -> None:
-    """Draw mirrored per-child score histograms from precomputed ``panel_data``."""
-    items = list(panel_data["items"])
-    n_bins = int(panel_data.get("n_bins", 12))
-    cat = np.concatenate([np.concatenate([it["s_neg"], it["s_pos"]]) for it in items])
+    """Draw mirrored per-child score histograms directly from ``histograms``."""
+    groups = list(panel_cfg["groups"])
+    splits = []
+    for spec in groups:
+        d = histograms[str(spec["group_key"])]
+        y, sc = np.asarray(d["labels"], int), np.asarray(d["scores"], float)
+        ok = np.isfinite(sc) & np.isin(y, [0, 1])
+        splits.append((spec, d, sc[ok & (y == 1)], sc[ok & (y == 0)]))
+    cat = np.concatenate([np.concatenate([sn, sp]) for _, _, sp, sn in splits])
     lo_x = float(np.floor(np.percentile(cat, 0.5) * 20.0) / 20.0)
     hi_x = float(np.ceil(np.percentile(cat, 99.5) * 20.0) / 20.0)
-    bins = np.linspace(lo_x, hi_x, n_bins + 1)
-
-    hist_pos = [
-        100.0 * np.histogram(it["s_pos"], bins=bins)[0] / max(1, len(it["s_pos"])) for it in items
-    ]
-    hist_neg = [
-        100.0 * np.histogram(it["s_neg"], bins=bins)[0] / max(1, len(it["s_neg"])) for it in items
-    ]
-    max_pct = max(
-        max(float(p.max()), float(n.max())) for p, n in zip(hist_pos, hist_neg, strict=True)
-    )
-    y_half = max(12.0, max_pct * 1.15)
+    bins = np.linspace(lo_x, hi_x, int(panel_cfg.get("n_bins", 12)) + 1)
+    h_pos = [100.0 * np.histogram(sp, bins=bins)[0] / max(1, len(sp)) for _, _, sp, _ in splits]
+    h_neg = [100.0 * np.histogram(sn, bins=bins)[0] / max(1, len(sn)) for _, _, _, sn in splits]
+    max_p = max(max(float(p.max()), float(n.max())) for p, n in zip(h_pos, h_neg, strict=True))
+    y_half = max(12.0, max_p * 1.15)
     step = 10 if y_half <= 28 else (15 if y_half <= 42 else 20)
-    top_t = max(step, int(math.floor((max_pct * 1.02) / step) * step))
+    top_t = max(step, int(math.floor((max_p * 1.02) / step) * step))
     t_lo, t_hi = round(lo_x + 0.1 * (hi_x - lo_x), 1), round(hi_x - 0.1 * (hi_x - lo_x), 1)
     geom = {
         "lo_x": lo_x,
@@ -153,12 +147,12 @@ def draw_child_histograms_panel(
         "xticks": sorted({t_lo, round(0.5 * (t_lo + t_hi), 1), t_hi}),
     }
 
-    ax_title = fig.add_subplot(subspec)
-    ax_title.axis("off")
-    ax_title.set_facecolor("none")
-    ax_title.set_title(str(panel_data["title"]), loc="left").set_x(title_x)
+    ax_t = fig.add_subplot(subspec)
+    ax_t.axis("off")
+    ax_t.set_facecolor("none")
+    ax_t.set_title(str(panel_cfg["title"]), loc="left").set_x(title_x)
 
-    n_cols = len(items)
+    n_cols = len(groups)
     widths = [1.0] * (n_cols - 1) + [1.12]
     gs = gridspec.GridSpecFromSubplotSpec(
         2,
@@ -169,9 +163,7 @@ def draw_child_histograms_panel(
         hspace=0.06,
         wspace=0.16,
     )
-    xlabel = str(panel_data.get("xlabel", "Model score (towards ADHD \u2192)"))
-    for idx, (item, p_pos, p_neg) in enumerate(zip(items, hist_pos, hist_neg, strict=True)):
-        _draw_histogram_header(fig.add_subplot(gs[0, idx]), item)
-        _draw_histogram_bars(
-            fig.add_subplot(gs[1, idx]), item, p_pos, p_neg, geom, idx, n_cols, xlabel
-        )
+    xlabel = str(panel_cfg.get("xlabel", "Model score (towards ADHD \u2192)"))
+    for idx, ((spec, d, _, _), pp, pn) in enumerate(zip(splits, h_pos, h_neg, strict=True)):
+        _draw_header(fig.add_subplot(gs[0, idx]), spec, d)
+        _draw_bars(fig.add_subplot(gs[1, idx]), spec, d, pp, pn, geom, idx, n_cols, xlabel)

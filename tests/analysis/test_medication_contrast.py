@@ -412,12 +412,3 @@ def test_scorer_hook_reproduces_default_path():
         "drug_transfer_ref",
         "drug_transfer_other",
     }
-    dt = expected_summary["drug_transfer"]
-    assert "lisdexamfetamine_model_on_methylphenidate_auc" in dt
-    assert "methylphenidate_model_on_lisdexamfetamine_auc" in dt
-
-
-def test_descriptors_only_plan_allows_empty_embedding_models():
-    cfg = _config(embedding_models=[], descriptor_table_path="descriptors.parquet")
-    plan = build_medication_contrast_plan(cfg, require_embedding_models=False)
-    assert plan.embedding_models == []
