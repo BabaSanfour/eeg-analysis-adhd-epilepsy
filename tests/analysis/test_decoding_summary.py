@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
+import matplotlib.pyplot as plt
+import matplotlib.text as mtext
 import numpy as np
 import pandas as pd
 import pytest
@@ -17,7 +21,14 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
     highest_score_over_analyses,
     summarize_score_matrix,
 )
+from eeg_adhd_epilepsy.reports.decoding_figure import _draw_panel, load_figure_tables
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
+from eeg_adhd_epilepsy.viz.decoding_style import (
+    MM_PER_INCH,
+    SURFACE,
+    pub_style,
+    resolve_font_sizes,
+)
 
 _META = {
     "cohort": "c1",
@@ -174,3 +185,74 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
     assert pdf_p.is_file() and png_p.is_file() and (tmp_path / "out" / "smoke_fair.png").is_file()
     out_df = pd.read_csv(csv_p)
     assert len(out_df) == 4 and set(out_df["panel"]) == {"c"}
+
+
+@pytest.mark.unit
+def test_config_driven_width_and_min_font_floor(tmp_path):
+    sizes = resolve_font_sizes(
+        {"min_font_pt": 7.0, "fonts": {"base": 6.0, "label": 7.2, "title": 8.5}}
+    )
+    assert min(sizes.values()) == pytest.approx(7.0)
+    assert sizes["base"] == pytest.approx(7.0) and sizes["title"] == pytest.approx(8.5)
+
+    chance = pd.DataFrame(
+        [("c1", True, "descriptors", 0.62, 0.59, 0.01, True, 40, 40)],
+        columns=[
+            "cohort",
+            "matched",
+            "kind",
+            "highest_auc",
+            "chance_p95",
+            "p_highest",
+            "above_chance",
+            "n_pos_best",
+            "n_neg_best",
+        ],
+    ).assign(target="t1", scope="EC_baseline", n_children_best=80)
+    chance_p = tmp_path / "c.parquet"
+    chance.to_parquet(chance_p, index=False)
+    fcfg = {
+        "width_mm": 170.0,
+        "height_mm": 90.0,
+        "dpi": 400,
+        "min_font_pt": 7.0,
+        "fonts": {"base": 7.0, "label": 7.2, "value": 7.2, "subhead": 7.6, "title": 8.5},
+    }
+    panel = {
+        "id": "c",
+        "type": "score",
+        "title": "c   Scores",
+        "box": [0.16, 0.98, 0.88, 0.18],
+        "title_left": 0.03,
+        "scopes": [["EC_baseline", "Eyes closed"]],
+        "rows": [{"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"}],
+    }
+    cfg = {
+        "paths": {"chance_summary": str(chance_p)},
+        "figure": fcfg,
+        "outputs": {"output_dir": str(tmp_path / "out"), "figure_stem": "w170"},
+        "panels": [panel],
+    }
+    cfg_p = tmp_path / "w170.yaml"
+    cfg_p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    pdf_p, _, _ = figure_cli_main(["--config", str(cfg_p)])
+    m = re.search(
+        rb"/MediaBox\s*\[\s*([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s*\]",
+        pdf_p.read_bytes(),
+    )
+    assert m is not None
+    w_mm = (float(m.group(3)) - float(m.group(1))) * 25.4 / 72.0
+    assert w_mm == pytest.approx(170.0, abs=0.05)
+
+    tables = load_figure_tables(cfg)
+    with pub_style(fcfg):
+        fig = plt.figure(figsize=(170.0 / MM_PER_INCH, 90.0 / MM_PER_INCH), facecolor=SURFACE)
+        _draw_panel(fig, panel, tables, {"c": panel})
+        fig.canvas.draw()
+        fonts = [
+            float(t.get_fontsize())
+            for t in fig.findobj(mtext.Text)
+            if t.get_visible() and t.get_text().strip()
+        ]
+        plt.close(fig)
+    assert fonts and min(fonts) >= 7.0

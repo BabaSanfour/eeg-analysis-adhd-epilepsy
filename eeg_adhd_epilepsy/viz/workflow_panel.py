@@ -17,6 +17,7 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_PALE_SLATE,
     INK,
     SURFACE,
+    font_pt,
 )
 
 __all__ = ["draw_workflow_panel"]
@@ -132,25 +133,23 @@ def _draw_peak_and_null(ax: Axes) -> None:
     ax.scatter([cx0 + 0.91 * 18.8], [cy0 + 0.44], s=14.0, color=INK, zorder=4.3)
 
 
-def draw_workflow_panel(ax: Axes, panel_cfg: Mapping[str, Any], s: Mapping[str, Any]) -> None:
-    """Draw the monochrome analysis workflow schematic directly from ``schematic_counts``."""
-    ax.set(xlim=(0.0, 95.0), ylim=(0.0, 56.0))
-    ax.axis("off")
-    ax.set_title(str(panel_cfg["title"]))
-    _draw_wave_and_folds(ax, int(s["n_cv_folds"]))
-    _draw_peak_and_null(ax)
-
-    headers = (
-        (12.2, 54.0, "Resting EEG"),
-        (45.2, 54.0, "Descriptors"),
-        (81.2, 54.0, f"{s['n_analyses_total']:,} analyses"),
-        (16.2, 19.6, "Unseen children"),
-        (48.4, 19.6, "Best analysis"),
-        (80.5, 19.6, "Chance"),
-    )
-    for x, y, txt in headers:
-        ax.text(x, y, txt, fontsize=6.4, fontweight="bold", color=INK, **_CENTER)
-    body = (
+def _body_items(s: Mapping[str, Any], *, wrap: bool) -> tuple[tuple[float, float, str], ...]:
+    if wrap:
+        return (
+            (12.2, 42.4, "eyes closed,\neyes open"),
+            (12.2, 37.2, f"{s['n_electrodes']} electrodes"),
+            (46.2, 49.4, f"{s['n_feature_types']} types"),
+            (46.2, 45.4, f"{s['n_window_features']:,} ({s['window_seconds']}-s windows)"),
+            (46.2, 39.8, f"{s['n_recording_features']:,} (summarised\nover windows)"),
+            (81.2, 48.8, f"{s['n_analysis_kinds']} kinds\nof analysis"),
+            (81.2, 42.6, f"{s['n_models']} models"),
+            (16.2, 6.4, f"{s['n_cv_folds']}-fold, grouped\nby child or pair"),
+            (16.2, 0.2, "scored by a model\nthat never saw it"),
+            (48.4, 5.8, "highest AUC\nin each group"),
+            (80.5, 6.4, "same search on"),
+            (80.5, 1.4, f"{s['n_shuffles']:,} shuffled\ndiagnoses"),
+        )
+    return (
         (12.2, 42.4, "eyes closed, eyes open"),
         (12.2, 38.8, f"{s['n_electrodes']} electrodes"),
         (45.2, 49.4, f"{s['n_feature_types']} types"),
@@ -165,11 +164,33 @@ def draw_workflow_panel(ax: Axes, panel_cfg: Mapping[str, Any], s: Mapping[str, 
         (80.5, 6.6, "same search on"),
         (80.5, 3.2, f"{s['n_shuffles']:,} shuffled diagnoses"),
     )
-    for x, y, txt in body:
-        ax.text(x, y, txt, color=COL_CHARCOAL, **_CENTER)
+
+
+def draw_workflow_panel(ax: Axes, panel_cfg: Mapping[str, Any], s: Mapping[str, Any]) -> None:
+    """Draw the monochrome analysis workflow schematic directly from ``schematic_counts``."""
+    wrap = bool(panel_cfg.get("wrap_labels", False))
+    ax.set(xlim=(0.0, 95.0), ylim=(-2.4 if wrap else 0.0, 56.0))
+    ax.axis("off")
+    ax.set_title(str(panel_cfg["title"]))
+    _draw_wave_and_folds(ax, int(s["n_cv_folds"]))
+    _draw_peak_and_null(ax)
+
+    x_desc = 46.2 if wrap else 45.2
+    headers = (
+        (12.2, 54.0, "Resting EEG"),
+        (x_desc, 54.0, "Descriptors"),
+        (81.2, 54.0, f"{s['n_analyses_total']:,} analyses"),
+        (16.2, 19.6, "Unseen children"),
+        (48.4, 19.6, "Best analysis"),
+        (80.5, 19.6, "Chance"),
+    )
+    for x, y, txt in headers:
+        ax.text(x, y, txt, fontsize=font_pt("subhead"), fontweight="bold", color=INK, **_CENTER)
+    for x, y, txt in _body_items(s, wrap=wrap):
+        ax.text(x, y, txt, color=COL_CHARCOAL, linespacing=1.08, **_CENTER)
     arrows = (
         ((23.0, 47.4), (27.6, 47.4)),
-        ((61.6, 47.4), (65.8, 47.4)),
+        ((63.0 if wrap else 61.6, 47.4), (67.2 if wrap else 65.8, 47.4)),
         ((29.2, 13.8), (34.4, 13.8)),
         ((61.2, 13.8), (66.4, 13.8)),
         ((16.2, 23.0), (16.2, 21.6)),
@@ -181,8 +202,27 @@ def draw_workflow_panel(ax: Axes, panel_cfg: Mapping[str, Any], s: Mapping[str, 
     _ortho(ax, [(81.2, 38.0), (81.2, 34.4), (16.2, 34.4), (16.2, 22.5)])
     _ortho(ax, [(41.0, 34.4), (41.0, 24.4), (16.2, 24.4)])
     ax.scatter([41.0, 16.2], [34.4, 24.4], s=4.8, color=COL_CHARCOAL, zorder=4.2)
-    ax.text(18.0, 29.8, "Not matched", fontsize=6.2, fontweight="bold", color=INK, **_LEFT)
-    ax.text(42.8, 31.2, "Matched pairs", fontsize=6.2, fontweight="bold", color=INK, **_LEFT)
+    lbl_pt = font_pt("label")
+    ax.text(18.0, 29.8, "Not matched", fontsize=lbl_pt, fontweight="bold", color=INK, **_LEFT)
     ax.text(
-        42.8, 27.4, "sex, age, epilepsy, drug-resistant epilepsy, autism", color=COL_GREY, **_LEFT
+        42.8,
+        31.6 if wrap else 31.2,
+        "Matched pairs",
+        fontsize=lbl_pt,
+        fontweight="bold",
+        color=INK,
+        **_LEFT,
+    )
+    cov_txt = (
+        "sex, age, epilepsy,\ndrug-resistant epilepsy, autism"
+        if wrap
+        else "sex, age, epilepsy, drug-resistant epilepsy, autism"
+    )
+    ax.text(
+        42.8,
+        26.8 if wrap else 27.4,
+        cov_txt,
+        color=COL_GREY,
+        linespacing=1.06,
+        **_LEFT,
     )

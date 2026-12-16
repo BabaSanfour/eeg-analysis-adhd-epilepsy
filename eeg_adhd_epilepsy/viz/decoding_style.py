@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from typing import Any
 
 import matplotlib.pyplot as plt
 
@@ -21,6 +22,7 @@ __all__ = [
     "COL_PALE_SLATE",
     "COL_SLATE",
     "COMORBIDITY_COLORS",
+    "DEFAULT_FONTS",
     "INK",
     "INK_SEC",
     "MEDICATION_COLORS",
@@ -28,8 +30,10 @@ __all__ = [
     "PANEL_TITLE_PAD_PT",
     "PAPER_RC",
     "SURFACE",
+    "font_pt",
     "pub_style",
     "resolve_color",
+    "resolve_font_sizes",
 ]
 
 MM_PER_INCH, PANEL_TITLE_PAD_PT = 25.4, 4.5
@@ -101,13 +105,75 @@ PAPER_RC = {
 }
 
 
+DEFAULT_FONTS: dict[str, float] = {
+    "base": 6.0,
+    "tick": 6.0,
+    "legend": 6.0,
+    "label": 6.2,
+    "value": 6.3,
+    "subhead": 6.6,
+    "title": 7.2,
+}
+_ACTIVE_FONTS: dict[str, float] = dict(DEFAULT_FONTS)
+
+
 def resolve_color(name_or_hex: str) -> str:
     """Resolve a named palette key to its hex colour, returning raw hex strings unchanged."""
     return _NAMED_COLORS.get(str(name_or_hex), str(name_or_hex))
 
 
+def resolve_font_sizes(figure_cfg: Mapping[str, Any] | None = None) -> dict[str, float]:
+    """Resolve typography role sizes (pt) from optional figure configuration."""
+    sizes = dict(DEFAULT_FONTS)
+    if not figure_cfg:
+        return sizes
+    scale = float(figure_cfg.get("font_scale", 1.0))
+    if "base_font_pt" in figure_cfg and figure_cfg["base_font_pt"] is not None:
+        scale *= float(figure_cfg["base_font_pt"]) / DEFAULT_FONTS["base"]
+    if scale != 1.0:
+        sizes = {k: round(v * scale, 4) for k, v in sizes.items()}
+    fonts_cfg = figure_cfg.get("fonts")
+    if isinstance(fonts_cfg, Mapping):
+        if "base" in fonts_cfg:
+            base_val = float(fonts_cfg["base"])
+            sizes["base"] = base_val
+            if "tick" not in fonts_cfg:
+                sizes["tick"] = base_val
+            if "legend" not in fonts_cfg:
+                sizes["legend"] = base_val
+        for role, val in fonts_cfg.items():
+            if val is not None:
+                sizes[str(role)] = float(val)
+    if "min_font_pt" in figure_cfg and figure_cfg["min_font_pt"] is not None:
+        floor = float(figure_cfg["min_font_pt"])
+        sizes = {k: max(v, floor) for k, v in sizes.items()}
+    return sizes
+
+
+def font_pt(role: str = "base") -> float:
+    """Return the active font size in points for ``role``."""
+    return _ACTIVE_FONTS.get(role, _ACTIVE_FONTS["base"])
+
+
 @contextmanager
-def pub_style() -> Iterator[None]:
-    """Apply publication matplotlib styling temporarily."""
-    with plt.rc_context(PAPER_RC):
-        yield
+def pub_style(figure_cfg: Mapping[str, Any] | None = None) -> Iterator[None]:
+    """Apply publication matplotlib styling temporarily, honouring config font sizes."""
+    sizes = resolve_font_sizes(figure_cfg)
+    rc = {
+        **PAPER_RC,
+        "font.size": sizes["base"],
+        "axes.labelsize": sizes["label"],
+        "axes.titlesize": sizes["title"],
+        "xtick.labelsize": sizes["tick"],
+        "ytick.labelsize": sizes["tick"],
+        "legend.fontsize": sizes["legend"],
+    }
+    prev = dict(_ACTIVE_FONTS)
+    _ACTIVE_FONTS.clear()
+    _ACTIVE_FONTS.update(sizes)
+    try:
+        with plt.rc_context(rc):
+            yield
+    finally:
+        _ACTIVE_FONTS.clear()
+        _ACTIVE_FONTS.update(prev)

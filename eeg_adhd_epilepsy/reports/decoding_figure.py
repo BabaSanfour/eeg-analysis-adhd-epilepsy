@@ -226,14 +226,22 @@ def _draw_panel(
             tables["analysis_summaries"],
             tables.get("chance_summary"),
             pk_cfg,
+            title_x=tx,
         )
     else:
         raise ValueError(f"Unknown panel type: {ptype!r}")
 
 
-def _save_pair(fig: Figure, out_dir: Path, stem: str) -> tuple[Path, Path]:
-    pdf_p = save_fig(fig, out_dir / f"{stem}.pdf", dpi=400, bbox_inches=None, close=False)
-    png_p = save_fig(fig, out_dir / f"{stem}.png", dpi=300, bbox_inches=None, close=True)
+def _save_pair(
+    fig: Figure,
+    out_dir: Path,
+    stem: str,
+    *,
+    pdf_dpi: int = 400,
+    png_dpi: int = 300,
+) -> tuple[Path, Path]:
+    pdf_p = save_fig(fig, out_dir / f"{stem}.pdf", dpi=pdf_dpi, bbox_inches=None, close=False)
+    png_p = save_fig(fig, out_dir / f"{stem}.png", dpi=png_dpi, bbox_inches=None, close=True)
     return pdf_p, png_p
 
 
@@ -243,12 +251,16 @@ def build_decoding_figure(
     """Render every configured panel directly from ``tables`` and write the audit CSV."""
     fcfg, out = config["figure"], config["outputs"]
     figsize = (float(fcfg["width_mm"]) / MM_PER_INCH, float(fcfg["height_mm"]) / MM_PER_INCH)
+    pdf_dpi = int(fcfg.get("pdf_dpi", fcfg.get("dpi", 400)))
+    png_dpi = int(fcfg.get("png_dpi", fcfg.get("dpi", 300)))
     by_id = {str(p["id"]): p for p in config["panels"]}
-    with pub_style():
+    with pub_style(fcfg):
         fig = plt.figure(figsize=figsize, facecolor=SURFACE)
         for pcfg in config["panels"]:
             _draw_panel(fig, pcfg, tables, by_id)
-        pdf_p, png_p = _save_pair(fig, out["output_dir"], out["figure_stem"])
+        pdf_p, png_p = _save_pair(
+            fig, out["output_dir"], out["figure_stem"], pdf_dpi=pdf_dpi, png_dpi=png_dpi
+        )
     nums = _build_figure_numbers(config, tables)
     csv_p = Path(out["numbers_csv"])
     csv_p.parent.mkdir(parents=True, exist_ok=True)
@@ -267,10 +279,13 @@ def build_fair_score_figure(
 ) -> tuple[Path, Path]:
     """Render all score panels from ``config`` with five-part fair scores and 95% CIs enabled."""
     panels = [p for p in config["panels"] if str(p["type"]) == "score"]
-    w_in = float(config["figure"]["width_mm"]) / MM_PER_INCH
+    fcfg = config["figure"]
+    w_in = float(fcfg["width_mm"]) / MM_PER_INCH
     h_in = max(86.0, 26.0 + 12.0 * sum(len(p["rows"]) for p in panels)) / MM_PER_INCH
+    pdf_dpi = int(fcfg.get("pdf_dpi", fcfg.get("dpi", 400)))
+    png_dpi = int(fcfg.get("png_dpi", fcfg.get("dpi", 300)))
     out = config["outputs"]
-    with pub_style():
+    with pub_style(fcfg):
         fig = plt.figure(figsize=(w_in, h_in), facecolor=SURFACE)
         n = max(1, len(panels))
         span = (0.90 - 0.12 - 0.08 * (n - 1)) / n
@@ -278,7 +293,9 @@ def build_fair_score_figure(
             top = 0.90 - i * (span + 0.08)
             box = [float(pcfg["box"][0]), float(pcfg["box"][1]), top, top - span]
             _draw_panel(fig, {**pcfg, "box": box}, tables, {}, show_fair=True)
-        return _save_pair(fig, out["output_dir"], out["fair_twin_stem"])
+        return _save_pair(
+            fig, out["output_dir"], out["fair_twin_stem"], pdf_dpi=pdf_dpi, png_dpi=png_dpi
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:

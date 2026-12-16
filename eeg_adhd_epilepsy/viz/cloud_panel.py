@@ -25,12 +25,34 @@ _CLOUD_KW: dict[str, Any] = {"s": 2.2, "lw": 0.0, "rasterized": True}
 _PEAK_KW: dict[str, Any] = {"s": 22.0, "ec": INK, "lw": 0.70, "zorder": 5.2}
 
 
+def _draw_peaks(ax: Axes, chance_df: pd.DataFrame, peaks_cfg: Mapping[str, Any]) -> None:
+    m_desc = chance_df.loc[chance_df["matched"].astype(bool) & (chance_df["kind"] == "descriptors")]
+    scopes = [
+        s[0]
+        for s in peaks_cfg.get("scopes", (("EC_baseline", ""), ("EO_baseline", ""), ("pooled", "")))
+    ]
+    for spec in peaks_cfg["rows"]:
+        m = (m_desc["cohort"] == str(spec.get("cohort"))) & (
+            m_desc["target"] == str(spec["target"])
+        )
+        sub = m_desc.loc[m & m_desc["scope"].isin(scopes)]
+        if not sub.empty:
+            ax.scatter(
+                sub["n_children_best"],
+                sub["highest_auc"],
+                fc=resolve_color(str(spec["color"])),
+                **_PEAK_KW,
+            )
+
+
 def draw_cloud_panel(
     ax: Axes,
     panel_cfg: Mapping[str, Any],
     summaries: pd.DataFrame,
     chance_df: pd.DataFrame | None = None,
     peaks_cfg: Mapping[str, Any] | None = None,
+    *,
+    title_x: float = 0.0,
 ) -> None:
     """Draw precomputed decoding cloud points, guessing curves, and matched peaks."""
     m_tgt = summaries["target"] == str(panel_cfg["target"])
@@ -69,27 +91,7 @@ def draw_cloud_panel(
     ax.plot(x_grid, g_lo, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
     ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", zorder=3.0)
     if chance_df is not None and peaks_cfg is not None:
-        m_desc = chance_df.loc[
-            chance_df["matched"].astype(bool) & (chance_df["kind"] == "descriptors")
-        ]
-        scopes = [
-            s[0]
-            for s in peaks_cfg.get(
-                "scopes", (("EC_baseline", ""), ("EO_baseline", ""), ("pooled", ""))
-            )
-        ]
-        for spec in peaks_cfg["rows"]:
-            m = (m_desc["cohort"] == str(spec.get("cohort"))) & (
-                m_desc["target"] == str(spec["target"])
-            )
-            sub = m_desc.loc[m & m_desc["scope"].isin(scopes)]
-            if not sub.empty:
-                ax.scatter(
-                    sub["n_children_best"],
-                    sub["highest_auc"],
-                    fc=resolve_color(str(spec["color"])),
-                    **_PEAK_KW,
-                )
+        _draw_peaks(ax, chance_df, peaks_cfg)
 
     ticks_x = [t for t in (20, 50, 100, 200, 500, 900) if n_min * 0.95 <= t <= n_max * 1.05]
     ax.set(
@@ -104,4 +106,5 @@ def draw_cloud_panel(
     ax.minorticks_off()
     ax.set_xlabel("Number of children (log scale)", color=INK, labelpad=2.2)
     ax.set_ylabel("AUC per child", color=INK, labelpad=2.2)
-    ax.set_title(str(panel_cfg["title"]), loc="left")
+    pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
+    ax.set_title(str(panel_cfg["title"]), loc="left", x=title_x, **pad_kw)

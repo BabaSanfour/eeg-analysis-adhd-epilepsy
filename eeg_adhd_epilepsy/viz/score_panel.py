@@ -24,6 +24,7 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     INK,
     INK_SEC,
     SURFACE,
+    font_pt,
     resolve_color,
 )
 
@@ -55,7 +56,6 @@ _CHANCE_KW: dict[str, Any] = {
     "annotation_clip": False,
 }
 _HDR: dict[str, Any] = {
-    "fontsize": 6.0,
     "fontweight": "bold",
     "color": INK_SEC,
     "ha": "center",
@@ -154,17 +154,18 @@ def _draw_point(
     z = 4.2 if kind == "metadata" else (4.6 if is_mat else 4.4)
     ax_p.plot(hi, y, **_style(s_name, dot_col), zorder=z)
     is_hi = kind == "descriptors" and above
+    val_pt = font_pt("value")
     ax_a.text(
         0.50,
         y,
         f"{hi:.3f}",
-        fontsize=6.3,
+        fontsize=val_pt,
         fontweight="bold" if is_hi else "normal",
         color=color if is_hi else INK_SEC,
         **_CTR,
     )
     cnt = f"{int(round(row['n_pos_best']))}/{int(round(row['n_neg_best']))}"
-    ax_n.text(0.50, y, cnt, fontsize=6.3, color=INK_SEC if kind == "metadata" else INK, **_CTR)
+    ax_n.text(0.50, y, cnt, fontsize=val_pt, color=INK_SEC if kind == "metadata" else INK, **_CTR)
 
 
 def _draw_scope(
@@ -190,19 +191,21 @@ def _draw_scope(
         str(panel_cfg.get("count_header", "ADHD /\nnon-ADHD")),
     )
     ratios = list(panel_cfg.get("col_width_ratios", (1.76, 0.48, 0.76)))
+    col_wspace = float(panel_cfg.get("col_wspace", 0.05))
     sub_c = gridspec.GridSpecFromSubplotSpec(
-        1, 3, subplot_spec=subspec, width_ratios=ratios, wspace=0.05
+        1, 3, subplot_spec=subspec, width_ratios=ratios, wspace=col_wspace
     )
     ax_p, ax_a, ax_n = (fig.add_subplot(sub_c[0, i]) for i in range(3))
+    hdr_kw = {**_HDR, "fontsize": font_pt("base")}
     for ax_t, hdr in ((ax_a, "AUC"), (ax_n, top_hdr)):
         ax_t.set(xlim=(0.0, 1.0), ylim=y_lim)
         ax_t.axis("off")
-        ax_t.text(0.50, 1.015, hdr, transform=ax_t.transAxes, **_HDR)
+        ax_t.text(0.50, 1.015, hdr, transform=ax_t.transAxes, **hdr_kw)
     for y_h, txt in inline_hdrs:
-        ax_n.text(0.50, y_h, txt, **_HDR)
+        ax_n.text(0.50, y_h, txt, **hdr_kw)
     ax_p.set(xlim=(x_lo, x_hi), ylim=y_lim, xticks=xticks)
     ax_p.axvline(0.50, color=COL_SLATE, ls="--", lw=0.65, zorder=1.0)
-    ax_p.set_title(scope_lbl, fontsize=6.6, pad=4.0)
+    ax_p.set_title(scope_lbl, fontsize=font_pt("subhead"), pad=4.0)
     for r_i, spec in enumerate(rows):
         y_b = y_pos[r_i]
         if r_i < len(rows) - 1:
@@ -234,9 +237,10 @@ def _draw_scope(
     ax_p.spines["left"].set_visible(False)
     if c_idx == 0:
         ax_p.set_yticks(list(y_pos))
-        ax_p.set_yticklabels([str(r["label"]) for r in rows], fontsize=6.4, color=INK)
+        ax_p.set_yticklabels([str(r["label"]) for r in rows], fontsize=font_pt("label"), color=INK)
         ax_p.tick_params(axis="y", length=0.0, pad=3.5)
-        ax_p.annotate("Chance", xy=(0.50, 0.0), xytext=(0.0, -13.5), **_CHANCE_KW)
+        ch_off = float(panel_cfg.get("chance_y_offset", -13.5))
+        ax_p.annotate("Chance", xy=(0.50, 0.0), xytext=(0.0, ch_off), **_CHANCE_KW)
     else:
         ax_p.set_yticks([])
     if c_idx == n_scopes // 2:
@@ -288,6 +292,28 @@ def _compute_layout(
     return layout, (x_lo, x_hi, ticks)
 
 
+def _draw_block_labels(
+    fig: Figure,
+    first_ax: Axes,
+    blocks: Sequence[Mapping[str, Any]],
+    y_pos: Sequence[float],
+    x_fig: float,
+) -> None:
+    trans = blended_transform_factory(fig.transFigure, first_ax.transData)
+    kw = {
+        "transform": trans,
+        "fontweight": "bold",
+        "color": INK,
+        "ha": "left",
+        "va": "center",
+        "linespacing": 1.08,
+        "clip_on": False,
+    }
+    for blk in blocks:
+        y_mid = 0.5 * (y_pos[int(blk["start"])] + y_pos[int(blk["end"])])
+        first_ax.text(x_fig, y_mid, str(blk["label"]), **kw)
+
+
 def draw_score_panel(
     fig: Figure,
     subspec: SubplotSpec,
@@ -327,13 +353,18 @@ def draw_score_panel(
                         )
             cells[(r_i, sc)] = found
     layout, x_cfg = _compute_layout(rows, blocks, cells, show_fair=use_fair)
-    hdr_r = 0.088 if len(rows) <= 4 else (0.072 if len(rows) <= 6 else 0.055)
+    def_hdr = 0.088 if len(rows) <= 4 else (0.072 if len(rows) <= 6 else 0.055)
+    hdr_r = float(panel_cfg.get("header_ratio", def_hdr))
     outer = gridspec.GridSpecFromSubplotSpec(
-        2, 1, subplot_spec=subspec, height_ratios=[hdr_r, 1.0 - hdr_r], hspace=0.16
+        2,
+        1,
+        subplot_spec=subspec,
+        height_ratios=[hdr_r, 1.0 - hdr_r],
+        hspace=float(panel_cfg.get("header_hspace", 0.16)),
     )
     _draw_header(fig, outer[0, 0], str(panel_cfg.get("title", "")), title_x, show_fair=use_fair)
     gs_cols = gridspec.GridSpecFromSubplotSpec(
-        1, len(scopes), subplot_spec=outer[1, 0], wspace=0.11
+        1, len(scopes), subplot_spec=outer[1, 0], wspace=float(panel_cfg.get("scope_wspace", 0.11))
     )
     first_ax = None
     for c_idx, sc_pair in enumerate(scopes):
@@ -351,17 +382,6 @@ def draw_score_panel(
         )
         first_ax = ax_p if c_idx == 0 else first_ax
     if blocks and first_ax is not None:
-        trans = blended_transform_factory(fig.transFigure, first_ax.transData)
-        x_fig = float(panel_cfg.get("block_label_x", 0.025))
-        kw = {
-            "transform": trans,
-            "fontweight": "bold",
-            "color": INK,
-            "ha": "left",
-            "va": "center",
-            "linespacing": 1.08,
-            "clip_on": False,
-        }
-        for blk in blocks:
-            y_mid = 0.5 * (layout[0][int(blk["start"])] + layout[0][int(blk["end"])])
-            first_ax.text(x_fig, y_mid, str(blk["label"]), **kw)
+        _draw_block_labels(
+            fig, first_ax, blocks, layout[0], float(panel_cfg.get("block_label_x", 0.025))
+        )

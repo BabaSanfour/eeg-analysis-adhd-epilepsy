@@ -27,6 +27,7 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     INK,
     INK_SEC,
     SURFACE,
+    font_pt,
     resolve_color,
 )
 
@@ -38,8 +39,9 @@ _CENTER: dict[str, Any] = {"ha": "center", "va": "center", "clip_on": False}
 _PRIMARY_MEDS = frozenset({"none", "methylphenidate", "lisdexamfetamine"})
 
 
-def _text_pt(text: str, fontsize: float = 6.0, weight: str = "normal") -> float:
-    prop = FontProperties(family="sans-serif", weight=weight, size=fontsize)
+def _text_pt(text: str, fontsize: float | None = None, weight: str = "normal") -> float:
+    size = font_pt("base") if fontsize is None else fontsize
+    prop = FontProperties(family="sans-serif", weight=weight, size=size)
     return float(TextPath((0.0, 0.0), text, prop=prop).get_extents().width)
 
 
@@ -61,7 +63,8 @@ def _draw_inline_key(
     x0, x1, y_c = bounds
     w_pt, h_pt = ax_pt
     sw_w, sw_h = 4.2, 4.0 / h_pt
-    hdr_w, widths = _text_pt(header, 6.0, "bold") * 1.03, [_text_pt(lbl) * 1.03 for lbl, _ in items]
+    hdr_w = _text_pt(header, font_pt("base"), "bold") * 1.03
+    widths = [_text_pt(lbl) * 1.03 for lbl, _ in items]
     gh, gs, gi = 4.0, 1.6, 3.6
     need = hdr_w + gh + sum(sw_w + gs + w for w in widths) + gi * max(0, len(items) - 1)
     avail = (x1 - x0) * w_pt
@@ -165,7 +168,7 @@ def _draw_upset_top(
     ax_b.set_yticklabels([str(t) for t in yticks], color=INK_SEC)
     ax_b.spines["left"].set_bounds(0, yticks[-1])
     ax_b.tick_params(axis="y", pad=1.8, colors=INK_SEC)
-    ax_b.set_ylabel("Children", fontsize=6.0, color=INK_SEC, labelpad=1.5)
+    ax_b.set_ylabel("Children", fontsize=font_pt("base"), color=INK_SEC, labelpad=1.5)
     return xlim
 
 
@@ -176,13 +179,14 @@ def _draw_upset_sets(
     set_totals: Sequence[int],
     epi_split: tuple[int, int],
     x_base: float,
+    bar_max: float = 0.215,
 ) -> None:
     n_rows, max_tot = len(set_defs), max(set_totals) if set_totals else 1
     ax_s.axis("off")
     ax_s.set(xlim=(0.0, 1.0), ylim=(n_rows + 0.22, -0.45))
     w_pt = max(1.0, ax_s.get_position().width * fig.get_figwidth() * 72.0)
     for r_i, (sdef, tot) in enumerate(zip(set_defs, set_totals, strict=True)):
-        blen = 0.215 * (tot / max_tot)
+        blen = bar_max * (tot / max_tot)
         bleft = x_base - blen
         if sdef["key"] == "epilepsy" and tot > 0:
             n_res, n_non = epi_split
@@ -214,7 +218,7 @@ def _draw_upset_sets(
                 lw=0.55,
                 zorder=3.6,
             )
-            w_t = (_text_pt(str(n_res), 6.0, "bold") * 1.04) / w_pt
+            w_t = (_text_pt(str(n_res), font_pt("base"), "bold") * 1.12) / w_pt
             ax_s.text(
                 x_base + 0.02, r_i, str(n_res), fontweight="bold", color=COL_CHARCOAL, **_LEFT
             )
@@ -309,8 +313,9 @@ def draw_cohort_panel(
     if (oth := int(df.loc[df["count"] < min_bar, "count"].sum())) > 0:
         bars.append((True, False, oth, []))
 
+    h_ratios = list(panel_cfg.get("height_ratios", (0.064, 0.196, 0.740)))
     gs_out = gridspec.GridSpecFromSubplotSpec(
-        3, 1, subplot_spec=subspec, height_ratios=[0.064, 0.196, 0.740], hspace=0.055
+        3, 1, subplot_spec=subspec, height_ratios=h_ratios, hspace=0.055
     )
     ax_h = fig.add_subplot(gs_out[0, 0])
     ax_h.axis("off")
@@ -318,7 +323,7 @@ def draw_cohort_panel(
     ax_h.set_title(str(panel_cfg["title"]))
     if sub_tpl := str(panel_cfg.get("subtitle_template", "")):
         kw = {
-            "fontsize": 6.2,
+            "fontsize": font_pt("label"),
             "fontweight": "bold",
             "color": INK,
             "ha": "left",
@@ -328,21 +333,24 @@ def draw_cohort_panel(
         ax_h.text(0.0, 0.88, sub_tpl.format(**cohort), **kw)
     _draw_covariates(fig.add_subplot(gs_out[1, 0]), fig, cohort)
 
+    u_h_ratios = list(panel_cfg.get("upset_height_ratios", (0.74, 1.30)))
+    u_w_ratios = list(panel_cfg.get("upset_width_ratios", (1.05, 1.53)))
     gs_u = gridspec.GridSpecFromSubplotSpec(
         2,
         2,
         subplot_spec=gs_out[2, 0],
-        height_ratios=[0.74, 1.30],
-        width_ratios=[1.05, 1.53],
+        height_ratios=u_h_ratios,
+        width_ratios=u_w_ratios,
         hspace=0.05,
         wspace=0.0,
     )
-    x_base = 0.375
+    x_base = float(panel_cfg.get("upset_x_base", 0.375))
+    bar_max = float(panel_cfg.get("upset_bar_max", 0.215))
     xlim = _draw_upset_top(fig.add_subplot(gs_u[0, 0]), fig.add_subplot(gs_u[0, 1]), bars, x_base)
     ax_s, ax_m = fig.add_subplot(gs_u[1, 0]), fig.add_subplot(gs_u[1, 1])
     epi_split = (
         int(cohort["all"]["n_asm_resistant"]),
         int(cohort["all"]["n_epilepsy_not_resistant"]),
     )
-    _draw_upset_sets(ax_s, fig, set_defs, set_totals, epi_split, x_base)
+    _draw_upset_sets(ax_s, fig, set_defs, set_totals, epi_split, x_base, bar_max=bar_max)
     _draw_upset_matrix(ax_s, ax_m, set_defs, bars, xlim, panel_cfg.get("dividers", [1.5, 3.5]))
