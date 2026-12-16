@@ -10,7 +10,7 @@ paths:
 
 figure:
   width_mm: 170.0
-  height_mm: 238.0
+  height_mm: 214.0
   dpi: 400
   min_font_pt: 7.0
   fonts:
@@ -32,9 +32,14 @@ panels:
     type: "cohort"
     title: "a   Cohort"
     subtitle_template: "Medicated ADHD and non-ADHD children ({cohort_total:,} of {analysed_total:,})"
-    box: [0.022, 0.486, 0.976, 0.668]
-    height_ratios: [0.068, 0.200, 0.732]
-    upset_height_ratios: [0.74, 1.32]
+    box: [0.022, 0.486, 0.972486, 0.720150]
+    height_ratios: [0.058, 0.215, 0.727]
+    panel_hspace: 0.055
+    cov_key_y: 0.89
+    cov_row_ys: [0.54, 0.21]
+    cov_bar_height: 0.27
+    upset_height_ratios: [0.55, 1.07]
+    upset_hspace: 0.13
     upset_width_ratios: [1.22, 1.50]
     upset_x_base: 0.32
     upset_bar_max: 0.175
@@ -52,13 +57,14 @@ panels:
   - id: "b"
     type: "workflow"
     title: "b   Analysis"
-    box: [0.506, 0.988, 0.976, 0.668]
+    box: [0.506, 0.988, 0.972486, 0.720150]
     wrap_labels: true
+    compact: true
 
   - id: "c"
     type: "score"
     title: "c   Medicated ADHD against non-ADHD children, by comorbidity"
-    box: [0.142, 0.988, 0.626, 0.296]
+    box: [0.142, 0.988, 0.685103, 0.318093]
     title_left: 0.022
     count_header: "ADHD /\nnon-ADHD"
     col_width_ratios: [1.52, 0.56, 0.92]
@@ -76,7 +82,7 @@ panels:
   - id: "d"
     type: "histograms"
     title: "d   Scores of individual children"
-    box: [0.084, 0.654, 0.238, 0.052]
+    box: [0.084, 0.654, 0.253589, 0.046729]
     title_left: 0.022
     title_pad: 7.5
     header_height_ratio: 0.36
@@ -93,7 +99,7 @@ panels:
   - id: "e"
     type: "cloud"
     title: "e   All analyses by number of children"
-    box: [0.718, 0.988, 0.238, 0.052]
+    box: [0.718, 0.988, 0.253589, 0.046729]
     title_left: 0.668
     title_pad: 7.5
     target: "med_adhd_vs_ctrl"

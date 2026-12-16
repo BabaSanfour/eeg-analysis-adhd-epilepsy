@@ -104,13 +104,18 @@ def _draw_stacked_bar(
         cx += sw
 
 
-def _draw_covariates(ax: Axes, fig: Figure, cohort: Mapping[str, Any]) -> None:
+def _draw_covariates(
+    ax: Axes, fig: Figure, cohort: Mapping[str, Any], panel_cfg: Mapping[str, Any]
+) -> None:
     ax.axis("off")
     ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0))
     pos = ax.get_position()
     w_pt = max(1.0, pos.width * fig.get_figwidth() * 72.0)
     h_pt = max(1.0, pos.height * fig.get_figheight() * 72.0)
-    for y_v, lbl in ((0.51, "ADHD"), (0.16, "Non-ADHD")):
+    y_key = float(panel_cfg.get("cov_key_y", 0.88))
+    y_rows = tuple(float(v) for v in panel_cfg.get("cov_row_ys", (0.51, 0.16)))
+    bar_h = float(panel_cfg.get("cov_bar_height", 0.27))
+    for y_v, lbl in zip(y_rows, ("ADHD", "Non-ADHD"), strict=True):
         ax.text(0.0, y_v, lbl, color=INK, **_LEFT)
     x_s0 = max(0.155, (max(_text_pt("ADHD"), _text_pt("Non-ADHD")) + 4.5) / w_pt)
     sex_items = [("Girls", COL_SLATE), ("Boys", COL_PALE_SLATE)]
@@ -119,9 +124,9 @@ def _draw_covariates(ax: Axes, fig: Figure, cohort: Mapping[str, Any]) -> None:
         ("9\u201312", COL_LIGHT_GREY),
         ("13\u201318", COL_CHARCOAL),
     ]
-    _draw_inline_key(ax, (x_s0, 0.492, 0.88), "Sex", sex_items, (w_pt, h_pt))
-    _draw_inline_key(ax, (0.525, 1.0, 0.88), "Age (yr)", age_items, (w_pt, h_pt))
-    for y_v, cov in ((0.51, cohort["adhd"]), (0.16, cohort["non_adhd"])):
+    _draw_inline_key(ax, (x_s0, 0.492, y_key), "Sex", sex_items, (w_pt, h_pt))
+    _draw_inline_key(ax, (0.525, 1.0, y_key), "Age (yr)", age_items, (w_pt, h_pt))
+    for y_v, cov in zip(y_rows, (cohort["adhd"], cohort["non_adhd"]), strict=True):
         sex_segs = [
             (int(cov["n_female"]), COL_SLATE, SURFACE),
             (int(cov["n_male"]), COL_PALE_SLATE, INK),
@@ -131,8 +136,8 @@ def _draw_covariates(ax: Axes, fig: Figure, cohort: Mapping[str, Any]) -> None:
             (int(cov["n_age_9_12"]), COL_LIGHT_GREY, INK),
             (int(cov["n_age_13_18"]), COL_CHARCOAL, SURFACE),
         ]
-        _draw_stacked_bar(ax, (x_s0, 0.492, y_v, 0.27), sex_segs, w_pt)
-        _draw_stacked_bar(ax, (0.525, 1.0, y_v, 0.27), age_segs, w_pt)
+        _draw_stacked_bar(ax, (x_s0, 0.492, y_v, bar_h), sex_segs, w_pt)
+        _draw_stacked_bar(ax, (0.525, 1.0, y_v, bar_h), age_segs, w_pt)
 
 
 def _draw_upset_top(
@@ -314,8 +319,9 @@ def draw_cohort_panel(
         bars.append((True, False, oth, []))
 
     h_ratios = list(panel_cfg.get("height_ratios", (0.064, 0.196, 0.740)))
+    panel_hspace = float(panel_cfg.get("panel_hspace", 0.055))
     gs_out = gridspec.GridSpecFromSubplotSpec(
-        3, 1, subplot_spec=subspec, height_ratios=h_ratios, hspace=0.055
+        3, 1, subplot_spec=subspec, height_ratios=h_ratios, hspace=panel_hspace
     )
     ax_h = fig.add_subplot(gs_out[0, 0])
     ax_h.axis("off")
@@ -331,17 +337,18 @@ def draw_cohort_panel(
             "clip_on": False,
         }
         ax_h.text(0.0, 0.88, sub_tpl.format(**cohort), **kw)
-    _draw_covariates(fig.add_subplot(gs_out[1, 0]), fig, cohort)
+    _draw_covariates(fig.add_subplot(gs_out[1, 0]), fig, cohort, panel_cfg)
 
     u_h_ratios = list(panel_cfg.get("upset_height_ratios", (0.74, 1.30)))
     u_w_ratios = list(panel_cfg.get("upset_width_ratios", (1.05, 1.53)))
+    upset_hspace = float(panel_cfg.get("upset_hspace", 0.05))
     gs_u = gridspec.GridSpecFromSubplotSpec(
         2,
         2,
         subplot_spec=gs_out[2, 0],
         height_ratios=u_h_ratios,
         width_ratios=u_w_ratios,
-        hspace=0.05,
+        hspace=upset_hspace,
         wspace=0.0,
     )
     x_base = float(panel_cfg.get("upset_x_base", 0.375))
