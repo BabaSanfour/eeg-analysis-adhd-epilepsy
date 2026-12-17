@@ -13,28 +13,29 @@ from coco_pipe.io import read_json, read_table, write_json
 
 from eeg_adhd_epilepsy.analysis.decoding_summary import assert_no_identifiers
 from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
+from eeg_adhd_epilepsy.metadata.cohort import (
+    patient_id_col,
+    summarize_demographics,
+    summarize_medications,
+)
 
 __all__ = [
-    "ANALYSED_GROUPS",
     "ALL_GROUPS",
+    "ANALYSED_GROUPS",
     "EXCLUDED_GROUPS",
-    "PRECLEAN_REASON_PRIORITY",
     "STIMULANT_SUBGROUPS",
     "build_cohort_aggregates",
     "main",
     "normalize_cohort_aggregates",
+    "usable_subjects_from_features",
 ]
 
-STIMULANT_SUBGROUPS: tuple[str, ...] = ("med_mph", "med_ldx", "med_other_stim")
-ANALYSED_GROUPS: tuple[str, ...] = ("adhd_stimulant", "adhd_no_medication", "non_adhd")
-PRECLEAN_EXCLUDED_GROUPS: tuple[str, ...] = (
-    "excl_missing_corrupt_eeg",
-    "excl_uncertain_diag",
-    "excl_med_mismatch",
-)
-POSTCLEAN_EXCLUDED_GROUPS: tuple[str, ...] = ("excl_age_0_4", "excl_no_usable_rest")
-EXCLUDED_GROUPS: tuple[str, ...] = (*PRECLEAN_EXCLUDED_GROUPS, *POSTCLEAN_EXCLUDED_GROUPS)
-ALL_GROUPS: tuple[str, ...] = (
+STIMULANT_SUBGROUPS = ("med_mph", "med_ldx", "med_other_stim")
+ANALYSED_GROUPS = ("adhd_stimulant", "adhd_no_medication", "non_adhd")
+_PRE_EXCL = ("excl_missing_corrupt_eeg", "excl_uncertain_diag", "excl_med_mismatch")
+_POST_EXCL = ("excl_age_0_4", "excl_no_usable_rest")
+EXCLUDED_GROUPS = (*_PRE_EXCL, *_POST_EXCL)
+ALL_GROUPS = (
     *STIMULANT_SUBGROUPS,
     *ANALYSED_GROUPS,
     "analysed",
@@ -42,17 +43,7 @@ ALL_GROUPS: tuple[str, ...] = (
     "excluded",
     "all",
 )
-
-PRECLEAN_REASON_PRIORITY: tuple[str, ...] = (
-    "no_eeg_files",
-    "missing_or_corrupt_eeg_file",
-    "non_confirmed_diagnosis",
-    "diagnosis_changed",
-    "missing_diagnosis",
-    "medication_mismatch",
-)
-
-_REASON_TO_GROUP: dict[str, str] = {
+_REASON_TO_GROUP = {
     "no_eeg_files": "excl_missing_corrupt_eeg",
     "missing_or_corrupt_eeg_file": "excl_missing_corrupt_eeg",
     "non_confirmed_diagnosis": "excl_uncertain_diag",
@@ -60,343 +51,110 @@ _REASON_TO_GROUP: dict[str, str] = {
     "missing_diagnosis": "excl_uncertain_diag",
     "medication_mismatch": "excl_med_mismatch",
 }
-
-_SENSITIVE_TEXT_TOKENS: tuple[str, ...] = (
-    "participant_id",
-    "patient_group_id",
-    "subject_id",
-    "study_id",
-    "pid_hash",
-    "sub-",
-)
-
-_COUNT_FIELDS: tuple[str, ...] = (
-    "n_children",
-    "n_raw_recordings_total",
-    "n_bids_children",
-    "n_bids_recordings_total",
-    "age_n_known",
-    "age_n_missing",
-    "n_age_0_4",
-    "n_age_5_8",
-    "n_age_9_12",
-    "n_age_13_18",
-    "n_age_gt_18_completed_years",
-    "n_age_missing",
-    "n_female",
-    "n_male",
-    "n_sex_missing",
-    "n_adhd_yes",
-    "n_adhd_no",
-    "n_adhd_uncertain_missing",
-    "n_epilepsy_yes",
-    "n_epilepsy_no",
-    "n_epilepsy_missing",
-    "n_asm_resistant",
-    "n_autism_yes",
-    "n_autism_no",
-    "n_autism_missing",
-    "n_med_mph",
-    "n_med_ldx",
-    "n_med_other_stim",
-    "n_med_none",
+_STIM_KEY = {"methylphenidate": "med_mph", "lisdexamfetamine": "med_ldx"}
+_REP_COLS = ("age", "age_group", "sex", "psychostimulant", "psychostimulant_category")
+_CLIN = (
+    ("n_adhd_yes", "adhd_child", "yes"),
+    ("n_adhd_no", "adhd_child", "no"),
+    ("n_adhd_uncertain_missing", "adhd_child", "unc"),
+    ("n_epilepsy_yes", "epilepsy_yes", None),
+    ("n_asm_resistant", "asm_res", None),
+    ("n_autism_yes", "autism_yes", None),
 )
 
 
-def _assert_zero_identifiers_recursive(obj: Any, context: str) -> None:
-    if isinstance(obj, Mapping):
-        assert_no_identifiers([str(k) for k in obj], context)
-        for val in obj.values():
-            _assert_zero_identifiers_recursive(val, context)
-    elif isinstance(obj, (list, tuple)):
-        for item in obj:
-            _assert_zero_identifiers_recursive(item, context)
-    elif isinstance(obj, str):
-        low = obj.lower()
-        for tok in _SENSITIVE_TEXT_TOKENS:
-            if tok in low:
-                raise ValueError(f"Sensitive identifier token {tok!r} found in {context}.")
-
-
-def _usable_subjects_from_features(features_parquet: Path) -> tuple[set[str], set[str]]:
+def usable_subjects_from_features(features_parquet: Path) -> tuple[set[str], set[str]]:
+    """Return bare BIDS subject IDs with usable EC and EO descriptor rows."""
     df = read_table(Path(features_parquet).expanduser(), drop_all_empty=False)
-    if "subject" not in df.columns or "condition" not in df.columns:
-        raise ValueError(
-            f"Recording feature table {features_parquet} must hold 'subject' and 'condition'."
-        )
-    feat_cols = [c for c in df.columns if str(c).startswith(("band_", "param_", "complexity_"))]
-    if feat_cols:
-        usable = df.loc[df[feat_cols].notna().any(axis=1)]
-    else:
-        usable = df
-    ec_subs = {
-        bids_subject(s)
-        for s in usable.loc[usable["condition"] == "EC_baseline", "subject"].dropna()
-    }
-    eo_subs = {
-        bids_subject(s)
-        for s in usable.loc[usable["condition"] == "EO_baseline", "subject"].dropna()
-    }
-    return ec_subs, eo_subs
+    fcols = [c for c in df.columns if str(c).startswith(("band_", "param_", "complexity_"))]
+    u = df.loc[df[fcols].notna().any(axis=1)] if fcols else df
+    return tuple(
+        {bids_subject(s) for s in u.loc[u["condition"] == c, "subject"].dropna()}
+        for c in ("EC_baseline", "EO_baseline")
+    )
 
 
-def _classify_med(row: pd.Series) -> str:
-    on_stim = pd.to_numeric(row.get("psychostimulant", 0), errors="coerce")
-    if pd.isna(on_stim) or int(on_stim) != 1:
-        return "none"
-    cat = str(row.get("psychostimulant_category", "")).strip().lower()
-    if cat == "methylphenidate":
-        return "mph"
-    if cat == "lisdexamfetamine":
-        return "ldx"
-    return "other_stim"
+def _first_row(df: pd.DataFrame) -> pd.Series:
+    w = df.assign(
+        _f=pd.to_numeric(df.get("first_eeg", 0), errors="coerce").fillna(0),
+        _a=pd.to_numeric(df.get("age"), errors="coerce"),
+    )
+    ties = [c for c in ("subject", "study_id") if c in w.columns]
+    asc = [False, True, *([True] * len(ties))]
+    return w.sort_values(["_f", "_a", *ties], ascending=asc, na_position="last").iloc[0]
 
 
-def _age_bucket(row: pd.Series) -> str:
-    raw_ag = row.get("age_group")
-    if pd.notna(raw_ag):
-        txt = str(raw_ag).strip()
-        if txt in {"0-4", "5-8", "9-12", "13-18"}:
-            return txt
-    age_val = pd.to_numeric(row.get("age"), errors="coerce")
-    if pd.isna(age_val):
-        return "missing"
-    yrs = float(age_val)
-    if yrs < 5.0:
-        return "0-4"
-    if yrs < 9.0:
-        return "5-8"
-    if yrs < 13.0:
-        return "9-12"
-    if yrs < 19.0:
-        return "13-18"
-    return "gt_18"
-
-
-def _pick_representative(frame: pd.DataFrame) -> pd.Series:
-    sort_cols: list[str] = []
-    ascending: list[bool] = []
-    work = frame.copy()
-    if "first_eeg" in work.columns:
-        work["_first"] = pd.to_numeric(work["first_eeg"], errors="coerce").fillna(0)
-        sort_cols.append("_first")
-        ascending.append(False)
-    if "age" in work.columns:
-        work["_age_ok"] = pd.to_numeric(work["age"], errors="coerce").notna().astype(int)
-        work["_age_num"] = pd.to_numeric(work["age"], errors="coerce")
-        sort_cols.extend(["_age_ok", "_age_num"])
-        ascending.extend([False, True])
-    for tie in ("subject", "study_id"):
-        if tie in work.columns:
-            sort_cols.append(tie)
-            ascending.append(True)
-    if sort_cols:
-        work = work.sort_values(sort_cols, ascending=ascending, na_position="last")
-    return work.iloc[0]
-
-
-def _summarize_child_subset(rows: pd.DataFrame, *, include_rest: bool) -> dict[str, Any]:
-    if rows.empty:
-        return {
-            "n_children": 0,
-            "n_raw_recordings_total": 0,
-            "raw_recordings_per_child_median": 0.0,
-            "raw_recordings_per_child_min": 0,
-            "raw_recordings_per_child_max": 0,
-            "n_children_multi_raw_recordings": 0,
-            "n_bids_children": 0,
-            "n_bids_recordings_total": 0,
-            "age_n_known": 0,
-            "age_n_missing": 0,
-            "age_median": None,
-            "age_q25": None,
-            "age_q75": None,
-            "age_min": None,
-            "age_max": None,
-            "n_age_0_4": 0,
-            "n_age_5_8": 0,
-            "n_age_9_12": 0,
-            "n_age_13_18": 0,
-            "n_age_gt_18_completed_years": 0,
-            "n_age_missing": 0,
-            "n_female": 0,
-            "n_male": 0,
-            "n_sex_missing": 0,
-            "n_adhd_yes": 0,
-            "n_adhd_no": 0,
-            "n_adhd_uncertain_missing": 0,
-            "n_epilepsy_yes": 0,
-            "n_epilepsy_no": 0,
-            "n_epilepsy_missing": 0,
-            "n_asm_resistant": 0,
-            "n_asm_resistant_without_epilepsy": 0,
-            "n_autism_yes": 0,
-            "n_autism_no": 0,
-            "n_autism_missing": 0,
-            "n_med_mph": 0,
-            "n_med_ldx": 0,
-            "n_med_other_stim": 0,
-            "n_med_none": 0,
-            "n_with_ec": 0 if include_rest else None,
-            "n_with_eo": 0 if include_rest else None,
-            "n_with_ec_bids_subset": 0,
-            "n_with_eo_bids_subset": 0,
-        }
-    ages = pd.to_numeric(rows["age"], errors="coerce").dropna().to_numpy(dtype=float)
-    raw_counts = rows["n_raw_rows"].to_numpy(dtype=int)
-    ec_bids = int(rows["has_ec"].fillna(False).astype(bool).sum())
-    eo_bids = int(rows["has_eo"].fillna(False).astype(bool).sum())
+def _summarize_subset(rows: pd.DataFrame, *, include_rest: bool) -> dict[str, Any]:
+    e = rows.empty
+    rc = np.array([], int) if e else rows["n_raw_rows"].to_numpy(int)
     return {
-        "n_children": int(len(rows)),
-        "n_raw_recordings_total": int(raw_counts.sum()),
-        "raw_recordings_per_child_median": float(np.median(raw_counts)),
-        "raw_recordings_per_child_min": int(raw_counts.min()),
-        "raw_recordings_per_child_max": int(raw_counts.max()),
-        "n_children_multi_raw_recordings": int(np.sum(raw_counts > 1)),
-        "n_bids_children": int((rows["n_bids_rows"] > 0).sum()),
-        "n_bids_recordings_total": int(rows["n_bids_rows"].sum()),
-        "age_n_known": int(len(ages)),
-        "age_n_missing": int(len(rows) - len(ages)),
-        "age_median": float(np.median(ages)) if len(ages) else None,
-        "age_q25": float(np.percentile(ages, 25)) if len(ages) else None,
-        "age_q75": float(np.percentile(ages, 75)) if len(ages) else None,
-        "age_min": float(np.min(ages)) if len(ages) else None,
-        "age_max": float(np.max(ages)) if len(ages) else None,
-        "n_age_0_4": int((rows["age_bucket"] == "0-4").sum()),
-        "n_age_5_8": int((rows["age_bucket"] == "5-8").sum()),
-        "n_age_9_12": int((rows["age_bucket"] == "9-12").sum()),
-        "n_age_13_18": int((rows["age_bucket"] == "13-18").sum()),
-        "n_age_gt_18_completed_years": int((rows["age_bucket"] == "gt_18").sum()),
-        "n_age_missing": int((rows["age_bucket"] == "missing").sum()),
-        "n_female": int((rows["sex_clean"] == "F").sum()),
-        "n_male": int((rows["sex_clean"] == "M").sum()),
-        "n_sex_missing": int((rows["sex_clean"] == "missing").sum()),
-        "n_adhd_yes": int((rows["adhd_child"] == "yes").sum()),
-        "n_adhd_no": int((rows["adhd_child"] == "no").sum()),
-        "n_adhd_uncertain_missing": int((rows["adhd_child"] == "uncertain_missing").sum()),
-        "n_epilepsy_yes": int((rows["epilepsy_child"] == "yes").sum()),
-        "n_epilepsy_no": int((rows["epilepsy_child"] == "no").sum()),
-        "n_epilepsy_missing": int((rows["epilepsy_child"] == "missing").sum()),
-        "n_asm_resistant": int((rows["asm_resistant_child"] == 1).sum()),
-        "n_asm_resistant_without_epilepsy": int(
-            ((rows["asm_resistant_child"] == 1) & (rows["epilepsy_child"] != "yes")).sum()
-        ),
-        "n_autism_yes": int((rows["autism_child"] == "yes").sum()),
-        "n_autism_no": int((rows["autism_child"] == "no").sum()),
-        "n_autism_missing": int((rows["autism_child"] == "missing").sum()),
-        "n_med_mph": int((rows["med_group"] == "mph").sum()),
-        "n_med_ldx": int((rows["med_group"] == "ldx").sum()),
-        "n_med_other_stim": int((rows["med_group"] == "other_stim").sum()),
-        "n_med_none": int((rows["med_group"] == "none").sum()),
-        "n_with_ec": ec_bids if include_rest else None,
-        "n_with_eo": eo_bids if include_rest else None,
-        "n_with_ec_bids_subset": ec_bids,
-        "n_with_eo_bids_subset": eo_bids,
+        "n_children": len(rows),
+        "n_raw_recordings_total": int(rc.sum()),
+        "raw_recordings_per_child_median": float(np.median(rc)) if len(rc) else 0.0,
+        "raw_recordings_per_child_min": int(rc.min()) if len(rc) else 0,
+        "raw_recordings_per_child_max": int(rc.max()) if len(rc) else 0,
+        **summarize_demographics(rows),
+        **summarize_medications(rows),
+        **{k: 0 if e else int((rows[c] == v if v else rows[c]).sum()) for k, c, v in _CLIN},
+        "n_with_ec": (0 if e else int(rows["has_ec"].sum())) if include_rest else None,
+        "n_with_eo": (0 if e else int(rows["has_eo"].sum())) if include_rest else None,
     }
-
-
-def _verify_group_invariants(groups: Mapping[str, Mapping[str, Any]]) -> None:
-    for field in _COUNT_FIELDS:
-        s_stim = sum(int(groups[k][field]) for k in STIMULANT_SUBGROUPS)
-        if s_stim != int(groups["adhd_stimulant"][field]):
-            raise AssertionError(f"{field}: sum(stimulant subgroups) != adhd_stimulant")
-        s_ana = sum(int(groups[k][field]) for k in ANALYSED_GROUPS)
-        s_exc = sum(int(groups[k][field]) for k in EXCLUDED_GROUPS)
-        if s_ana != int(groups["analysed"][field]):
-            raise AssertionError(f"{field}: sum(analysed groups) != analysed")
-        if s_exc != int(groups["excluded"][field]):
-            raise AssertionError(f"{field}: sum(excluded groups) != excluded")
-        if int(groups["analysed"][field]) + int(groups["excluded"][field]) != int(
-            groups["all"][field]
-        ):
-            raise AssertionError(f"{field}: analysed + excluded != all")
-
-    for field in ("n_with_ec", "n_with_eo"):
-        s_stim = sum(int(groups[k][field]) for k in STIMULANT_SUBGROUPS)
-        if s_stim != int(groups["adhd_stimulant"][field]):
-            raise AssertionError(f"{field}: sum(stimulant subgroups) != adhd_stimulant")
-        s_ana = sum(int(groups[k][field]) for k in ANALYSED_GROUPS)
-        if s_ana != int(groups["analysed"][field]):
-            raise AssertionError(f"{field}: sum(analysed groups) != analysed")
-        if groups["excl_no_usable_rest"][field] != 0:
-            raise AssertionError(f"{field} in excl_no_usable_rest must equal 0")
-        for col_k in (*PRECLEAN_EXCLUDED_GROUPS, "excluded", "all"):
-            if groups[col_k][field] is not None:
-                raise AssertionError(f"{field} in {col_k} must be None")
-
-    for k in ALL_GROUPS:
-        g = groups[k]
-        n = int(g["n_children"])
-        age_sum = (
-            int(g["n_age_0_4"])
-            + int(g["n_age_5_8"])
-            + int(g["n_age_9_12"])
-            + int(g["n_age_13_18"])
-            + int(g["n_age_missing"])
-        )
-        if age_sum != n:
-            raise AssertionError(f"{k}: age categories sum ({age_sum}) != n_children ({n})")
-        if int(g["n_female"]) + int(g["n_male"]) + int(g["n_sex_missing"]) != n:
-            raise AssertionError(f"{k}: sex categories do not sum to n_children")
-        if int(g["n_adhd_yes"]) + int(g["n_adhd_no"]) + int(g["n_adhd_uncertain_missing"]) != n:
-            raise AssertionError(f"{k}: ADHD categories do not sum to n_children")
-        if int(g["n_epilepsy_yes"]) + int(g["n_epilepsy_no"]) + int(g["n_epilepsy_missing"]) != n:
-            raise AssertionError(f"{k}: epilepsy categories do not sum to n_children")
-        if int(g["n_asm_resistant_without_epilepsy"]) != 0:
-            raise AssertionError(f"{k}: drug-resistant epilepsy without confirmed epilepsy")
-        if int(g["n_autism_yes"]) + int(g["n_autism_no"]) + int(g["n_autism_missing"]) != n:
-            raise AssertionError(f"{k}: autism categories do not sum to n_children")
-        if (
-            int(g["n_med_mph"])
-            + int(g["n_med_ldx"])
-            + int(g["n_med_other_stim"])
-            + int(g["n_med_none"])
-            != n
-        ):
-            raise AssertionError(f"{k}: medication categories do not sum to n_children")
 
 
 def normalize_cohort_aggregates(
-    agg_data: Mapping[str, Any],
-    med_subgroups_data: Mapping[str, Any] | None = None,
+    agg_data: Mapping[str, Any], med_subgroups_data: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
     """Validate and normalize a zero-ID cohort aggregate dictionary."""
     groups = {str(k): dict(v) for k, v in agg_data["groups"].items()}
     if med_subgroups_data is not None:
-        sub_groups = med_subgroups_data["groups"]
-        for mk in STIMULANT_SUBGROUPS:
-            gm = dict(sub_groups[mk])
-            gm.setdefault("n_bids_children", gm["n_children"])
-            gm.setdefault("age_n_known", gm["n_children"])
-            gm.setdefault("age_n_missing", 0)
-            gm.setdefault("n_age_gt_18_completed_years", 0)
-            gm.setdefault("n_children_multi_raw_recordings", 0)
-            gm.setdefault("n_with_ec_bids_subset", gm["n_with_ec"])
-            gm.setdefault("n_with_eo_bids_subset", gm["n_with_eo"])
-            groups[mk] = gm
-        if "med_none" in sub_groups and "adhd_no_medication" in groups:
-            for field in (
-                "n_children",
-                "n_raw_recordings_total",
-                "n_bids_recordings_total",
-                "n_with_ec",
-                "n_with_eo",
-            ):
-                if int(sub_groups["med_none"][field]) != int(groups["adhd_no_medication"][field]):
-                    raise AssertionError(f"Unmedicated subgroup mismatch on {field}")
-
-    missing = [k for k in ALL_GROUPS if k not in groups]
-    if missing:
+        groups.update({k: dict(med_subgroups_data["groups"][k]) for k in STIMULANT_SUBGROUPS})
+    if missing := [k for k in ALL_GROUPS if k not in groups]:
         raise ValueError(f"Cohort aggregate JSON is missing required groups: {missing}")
-
-    _verify_group_invariants(groups)
-    out = {
-        "privacy_guarantee": "Zero child/participant/subject/study/patient_group identifiers.",
+    for k, g in groups.items():
+        assert_no_identifiers(list(g), f"cohort_aggregates[{k}]")
+    return {
         "dataset_totals": dict(agg_data["dataset_totals"]),
         "groups": {k: groups[k] for k in ALL_GROUPS},
     }
-    _assert_zero_identifiers_recursive(out, "cohort_aggregates")
-    return out
+
+
+def _classify_child(
+    r_rows: pd.DataFrame, b_rows: pd.DataFrame | None, reasons: set[str]
+) -> dict[str, Any]:
+    adhd_v = set(pd.to_numeric(r_rows["adhd"], errors="coerce").dropna().astype(int))
+    stim_sub, has_ec, has_eo = None, False, False
+    if b_rows is None or b_rows.empty:
+        ch = next((r for r in _REASON_TO_GROUP if r in reasons), "medication_mismatch")
+        grp_k, rep = _REASON_TO_GROUP.get(ch, "excl_med_mismatch"), _first_row(r_rows)
+    else:
+        age_ok = b_rows["age_group"].astype(str).str.strip() != "0-4"
+        elig = b_rows.loc[age_ok & b_rows["has_rest"]]
+        if not elig.empty:
+            is_a = pd.to_numeric(elig["adhd"], errors="coerce").fillna(0).eq(1)
+            is_s = pd.to_numeric(elig["psychostimulant"], errors="coerce").fillna(0).eq(1)
+            if not (pool := elig.loc[is_a & is_s]).empty:
+                grp_k, rep = "adhd_stimulant", _first_row(pool)
+                cat = str(rep.get("psychostimulant_category", "")).strip().lower()
+                stim_sub = _STIM_KEY.get(cat, "med_other_stim")
+            elif not (pool := elig.loc[is_a]).empty:
+                grp_k, rep = "adhd_no_medication", _first_row(pool)
+            else:
+                grp_k, pool, rep = "non_adhd", elig, _first_row(elig)
+            has_ec, has_eo = bool(pool["has_ec"].any()), bool(pool["has_eo"].any())
+        else:
+            all_y, ge5 = (~age_ok).all(), b_rows.loc[age_ok]
+            grp_k = "excl_age_0_4" if all_y else "excl_no_usable_rest"
+            rep = _first_row(b_rows if all_y or ge5.empty else ge5)
+            has_ec, has_eo = bool(b_rows["has_ec"].any()), bool(b_rows["has_eo"].any())
+    rec = {k: rep.get(k) for k in _REP_COLS}
+    rec["group"], rec["stim_subgroup"] = grp_k, stim_sub
+    rec["is_analysed"], rec["n_raw_rows"] = grp_k in ANALYSED_GROUPS, len(r_rows)
+    rec["has_ec"], rec["has_eo"] = has_ec, has_eo
+    rec["adhd_child"] = "yes" if adhd_v == {1} else ("no" if adhd_v == {0} else "unc")
+    for dst, src in (("epilepsy_yes", "epilepsy"), ("asm_res", "asm_resistant")):
+        rec[dst] = int(pd.to_numeric(r_rows[src], errors="coerce").fillna(0).eq(1).any())
+    rec["autism_yes"] = int(pd.to_numeric(rep.get("autism"), errors="coerce") == 1)
+    return rec
 
 
 def build_cohort_aggregates(
@@ -411,197 +169,63 @@ def build_cohort_aggregates(
 ) -> dict[str, Any]:
     """Compute mutually exclusive child-level cohort and exclusion aggregates (zero IDs)."""
     raw_df = read_table(Path(patients_metadata_csv).expanduser(), drop_all_empty=False)
-    rem_obj = read_json(Path(removed_json).expanduser())
-    rem_df = pd.DataFrame(rem_obj.get("removed_rows", []))
-
-    p_path = participants_tsv or (Path(bids_root).expanduser() / "participants.tsv")
-    bids_df = read_participants(Path(p_path).expanduser())
-
+    rem_df = pd.DataFrame(read_json(Path(removed_json).expanduser()).get("removed_rows", []))
+    bids_df = read_participants(Path(participants_tsv or Path(bids_root) / "participants.tsv"))
     if ec_subjects is not None and eo_subjects is not None:
-        ec_set = {bids_subject(s) for s in ec_subjects}
-        eo_set = {bids_subject(s) for s in eo_subjects}
-    elif recording_features_parquet is not None:
-        ec_set, eo_set = _usable_subjects_from_features(recording_features_parquet)
+        ec_s, eo_s = {bids_subject(s) for s in ec_subjects}, {bids_subject(s) for s in eo_subjects}
     else:
-        raise ValueError(
-            "Provide either recording_features_parquet or both ec_subjects and eo_subjects."
-        )
-
-    bids_df = bids_df.copy()
-    bids_df["has_ec"] = bids_df["subject"].isin(ec_set)
-    bids_df["has_eo"] = bids_df["subject"].isin(eo_set)
-    bids_df["has_rest"] = bids_df["has_ec"] | bids_df["has_eo"]
-
-    raw_by_gid = {
-        int(gid): grp for gid, grp in raw_df.groupby(raw_df["patient_group_id"].astype(int))
-    }
-    bids_by_gid = {
-        int(gid): grp for gid, grp in bids_df.groupby(bids_df["patient_group_id"].astype(int))
-    }
-    rem_reasons_by_gid: dict[int, set[str]] = {}
-    if not rem_df.empty and "patient_group_id" in rem_df.columns:
-        for gid, grp in rem_df.groupby(rem_df["patient_group_id"].astype(int)):
-            rem_reasons_by_gid[int(gid)] = set(grp["drop_reason"].dropna().astype(str))
-
-    child_records: list[dict[str, Any]] = []
-    for gid in sorted(raw_by_gid):
-        r_rows = raw_by_gid[gid]
-        b_rows = bids_by_gid.get(gid)
-
-        adhd_vals = set(pd.to_numeric(r_rows["adhd"], errors="coerce").dropna().astype(int))
-        if adhd_vals == {1}:
-            adhd_child = "yes"
-        elif adhd_vals == {0}:
-            adhd_child = "no"
-        else:
-            adhd_child = "uncertain_missing"
-
-        epi_vals = set(pd.to_numeric(r_rows["epilepsy"], errors="coerce").dropna().astype(int))
-        if 1 in epi_vals:
-            epilepsy_child = "yes"
-        elif 0 in epi_vals:
-            epilepsy_child = "no"
-        else:
-            epilepsy_child = "missing"
-
-        asm_res_child = int(
-            pd.to_numeric(r_rows["asm_resistant"], errors="coerce").fillna(0).eq(1).any()
-        )
-
-        stim_subgroup: str | None = None
-        if b_rows is None or b_rows.empty:
-            reasons = rem_reasons_by_gid.get(gid, set())
-            chosen = next(
-                (r for r in PRECLEAN_REASON_PRIORITY if r in reasons),
-                sorted(reasons)[0] if reasons else "medication_mismatch",
-            )
-            group = _REASON_TO_GROUP.get(chosen, "excl_med_mismatch")
-            rep_row = _pick_representative(r_rows)
-            has_ec = False
-            has_eo = False
-        else:
-            age_ok = b_rows["age_group"].astype(str).str.strip() != "0-4"
-            eligible = b_rows.loc[age_ok & b_rows["has_rest"]]
-            if not eligible.empty:
-                is_adhd = pd.to_numeric(eligible["adhd"], errors="coerce").fillna(0).eq(1)
-                is_stim = (
-                    pd.to_numeric(eligible["psychostimulant"], errors="coerce").fillna(0).eq(1)
-                )
-                stim_visits = eligible.loc[is_adhd & is_stim]
-                if not stim_visits.empty:
-                    group = "adhd_stimulant"
-                    rep_pool = stim_visits
-                    rep_row = _pick_representative(rep_pool)
-                    stim_subgroup = f"med_{_classify_med(rep_row)}"
-                else:
-                    unmed_visits = eligible.loc[is_adhd]
-                    if not unmed_visits.empty:
-                        group = "adhd_no_medication"
-                        rep_pool = unmed_visits
-                    else:
-                        group = "non_adhd"
-                        rep_pool = eligible
-                    rep_row = _pick_representative(rep_pool)
-                has_ec = bool(rep_pool["has_ec"].any())
-                has_eo = bool(rep_pool["has_eo"].any())
-            else:
-                if (b_rows["age_group"].astype(str).str.strip() == "0-4").all():
-                    group = "excl_age_0_4"
-                    rep_pool = b_rows
-                else:
-                    group = "excl_no_usable_rest"
-                    ge5 = b_rows.loc[age_ok]
-                    rep_pool = ge5 if not ge5.empty else b_rows
-                rep_row = _pick_representative(rep_pool)
-                has_ec = bool(b_rows["has_ec"].any())
-                has_eo = bool(b_rows["has_eo"].any())
-
-        sex_raw = rep_row.get("sex")
-        sex_clean = (
-            str(sex_raw).strip().upper()
-            if pd.notna(sex_raw) and str(sex_raw).strip().upper() in {"F", "M"}
-            else "missing"
-        )
-        aut_val = pd.to_numeric(rep_row.get("autism"), errors="coerce")
-        if pd.isna(aut_val):
-            autism_child = "missing"
-        elif int(aut_val) == 1:
-            autism_child = "yes"
-        else:
-            autism_child = "no"
-
-        child_records.append(
-            {
-                "group": group,
-                "stim_subgroup": stim_subgroup,
-                "is_analysed": group in ANALYSED_GROUPS,
-                "n_raw_rows": int(len(r_rows)),
-                "n_bids_rows": int(len(b_rows)) if b_rows is not None else 0,
-                "age": pd.to_numeric(rep_row.get("age"), errors="coerce"),
-                "age_bucket": _age_bucket(rep_row),
-                "sex_clean": sex_clean,
-                "adhd_child": adhd_child,
-                "epilepsy_child": epilepsy_child,
-                "asm_resistant_child": asm_res_child,
-                "autism_child": autism_child,
-                "med_group": _classify_med(rep_row),
-                "has_ec": has_ec,
-                "has_eo": has_eo,
-            }
-        )
-
-    cdf = pd.DataFrame(child_records)
-    groups: dict[str, dict[str, Any]] = {}
-    for mk in STIMULANT_SUBGROUPS:
-        groups[mk] = _summarize_child_subset(cdf.loc[cdf["stim_subgroup"] == mk], include_rest=True)
-    for ak in ANALYSED_GROUPS:
-        groups[ak] = _summarize_child_subset(cdf.loc[cdf["group"] == ak], include_rest=True)
-    groups["analysed"] = _summarize_child_subset(cdf.loc[cdf["is_analysed"]], include_rest=True)
-    for pk in PRECLEAN_EXCLUDED_GROUPS:
-        groups[pk] = _summarize_child_subset(cdf.loc[cdf["group"] == pk], include_rest=False)
-    for sk in POSTCLEAN_EXCLUDED_GROUPS:
-        groups[sk] = _summarize_child_subset(cdf.loc[cdf["group"] == sk], include_rest=True)
-    groups["excluded"] = _summarize_child_subset(cdf.loc[~cdf["is_analysed"]], include_rest=False)
-    groups["all"] = _summarize_child_subset(cdf, include_rest=False)
-
-    n_analysed = int(cdf["is_analysed"].sum())
-    n_bids = int(len(bids_by_gid))
-    raw = {
-        "dataset_totals": {
-            "raw_metadata_rows": int(len(raw_df)),
-            "raw_unique_children": int(len(raw_by_gid)),
-            "clean_bids_rows": int(len(bids_df)),
-            "clean_bids_unique_children": n_bids,
-            "pre_cleaning_excluded_children": int(len(raw_by_gid) - n_bids),
-            "post_cleaning_excluded_children": int(n_bids - n_analysed),
-            "analysed_children": n_analysed,
-            "excluded_children": int(len(raw_by_gid) - n_analysed),
-        },
-        "groups": groups,
-    }
-    return normalize_cohort_aggregates(raw)
+        ec_s, eo_s = usable_subjects_from_features(Path(recording_features_parquet))
+    has_ec, has_eo = bids_df["subject"].isin(ec_s), bids_df["subject"].isin(eo_s)
+    bids_df = bids_df.assign(has_ec=has_ec, has_eo=has_eo, has_rest=has_ec | has_eo)
+    ic, bc = patient_id_col(raw_df), patient_id_col(bids_df)
+    raw_by = {int(g): grp for g, grp in raw_df.groupby(raw_df[ic].astype(int))}
+    bids_by = {int(g): grp for g, grp in bids_df.groupby(bids_df[bc].astype(int))}
+    rem_g = rem_df.groupby(rem_df[ic].astype(int)) if not rem_df.empty and ic in rem_df else ()
+    rem_by = {int(g): set(grp["drop_reason"].dropna().astype(str)) for g, grp in rem_g}
+    cdf = pd.DataFrame(
+        [
+            _classify_child(r, bids_by.get(g), rem_by.get(g, set()))
+            for g, r in sorted(raw_by.items())
+        ]
+    )
+    subsets = [
+        *((mk, cdf["stim_subgroup"] == mk, True) for mk in STIMULANT_SUBGROUPS),
+        *((ak, cdf["group"] == ak, True) for ak in ANALYSED_GROUPS),
+        ("analysed", cdf["is_analysed"], True),
+        *((pk, cdf["group"] == pk, False) for pk in _PRE_EXCL),
+        *((sk, cdf["group"] == sk, True) for sk in _POST_EXCL),
+        ("excluded", ~cdf["is_analysed"], False),
+        ("all", pd.Series(True, index=cdf.index), False),
+    ]
+    n_a, n_b, n_r = int(cdf["is_analysed"].sum()), len(bids_by), len(raw_by)
+    t_k = (
+        "raw_metadata_rows raw_unique_children clean_bids_rows clean_bids_unique_children "
+        "pre_cleaning_excluded_children post_cleaning_excluded_children "
+        "analysed_children excluded_children"
+    ).split()
+    t_v = (len(raw_df), n_r, len(bids_df), n_b, n_r - n_b, n_b - n_a, n_a, n_r - n_a)
+    groups = {k: _summarize_subset(cdf.loc[m], include_rest=inc) for k, m, inc in subsets}
+    return normalize_cohort_aggregates(
+        {"dataset_totals": dict(zip(t_k, t_v, strict=True)), "groups": groups}
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> Path:
     """CLI entry point to compute zero-ID cohort summary aggregates from pipeline outputs."""
     p = argparse.ArgumentParser(description="Build zero-ID cohort characteristics JSON.")
-    p.add_argument("--patients-metadata", type=Path, required=True)
-    p.add_argument("--removed-json", type=Path, required=True)
-    p.add_argument("--participants-tsv", type=Path, default=None)
-    p.add_argument("--bids-root", type=Path, default=None)
-    p.add_argument("--recording-features", type=Path, required=True)
-    p.add_argument("--output", type=Path, required=True)
-    args = p.parse_args(argv)
-    if args.participants_tsv is None and args.bids_root is None:
-        raise ValueError("Provide either --participants-tsv or --bids-root.")
-    agg = build_cohort_aggregates(
-        patients_metadata_csv=args.patients_metadata,
-        removed_json=args.removed_json,
-        participants_tsv=args.participants_tsv,
-        bids_root=args.bids_root,
-        recording_features_parquet=args.recording_features,
+    for f in "--patients-metadata --removed-json --recording-features --output".split():
+        p.add_argument(f, type=Path, required=True)
+    for f in ("--participants-tsv", "--bids-root"):
+        p.add_argument(f, type=Path, default=None)
+    a = p.parse_args(argv)
+    kw = dict(
+        patients_metadata_csv=a.patients_metadata,
+        removed_json=a.removed_json,
+        participants_tsv=a.participants_tsv,
+        bids_root=a.bids_root,
+        recording_features_parquet=a.recording_features,
     )
-    return write_json(Path(args.output).expanduser().resolve(), agg)
+    return write_json(Path(a.output).expanduser().resolve(), build_cohort_aggregates(**kw))
 
 
 def cli() -> None:

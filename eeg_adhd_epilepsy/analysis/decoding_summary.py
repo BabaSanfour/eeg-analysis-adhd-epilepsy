@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from coco_pipe.decoding import safe_group_n_splits
-from coco_pipe.io import read_json, read_table, write_json
+from coco_pipe.io import read_json, read_table, save_npz, write_json
 from coco_pipe.utils import permute_labels_within_strata, resolve_n_jobs, run_task_batch
 from scipy.stats import rankdata
 from sklearn.model_selection import StratifiedGroupKFold
@@ -23,9 +23,13 @@ from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     child_multiclass_scores,
     child_scores,
     multiclass_ovr_auc,
+    proba_columns,
     ranked_auc,
 )
+from eeg_adhd_epilepsy.io import write_table
 from eeg_adhd_epilepsy.io.bids import read_participants
+from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
+from eeg_adhd_epilepsy.reports._common import load_decoding_labels
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = [
@@ -75,11 +79,6 @@ _ID_COLS = frozenset(
         "study_id",
     }
 )
-_SCOPE_LABELS = {
-    "EC_baseline": "Eyes closed",
-    "EO_baseline": "Eyes open",
-    "pooled": "Both eye states",
-}
 
 
 def assert_no_identifiers(keys: Sequence[str], context: str) -> None:
@@ -116,36 +115,26 @@ def compute_multiclass_ovr_null_curve(
     seed: int = 20261215,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Empirical 2.5th/97.5th percentiles of macro OvR AUC smoothed on the log-log scale."""
-    grid = np.asarray(n_grid, dtype=float)
-    share_arr = np.asarray(shares, dtype=float)
-    share_arr = share_arr / share_arr.sum()
-    n_cls = len(share_arr)
-    rng = np.random.default_rng(seed)
-    lo_raw = np.empty(len(grid), dtype=float)
-    hi_raw = np.empty(len(grid), dtype=float)
+    grid, sh = np.asarray(n_grid, float), np.asarray(shares, float)
+    sh = sh / sh.sum()
+    n_cls, rng = len(sh), np.random.default_rng(seed)
+    lo_raw, hi_raw = np.empty(len(grid)), np.empty(len(grid))
     for idx, n_val in enumerate(grid):
         n_tot = int(round(float(n_val)))
-        counts = [max(2, int(round(n_tot * float(sh)))) for sh in share_arr[:-1]]
+        counts = [max(2, int(round(n_tot * float(s)))) for s in sh[:-1]]
         counts.append(max(2, n_tot - sum(counts)))
         n_eff = sum(counts)
-        scores = rng.dirichlet(np.ones(n_cls, dtype=float), size=n_eff)
-        ranks = [rankdata(scores[:, c]) for c in range(n_cls)]
+        ranks = [rankdata(col) for col in rng.dirichlet(np.ones(n_cls), size=n_eff).T]
         perm = np.argsort(rng.random((n_shuffles, n_eff)), axis=1)
-        macro = np.zeros(n_shuffles, dtype=float)
-        offset = 0
+        macro, off = np.zeros(n_shuffles), 0
         for c_i, n_c in enumerate(counts):
-            sel = perm[:, offset : offset + n_c]
-            offset += n_c
-            macro += (ranks[c_i][sel].sum(axis=1) - n_c * (n_c + 1) * 0.5) / (n_c * (n_eff - n_c))
-        macro /= float(n_cls)
-        lo_raw[idx], hi_raw[idx] = np.percentile(macro, [2.5, 97.5])
-
-    hw_raw = 0.5 * (hi_raw - lo_raw)
-    log_n = np.log(grid)
-    coef = np.polyfit(log_n, np.log(hw_raw), deg=2)
-    hw_smooth = np.exp(np.polyval(coef, log_n))
-    max_resid = float(np.max(np.abs(hw_smooth - hw_raw)))
-    return 0.5 - hw_smooth, 0.5 + hw_smooth, max_resid
+            s_r = ranks[c_i][perm[:, off : off + n_c]].sum(axis=1)
+            macro += (s_r - n_c * (n_c + 1) * 0.5) / (n_c * (n_eff - n_c))
+            off += n_c
+        lo_raw[idx], hi_raw[idx] = np.percentile(macro / float(n_cls), [2.5, 97.5])
+    hw_raw, log_n = 0.5 * (hi_raw - lo_raw), np.log(grid)
+    hw_s = np.exp(np.polyval(np.polyfit(log_n, np.log(hw_raw), deg=2), log_n))
+    return 0.5 - hw_s, 0.5 + hw_s, float(np.max(np.abs(hw_s - hw_raw)))
 
 
 def eval_log_interp_bounds(
@@ -155,69 +144,52 @@ def eval_log_interp_bounds(
     grid_hi: Sequence[float] | np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Interpolate tabulated chance bounds linearly in ``log(N)``."""
-    gn = np.asarray(grid_n, dtype=float)
-    log_x = np.log(np.clip(np.asarray(n_arr, dtype=float), gn[0], gn[-1]))
-    log_g = np.log(gn)
-    return (
-        np.interp(log_x, log_g, np.asarray(grid_lo, dtype=float)),
-        np.interp(log_x, log_g, np.asarray(grid_hi, dtype=float)),
+    gn = np.asarray(grid_n, float)
+    lx, lg = np.log(np.clip(np.asarray(n_arr, float), gn[0], gn[-1])), np.log(gn)
+    return np.interp(lx, lg, np.asarray(grid_lo, float)), np.interp(
+        lx, lg, np.asarray(grid_hi, float)
     )
 
 
 def classify_curve_position(
-    n_children: np.ndarray,
-    aucs: np.ndarray,
-    *,
-    curve: Mapping[str, Any] | None = None,
+    n_children: np.ndarray, aucs: np.ndarray, *, curve: Mapping[str, Any] | None = None
 ) -> np.ndarray:
     """Classify analysis AUCs against analytical or precomputed empirical chance curves."""
     if curve is None:
         return classify_guessing_position(n_children, aucs)
     lo, hi = eval_log_interp_bounds(n_children, curve["grid_n"], curve["grid_lo"], curve["grid_hi"])
-    vals = np.asarray(aucs, dtype=float)
+    vals = np.asarray(aucs, float)
     return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
 
 
 def build_null_curves(
-    summaries: pd.DataFrame,
-    *,
-    n_points: int = 22,
-    n_shuffles: int = 4000,
-    seed: int = 20261215,
+    summaries: pd.DataFrame, *, n_points: int = 22, n_shuffles: int = 4000, seed: int = 20261215
 ) -> dict[str, dict[str, Any]]:
     """Precompute empirical macro OvR chance curves for any multiclass targets in *summaries*."""
-    curves: dict[str, dict[str, Any]] = {}
     if summaries.empty or "n_c2" not in summaries.columns:
-        return curves
-    multi = summaries.loc[summaries["n_c2"].notna()].copy()
-    if multi.empty:
-        return curves
-    grid_n = np.geomspace(12.0, 1000.0, n_points)
-    for target, grp in multi.groupby("target", sort=True):
-        obs_denom = grp["n_children"].to_numpy(dtype=float)
-        ok = obs_denom > 0
-        if not np.any(ok):
+        return {}
+    curves, grid_n = {}, np.geomspace(12.0, 1000.0, n_points)
+    for target, grp in summaries.loc[summaries["n_c2"].notna()].groupby("target", sort=True):
+        denom = grp["n_children"].to_numpy(float)
+        ok = denom > 0
+        raw = [
+            float(np.median(grp.loc[ok, c].to_numpy(float) / denom[ok]))
+            for c in ("n_neg", "n_pos", "n_c2")
+        ]
+        if not np.any(ok) or sum(raw) <= 0:
             continue
-        raw_shares = (
-            float(np.median(grp.loc[ok, "n_neg"].to_numpy(dtype=float) / obs_denom[ok])),
-            float(np.median(grp.loc[ok, "n_pos"].to_numpy(dtype=float) / obs_denom[ok])),
-            float(np.median(grp.loc[ok, "n_c2"].to_numpy(dtype=float) / obs_denom[ok])),
-        )
-        tot = sum(raw_shares)
-        if tot <= 0:
-            continue
-        shares = tuple(val / tot for val in raw_shares)
-        lo, hi, max_resid = compute_multiclass_ovr_null_curve(
+        shares = tuple(v / sum(raw) for v in raw)
+        lo, hi, resid = compute_multiclass_ovr_null_curve(
             grid_n, shares=shares, n_shuffles=n_shuffles, seed=seed
         )
         curves[str(target)] = {
             "kind": "empirical_ovr",
-            "shares": [float(s) for s in shares],
+            "shares": list(shares),
             "n_shuffles": int(n_shuffles),
-            "grid_n": [float(x) for x in grid_n],
-            "grid_lo": [float(x) for x in lo],
-            "grid_hi": [float(x) for x in hi],
-            "max_residual": float(max_resid),
+            "grid_n": grid_n.tolist(),
+            "grid_lo": lo.tolist(),
+            "grid_hi": hi.tolist(),
+            "max_residual": resid,
         }
     return curves
 
@@ -415,6 +387,9 @@ def summarize_histogram_group(
     }
 
 
+_BA_COLS = ("bal_acc_pct", "bal_acc_ci95_lo", "bal_acc_ci95_hi", "sens_pct", "spec_pct")
+
+
 def summarize_binary_cutoff_accuracy(
     y: np.ndarray,
     scores: np.ndarray,
@@ -425,61 +400,37 @@ def summarize_binary_cutoff_accuracy(
     seed: int = 0,
 ) -> dict[str, float]:
     """Fixed-cutoff sensitivity, specificity, balanced accuracy, and bootstrap 95% CI."""
-    y_arr = np.asarray(y, dtype=int)
-    s_arr = np.asarray(scores, dtype=float)
+    nan = float("nan")
+    y_arr, s_arr = np.asarray(y, int), np.asarray(scores, float)
     ok = np.isfinite(s_arr) & np.isin(y_arr, [0, 1])
     y_ok, s_ok = y_arr[ok], s_arr[ok]
-    if len(y_ok) == 0 or not np.any(y_ok == 1) or not np.any(y_ok == 0):
-        return {
-            "bal_acc_pct": float("nan"),
-            "bal_acc_ci95_lo": float("nan"),
-            "bal_acc_ci95_hi": float("nan"),
-            "sens_pct": float("nan"),
-            "spec_pct": float("nan"),
-        }
+    if not (np.any(y_ok == 1) and np.any(y_ok == 0)):
+        return dict.fromkeys(_BA_COLS, nan)
     pred = (s_ok >= threshold).astype(int)
-    sens = 100.0 * float(np.mean(pred[y_ok == 1] == 1))
-    spec = 100.0 * float(np.mean(pred[y_ok == 0] == 0))
-    bal_acc = 0.5 * (sens + spec)
-    if n_bootstrap <= 0:
-        return {
-            "bal_acc_pct": bal_acc,
-            "bal_acc_ci95_lo": float("nan"),
-            "bal_acc_ci95_hi": float("nan"),
-            "sens_pct": sens,
-            "spec_pct": spec,
-        }
-
-    unit_ids = np.asarray(groups)[ok] if groups is not None else np.arange(len(y_ok))
-    _, inv = np.unique(unit_ids, return_inverse=True)
-    n_units = int(inv.max()) + 1
-    is_pos = (y_ok == 1).astype(np.int64)
-    is_neg = (y_ok == 0).astype(np.int64)
-    unit_pos = np.bincount(inv, weights=is_pos, minlength=n_units)
-    unit_neg = np.bincount(inv, weights=is_neg, minlength=n_units)
-    unit_tp = np.bincount(inv, weights=is_pos * (pred == 1), minlength=n_units)
-    unit_tn = np.bincount(inv, weights=is_neg * (pred == 0), minlength=n_units)
-
-    rng = np.random.default_rng(seed)
-    boot_vals = np.full(n_bootstrap, np.nan, dtype=float)
-    for b in range(n_bootstrap):
-        picks = rng.integers(0, n_units, size=n_units)
-        mult = np.bincount(picks, minlength=n_units)
-        p_tot = float(np.sum(mult * unit_pos))
-        n_tot = float(np.sum(mult * unit_neg))
-        if p_tot > 0 and n_tot > 0:
-            tp_tot = float(np.sum(mult * unit_tp))
-            tn_tot = float(np.sum(mult * unit_tn))
-            boot_vals[b] = 50.0 * (tp_tot / p_tot + tn_tot / n_tot)
-    valid = boot_vals[np.isfinite(boot_vals)]
-    lo, hi = np.percentile(valid, [2.5, 97.5]) if len(valid) else (float("nan"), float("nan"))
-    return {
-        "bal_acc_pct": bal_acc,
-        "bal_acc_ci95_lo": float(lo),
-        "bal_acc_ci95_hi": float(hi),
-        "sens_pct": sens,
-        "spec_pct": spec,
-    }
+    sens, spec = (
+        100.0 * float(np.mean(pred[y_ok == 1] == 1)),
+        100.0 * float(np.mean(pred[y_ok == 0] == 0)),
+    )
+    lo = hi = nan
+    if n_bootstrap > 0:
+        uids = np.asarray(groups)[ok] if groups is not None else np.arange(len(y_ok))
+        _, inv = np.unique(uids, return_inverse=True)
+        n_u = int(inv.max()) + 1
+        pos, neg = (y_ok == 1).astype(np.int64), (y_ok == 0).astype(np.int64)
+        u_p, u_n = np.bincount(inv, pos, n_u), np.bincount(inv, neg, n_u)
+        u_tp, u_tn = (
+            np.bincount(inv, pos * (pred == 1), n_u),
+            np.bincount(inv, neg * (pred == 0), n_u),
+        )
+        rng, boot = np.random.default_rng(seed), []
+        for _ in range(n_bootstrap):
+            m = np.bincount(rng.integers(0, n_u, size=n_u), minlength=n_u)
+            pt, nt = float(m @ u_p), float(m @ u_n)
+            if pt > 0 and nt > 0:
+                boot.append(50.0 * (float(m @ u_tp) / pt + float(m @ u_tn) / nt))
+        if boot:
+            lo, hi = (float(v) for v in np.percentile(boot, [2.5, 97.5]))
+    return dict(zip(_BA_COLS, (0.5 * (sens + spec), lo, hi, sens, spec), strict=True))
 
 
 def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
@@ -520,17 +471,9 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
     y_all = np.asarray(data.coords["y"], dtype=int)
     y_b = y_all[fin]
     if data.ndim == 3:
-        n_classes = int(data.sizes["class"])
-        cls_counts = [int(np.sum(y_b == c)) for c in range(n_classes)]
-        n_pos, n_neg = cls_counts[1], cls_counts[0]
-        counts_label = "/".join(str(c) for c in cls_counts)
-        cutoff = {
-            "bal_acc_pct": float("nan"),
-            "bal_acc_ci95_lo": float("nan"),
-            "bal_acc_ci95_hi": float("nan"),
-            "sens_pct": float("nan"),
-            "spec_pct": float("nan"),
-        }
+        cls_c = [int(np.sum(y_b == c)) for c in range(int(data.sizes["class"]))]
+        n_pos, n_neg, counts_label = cls_c[1], cls_c[0], "/".join(map(str, cls_c))
+        cutoff = dict.fromkeys(_BA_COLS, float("nan"))
     else:
         n_pos, n_neg = int(np.sum(y_b == 1)), int(np.sum(y_b == 0))
         counts_label = f"{n_pos}/{n_neg}"
@@ -542,15 +485,11 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
             n_bootstrap=int(task.get("ba_n_bootstrap", 1000)),
             seed=seed,
         )
-    n_children_best = int(len(y_b))
-    default_sv = (
-        str(best["variant"])
-        if str(best["kind"]) == "descriptors"
+    is_single_v = (
+        str(best["kind"]) == "descriptors"
         and "variant" in meta_k
         and meta_k["variant"].nunique() == 1
-        else "all"
     )
-    search_variant = str(task.get("search_variant", default_sv))
     return {
         "cohort": str(best["cohort"]),
         "target": target_name,
@@ -558,10 +497,12 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
         "scope": str(best["scope"]),
         "kind": str(best["kind"]),
         "variant": str(best.get("variant", "")),
-        "search_variant": search_variant,
+        "search_variant": str(
+            task.get("search_variant", str(best["variant"]) if is_single_v else "all")
+        ),
         "n_analyses_total": int(len(meta)),
         "n_analyses_kept": int(len(meta_k)),
-        "n_children_best": n_children_best,
+        "n_children_best": len(y_b),
         "n_pos_best": n_pos,
         "n_neg_best": n_neg,
         "counts_label": counts_label,
@@ -604,23 +545,17 @@ def build_score_matrix(
         sub = preds_by_key.get((str(row["fit"]), str(row["model"])))
         if sub is None or sub.empty:
             continue
-        proba_cols = sorted(
-            (c for c in sub.columns if c.startswith("y_proba_")),
-            key=lambda c: int(c.rsplit("_", 1)[-1]),
-        )
-        if len(proba_cols) > 2:
-            cs = child_multiclass_scores(sub)
-            n_cls = max(n_cls, len(proba_cols))
-        else:
-            cs = child_scores(sub)
-        per_fit.append((cs, proba_cols if len(proba_cols) > 2 else None))
+        pcols = proba_columns(sub)
+        is_mc = len(pcols) > 2
+        cs = child_multiclass_scores(sub) if is_mc else child_scores(sub)
+        n_cls = max(n_cls, len(pcols)) if is_mc else n_cls
+        per_fit.append((cs, pcols if is_mc else None))
         fit_rows.append(dict(row))
         y_map.update(zip(cs["child"].astype(str), cs["y"].astype(int), strict=True))
         if matched:
-            grp_vals = sub["Group"]
             if "inference_unit" in sub.columns:
                 c_keys = sub["inference_unit"].astype(str)
-            elif (cs["child"].astype(str).str.contains("__", regex=False)).any():
+            elif cs["child"].astype(str).str.contains("__", regex=False).any():
                 c_keys = (
                     sub[child_column(sub)].astype(str)
                     + "__"
@@ -628,23 +563,18 @@ def build_score_matrix(
                 )
             else:
                 c_keys = sub[child_column(sub)].astype(str)
-            pair_map.update(zip(c_keys, grp_vals, strict=True))
+            pair_map.update(zip(c_keys, sub["Group"], strict=True))
     children = sorted(y_map)
     col_idx = {cid: i for i, cid in enumerate(children)}
-    if n_cls > 2:
-        mat = np.full((len(per_fit), len(children), n_cls), np.nan, dtype=np.float64)
-        for r_i, (cs, pcols) in enumerate(per_fit):
-            assert pcols is not None
-            c_idx = [col_idx[c] for c in cs["child"].astype(str)]
-            mat[r_i, c_idx, :] = cs[pcols].to_numpy(float)
-        dims: tuple[str, ...] = ("analysis", "child", "class")
-        n_fin = np.sum(np.all(np.isfinite(mat), axis=-1), axis=1)
-    else:
-        mat = np.full((len(per_fit), len(children)), np.nan, dtype=np.float64)
-        for r_i, (cs, _) in enumerate(per_fit):
-            mat[r_i, [col_idx[c] for c in cs["child"].astype(str)]] = cs["score"].to_numpy(float)
-        dims = ("analysis", "child")
-        n_fin = np.sum(np.isfinite(mat), axis=1)
+    shape = (len(per_fit), len(children), n_cls) if n_cls > 2 else (len(per_fit), len(children))
+    mat = np.full(shape, np.nan, dtype=np.float64)
+    for r_i, (cs, pcols) in enumerate(per_fit):
+        c_idx = [col_idx[c] for c in cs["child"].astype(str)]
+        mat[r_i, c_idx] = (
+            cs[pcols].to_numpy(float) if pcols is not None else cs["score"].to_numpy(float)
+        )
+    dims: tuple[str, ...] = ("analysis", "child", "class") if n_cls > 2 else ("analysis", "child")
+    n_fin = np.sum(np.all(np.isfinite(mat), axis=-1) if n_cls > 2 else np.isfinite(mat), axis=1)
     coords: dict[str, Any] = {"y": ("child", np.array([y_map[c] for c in children], np.int8))}
     if matched:
         coords[MATCH_PAIR_COL] = ("child", np.array([pair_map[c] for c in children]))
@@ -662,29 +592,21 @@ def build_analysis_summaries(
         sub = preds_by_key.get((str(row["fit"]), str(row["model"])))
         if sub is None or sub.empty:
             continue
-        proba_cols = sorted(
-            (col for col in sub.columns if col.startswith("y_proba_")),
-            key=lambda c: int(c.rsplit("_", 1)[-1]),
-        )
+        pcols = proba_columns(sub)
         base = {k: v for k, v in row.items() if k != "fit"}
-        if len(proba_cols) > 2:
+        if len(pcols) > 2:
             mc = child_multiclass_scores(sub)
-            y_mc = mc["y"].to_numpy(int)
-            p_mat = mc[proba_cols].to_numpy(float)
+            y_mc, p_mat = mc["y"].to_numpy(int), mc[pcols].to_numpy(float)
             ok = np.all(np.isfinite(p_mat), axis=1) & (y_mc >= 0)
-            y_ok, p_ok = y_mc[ok], p_mat[ok]
-            n_neg = int(np.sum(y_ok == 0))
-            n_pos = int(np.sum(y_ok == 1))
-            n_c2 = int(np.sum(y_ok == 2))
-            auc = multiclass_ovr_auc(p_ok, y_ok)
+            y_ok = y_mc[ok]
             rows.append(
                 {
                     **base,
-                    "n_children": int(len(y_ok)),
-                    "n_pos": n_pos,
-                    "n_neg": n_neg,
-                    "n_c2": n_c2,
-                    "child_auc": auc,
+                    "n_children": len(y_ok),
+                    "n_pos": int(np.sum(y_ok == 1)),
+                    "n_neg": int(np.sum(y_ok == 0)),
+                    "n_c2": int(np.sum(y_ok == 2)),
+                    "child_auc": multiclass_ovr_auc(p_mat[ok], y_ok),
                 }
             )
             continue
@@ -693,18 +615,17 @@ def build_analysis_summaries(
         ok = np.isfinite(sc) & np.isin(y, [0, 1])
         n_pos, n_neg = int(np.sum(y[ok] == 1)), int(np.sum(y[ok] == 0))
         auc = float(ranked_auc(sc[ok], y[ok])) if (n_pos and n_neg) else float("nan")
+        cc = cs["child"].astype(str)
         n_obs = n_pos + n_neg
-        child_col = cs["child"].astype(str)
-        if child_col.empty:
-            n_children = 0
-        elif child_col.str.contains("__", regex=False).any():
-            n_children = int(child_col.loc[ok].str.split("__").str[0].nunique())
-        else:
-            n_children = n_obs
+        n_ch = (
+            int(cc.loc[ok].str.split("__").str[0].nunique())
+            if not cc.empty and cc.str.contains("__", regex=False).any()
+            else n_obs
+        )
         rows.append(
             {
                 **base,
-                "n_children": n_children,
+                "n_children": n_ch,
                 "n_obs": n_obs,
                 "n_pos": n_pos,
                 "n_neg": n_neg,
@@ -717,16 +638,13 @@ def build_analysis_summaries(
         frame["guessing_position"] = classify_guessing_position(
             frame["n_children"].to_numpy(float), frame["child_auc"].to_numpy(float)
         )
-        curves = build_null_curves(frame)
-        if curves:
-            for tgt, curve in curves.items():
-                mask = frame["target"].astype(str) == tgt
-                if mask.any():
-                    frame.loc[mask, "guessing_position"] = classify_curve_position(
-                        frame.loc[mask, "n_children"].to_numpy(float),
-                        frame.loc[mask, "child_auc"].to_numpy(float),
-                        curve=curve,
-                    )
+        for tgt, curve in build_null_curves(frame).items():
+            m = frame["target"].astype(str) == tgt
+            frame.loc[m, "guessing_position"] = classify_curve_position(
+                frame.loc[m, "n_children"].to_numpy(float),
+                frame.loc[m, "child_auc"].to_numpy(float),
+                curve=curve,
+            )
     return frame
 
 
@@ -738,7 +656,11 @@ def build_cohort_counts(
     cohort_ids: Sequence[str],
 ) -> dict[str, Any]:
     """Build anonymous cohort exclusion counts, covariates, and UpSet overlap counts."""
-    id_col = "patient_group_id" if "patient_group_id" in participants_df else "participant_id"
+    id_col = (
+        patient_id_col(participants_df)
+        if "patient_group_id" in participants_df
+        else "participant_id"
+    )
     dedup = participants_df.drop_duplicates(subset=[id_col]).copy()
     dedup[id_col] = dedup[id_col].astype(str)
     sub = dedup.loc[dedup[id_col].isin(set(map(str, cohort_ids)))].copy()
@@ -798,7 +720,7 @@ def build_histogram_data(
         vec = data.to_numpy()[keys.index(str(best["best_analysis"]))]
         ok = np.isfinite(vec)
         labels, vals = np.asarray(data.coords["y"], dtype=int)[ok], vec[ok]
-        s_lbl = _SCOPE_LABELS.get(scope, scope)
+        s_lbl = load_decoding_labels()["scopes"].get(scope, scope)
         out[gkey] = {
             "group_key": gkey,
             "cohort": cohort,
@@ -848,41 +770,6 @@ def build_schematic_counts(
     }
 
 
-def _summarize_matrix_group(
-    mat_dir: Path,
-    preds_by_key: Mapping[tuple[str, str], pd.DataFrame],
-    grp: pd.DataFrame,
-    *,
-    coh: str,
-    tgt: str,
-    is_mat: bool,
-    sc: str,
-    kind: str,
-    search_variant: str,
-    n_shuffles: int,
-    seed: int,
-    summary_kwargs: Mapping[str, Any],
-) -> tuple[xr.DataArray, pd.DataFrame, dict[str, Any]]:
-    scores, meta = build_score_matrix(grp, preds_by_key, matched=is_mat)
-    assert_no_identifiers(meta.columns, "score_matrix_meta")
-    sv_suffix = "" if search_variant == "all" else f"__{search_variant}"
-    stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}{sv_suffix}"
-    npz_p = mat_dir / f"{stem}.npz"
-    meta.to_parquet(mat_dir / f"{stem}_meta.parquet", index=False)
-    extra = {MATCH_PAIR_COL: np.asarray(scores.coords[MATCH_PAIR_COL])} if is_mat else {}
-    s_arr, y_arr = scores.to_numpy().astype(float), np.asarray(scores.coords["y"], np.int8)
-    np.savez_compressed(npz_p, S=s_arr, y=y_arr, **extra)
-    n_s = n_shuffles if str(kind) == "descriptors" else 0
-    task = {
-        **summary_kwargs,
-        "npz_path": npz_p,
-        "n_shuffles": n_s,
-        "seed": seed,
-        "search_variant": search_variant,
-    }
-    return scores, meta, summarize_score_matrix(task)
-
-
 def build_decoding_figure_inputs(
     *,
     fits_parquet: Path,
@@ -911,46 +798,35 @@ def build_decoding_figure_inputs(
     summaries = build_analysis_summaries(succ, preds_by_key)
     matrices, chance_rows, n_shuf = {}, [], int(summary_kwargs.get("n_shuffles", 1000))
     cols = ["cohort", "target", "matched", "scope", "kind"]
-    split_set = set(split_variants_cohorts)
-    idx_counter = 0
+    split_set, idx = set(split_variants_cohorts), 0
     for (coh, tgt, mat, sc, kind), grp in succ.groupby(cols, sort=True):
         is_mat = bool(mat)
-        scores, meta, row_summary = _summarize_matrix_group(
-            mat_dir,
-            preds_by_key,
-            grp,
-            coh=str(coh),
-            tgt=str(tgt),
-            is_mat=is_mat,
-            sc=str(sc),
-            kind=str(kind),
-            search_variant="all",
-            n_shuffles=n_shuf,
-            seed=idx_counter,
-            summary_kwargs=summary_kwargs,
-        )
-        idx_counter += 1
-        chance_rows.append(row_summary)
-        if str(kind) == "descriptors":
-            matrices[(str(coh), str(tgt), is_mat, str(sc))] = (scores, meta)
+        sub_runs = [(grp, "all")]
         if str(coh) in split_set and str(kind) == "descriptors" and "variant" in grp:
-            for var_name, vgrp in grp.groupby("variant", sort=True):
-                _, _, vrow = _summarize_matrix_group(
-                    mat_dir,
-                    preds_by_key,
-                    vgrp,
-                    coh=str(coh),
-                    tgt=str(tgt),
-                    is_mat=is_mat,
-                    sc=str(sc),
-                    kind=str(kind),
-                    search_variant=str(var_name),
-                    n_shuffles=n_shuf,
-                    seed=idx_counter,
-                    summary_kwargs=summary_kwargs,
-                )
-                idx_counter += 1
-                chance_rows.append(vrow)
+            sub_runs.extend((vg, str(vn)) for vn, vg in grp.groupby("variant", sort=True))
+        for sub, sv in sub_runs:
+            scores, meta = build_score_matrix(sub, preds_by_key, matched=is_mat)
+            assert_no_identifiers(meta.columns, "score_matrix_meta")
+            sfx = "" if sv == "all" else f"__{sv}"
+            stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}{sfx}"
+            npz_p = mat_dir / f"{stem}.npz"
+            write_table(meta, mat_dir / f"{stem}_meta.parquet")
+            extra = {MATCH_PAIR_COL: np.asarray(scores.coords[MATCH_PAIR_COL])} if is_mat else {}
+            s_arr, y_arr = scores.to_numpy().astype(float), np.asarray(scores.coords["y"], np.int8)
+            save_npz(npz_p, S=s_arr, y=y_arr, **extra)
+            if sv == "all" and str(kind) == "descriptors":
+                matrices[(str(coh), str(tgt), is_mat, str(sc))] = (scores, meta)
+            n_s = n_shuf if str(kind) == "descriptors" else 0
+            task = {
+                **summary_kwargs,
+                "npz_path": npz_p,
+                "n_shuffles": n_s,
+                "seed": idx,
+                "search_variant": sv,
+            }
+            chance_rows.append(summarize_score_matrix(task))
+            idx += 1
+
     chance_df = pd.DataFrame(chance_rows)
     targets = {str(g["target"]) for g in group_specs}
     n_tgt = int(((summaries["target"].isin(targets)) & (summaries["kind"] == "descriptors")).sum())
@@ -970,16 +846,17 @@ def build_decoding_figure_inputs(
         coverage_fraction=float(summary_kwargs.get("coverage_fraction", 0.80)),
         n_shuffles=n_shuf,
     )
-    hists = build_histogram_data(matrices, chance_df, group_specs)
-    null_curves = build_null_curves(summaries)
+    hists, null_curves = (
+        build_histogram_data(matrices, chance_df, group_specs),
+        build_null_curves(summaries),
+    )
     assert_no_identifiers(list(cohort["upset"][0]) if cohort["upset"] else [], "cohort_counts")
     for info in hists.values():
         assert_no_identifiers(list(info), "histogram_data")
     out: dict[str, Path] = {}
     for name, df in (("analysis_summaries", summaries), ("chance_summary", chance_df)):
-        out[name] = output_dir / f"{name}.parquet"
-        assert_no_identifiers(df.columns, str(out[name]))
-        df.to_parquet(out[name], index=False)
+        assert_no_identifiers(df.columns, name)
+        out[name] = write_table(df, output_dir / f"{name}.parquet")
     for name, obj in (
         ("cohort_counts", cohort),
         ("histogram_data", hists),
@@ -991,61 +868,67 @@ def build_decoding_figure_inputs(
     return out
 
 
-def _load_tables_from_globs(items: Sequence[str | Path]) -> pd.DataFrame:
-    paths: list[Path] = []
-    for raw in items:
-        s = str(raw)
-        if any(ch in s for ch in "*?["):
-            matched = sorted(Path(p) for p in glob.glob(s))
-            if not matched:
-                raise FileNotFoundError(f"No files matched pattern: {s}")
-            paths.extend(matched)
-        else:
-            paths.append(Path(s).expanduser())
-    return pd.concat([read_table(p, drop_all_empty=False) for p in paths], ignore_index=True)
+def _n_desc(val: int | None, path: Path) -> int:
+    if val is not None:
+        return int(val)
+    cols = read_table(path, drop_all_empty=False).columns
+    return sum(str(c).startswith(("band_", "param_", "complexity_")) for c in cols)
 
 
-def _count_descriptor_features(path: Path) -> int:
-    try:
-        from coco_pipe.descriptors import feature_columns_of
+def _run_build_figure_inputs(args: argparse.Namespace) -> Path:
+    from eeg_adhd_epilepsy.analysis.cohort_summary import usable_subjects_from_features
 
-        cols = feature_columns_of(pd.read_parquet(path, columns=[]), path)
-        if cols:
-            return len(cols)
-    except (ImportError, KeyError, ValueError, OSError):
-        pass
-    frame = read_table(path, drop_all_empty=False)
-    feat_cols = [c for c in frame.columns if str(c).startswith(("band_", "param_", "complexity_"))]
-    return len(feat_cols)
-
-
-def _derive_figure_group_specs(fig_cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
-    score_targets = {
+    panels = load_yaml_config(Path(args.figure_config).expanduser().resolve()).get("panels", ())
+    s_tgt = {
         str(r["group_key"]): str(r["target"])
-        for p in fig_cfg.get("panels", ())
-        if str(p.get("type")) == "score"
+        for p in panels
+        if p.get("type") == "score"
         for r in p.get("rows", ())
         if "group_key" in r and "target" in r
     }
-    specs: list[dict[str, Any]] = []
-    for p in fig_cfg.get("panels", ()):
-        if str(p.get("type")) != "histograms":
-            continue
-        for g in p.get("groups", ()):
-            gk = str(g["group_key"])
-            tgt = str(g.get("target") or score_targets.get(gk, ""))
-            if not tgt:
-                raise ValueError(f"Missing target for histogram group {gk!r} in figure config.")
-            specs.append({**g, "target": tgt})
-    if not specs:
-        raise ValueError("Figure config contains no histogram groups to summarize.")
-    return specs
+    specs = [
+        {**g, "target": str(g.get("target") or s_tgt[str(g["group_key"])])}
+        for p in panels
+        if p.get("type") == "histograms"
+        for g in p.get("groups", ())
+    ]
+    raw_tot = (
+        int(args.raw_total)
+        if args.raw_total is not None
+        else int(read_json(args.cohort_aggregates)["dataset_totals"]["raw_unique_children"])
+    )
+    part_df = read_participants(args.participants_tsv)
+    id_col = patient_id_col(part_df) if "patient_group_id" in part_df else "participant_id"
+    elig = part_df.loc[part_df["age_group"].astype(str).str.strip() != "0-4"]
+    if args.recording_features is not None:
+        ec_s, eo_s = usable_subjects_from_features(args.recording_features)
+        elig = elig.loc[elig["subject"].isin(ec_s | eo_s)]
+    is_a = pd.to_numeric(elig["adhd"], errors="coerce").fillna(-1).astype(int)
+    is_s = pd.to_numeric(elig["psychostimulant"], errors="coerce").fillna(-1).astype(int)
+    coh_m = ((is_a == 1) & (is_s == 1)) | ((is_a == 0) & (is_s == 0))
+    ks = (
+        "fits_parquet predictions_parquet participants_tsv "
+        "n_shuffles n_repeats n_bootstrap coverage_fraction"
+    )
+    kw = {k: getattr(args, k) for k in ks.split()}
+    return build_decoding_figure_inputs(
+        **kw,
+        classical_config_yaml=args.classical_config,
+        output_dir=Path(args.output_dir).expanduser().resolve(),
+        group_specs=specs,
+        raw_total=raw_tot,
+        analysed_ids=elig[id_col].dropna().astype(str).unique().tolist(),
+        cohort_ids=elig.loc[coh_m, id_col].dropna().astype(str).unique().tolist(),
+        n_window_features=_n_desc(args.n_window_features, args.window_features),
+        n_recording_features=_n_desc(args.n_recording_features, args.recording_features),
+        split_variants_cohorts=list(args.split_variants_cohorts or ()),
+    )["chance_summary"]
 
 
 def main(argv: Sequence[str] | None = None) -> Path:
-    """CLI entry point for chance-band shards, null-curve tables, and figure inputs."""
+    """CLI entry point for cluster sharded chance-band and fair-score computation."""
     p = argparse.ArgumentParser(
-        description="Compute chance bands, null curves, and derived decoding figure inputs."
+        description="Compute chance bands and fair scores on score matrices."
     )
     p.add_argument("--matrix-dir", type=Path, default=None)
     p.add_argument("--output-dir", type=Path, default=None)
@@ -1056,118 +939,38 @@ def main(argv: Sequence[str] | None = None) -> Path:
     p.add_argument("--n-repeats", type=int, default=200)
     p.add_argument("--n-bootstrap", type=int, default=200)
     p.add_argument("--coverage-fraction", type=float, default=0.80)
+    p_flags = (
+        "--output --fits-parquet --predictions-parquet --participants-tsv --classical-config "
+        "--figure-config --cohort-aggregates --window-features --recording-features"
+    )
+    for f in p_flags.split():
+        p.add_argument(f, type=Path, default=None)
+    for f, d in (
+        ("--null-n-points", 22),
+        ("--null-n-shuffles", 4000),
+        ("--seed", 20261215),
+        ("--raw-total", None),
+        ("--n-window-features", None),
+        ("--n-recording-features", None),
+    ):
+        p.add_argument(f, type=int, default=d)
     p.add_argument("--null-curves-from", nargs="+", default=None)
-    p.add_argument("--output", type=Path, default=None)
-    p.add_argument("--null-n-points", type=int, default=22)
-    p.add_argument("--null-n-shuffles", type=int, default=4000)
-    p.add_argument("--seed", type=int, default=20261215)
     p.add_argument("--build-figure-inputs", action="store_true")
-    p.add_argument("--fits-parquet", type=Path, default=None)
-    p.add_argument("--predictions-parquet", type=Path, default=None)
-    p.add_argument("--participants-tsv", type=Path, default=None)
-    p.add_argument("--classical-config", type=Path, default=None)
-    p.add_argument("--figure-config", type=Path, default=None)
-    p.add_argument("--cohort-aggregates", type=Path, default=None)
-    p.add_argument("--raw-total", type=int, default=None)
-    p.add_argument("--window-features", type=Path, default=None)
-    p.add_argument("--recording-features", type=Path, default=None)
-    p.add_argument("--n-window-features", type=int, default=None)
-    p.add_argument("--n-recording-features", type=int, default=None)
     p.add_argument("--split-variants-cohorts", nargs="*", default=("pooled_01_all_subjects_total",))
     args = p.parse_args(argv)
-
     if args.null_curves_from:
-        if args.output is None:
-            raise ValueError("--output is required with --null-curves-from.")
-        df = _load_tables_from_globs(args.null_curves_from)
+        paths = [
+            Path(m)
+            for r in args.null_curves_from
+            for m in (sorted(glob.glob(str(r))) if any(c in str(r) for c in "*?[") else [str(r)])
+        ]
+        df_nc = pd.concat([read_table(fp, drop_all_empty=False) for fp in paths], ignore_index=True)
         curves = build_null_curves(
-            df, n_points=args.null_n_points, n_shuffles=args.null_n_shuffles, seed=args.seed
+            df_nc, n_points=args.null_n_points, n_shuffles=args.null_n_shuffles, seed=args.seed
         )
         return write_json(Path(args.output).expanduser().resolve(), curves)
-
     if args.build_figure_inputs:
-        for flag, val in (
-            ("--fits-parquet", args.fits_parquet),
-            ("--predictions-parquet", args.predictions_parquet),
-            ("--participants-tsv", args.participants_tsv),
-            ("--classical-config", args.classical_config),
-            ("--figure-config", args.figure_config),
-            ("--output-dir", args.output_dir),
-        ):
-            if val is None:
-                raise ValueError(f"{flag} is required with --build-figure-inputs.")
-        fig_cfg = load_yaml_config(Path(args.figure_config).expanduser().resolve())
-        group_specs = _derive_figure_group_specs(fig_cfg)
-        if args.raw_total is not None:
-            raw_total = int(args.raw_total)
-        elif args.cohort_aggregates is not None:
-            agg = read_json(Path(args.cohort_aggregates).expanduser().resolve())
-            raw_total = int(agg["dataset_totals"]["raw_unique_children"])
-        else:
-            raise ValueError("Provide --raw-total or --cohort-aggregates.")
-
-        from eeg_adhd_epilepsy.analysis.cohort_summary import _usable_subjects_from_features
-
-        participants_df = read_participants(Path(args.participants_tsv).expanduser().resolve())
-        id_col = "patient_group_id" if "patient_group_id" in participants_df else "participant_id"
-        elig = participants_df.loc[participants_df["age_group"].astype(str).str.strip() != "0-4"]
-        if args.recording_features is not None:
-            ec_set, eo_set = _usable_subjects_from_features(args.recording_features)
-            elig = elig.loc[elig["subject"].isin(ec_set | eo_set)]
-        analysed_ids = elig[id_col].dropna().astype(str).unique().tolist()
-        is_adhd = pd.to_numeric(elig["adhd"], errors="coerce").fillna(-1).astype(int)
-        is_stim = pd.to_numeric(elig["psychostimulant"], errors="coerce").fillna(-1).astype(int)
-        cohort_mask = ((is_adhd == 1) & (is_stim == 1)) | ((is_adhd == 0) & (is_stim == 0))
-        cohort_ids = elig.loc[cohort_mask, id_col].dropna().astype(str).unique().tolist()
-
-        n_win = (
-            int(args.n_window_features)
-            if args.n_window_features is not None
-            else (
-                _count_descriptor_features(args.window_features)
-                if args.window_features is not None
-                else None
-            )
-        )
-        n_rec = (
-            int(args.n_recording_features)
-            if args.n_recording_features is not None
-            else (
-                _count_descriptor_features(args.recording_features)
-                if args.recording_features is not None
-                else None
-            )
-        )
-        if n_win is None or n_rec is None:
-            raise ValueError(
-                "Provide --n-window-features/--n-recording-features or "
-                "--window-features/--recording-features."
-            )
-        out = build_decoding_figure_inputs(
-            fits_parquet=args.fits_parquet,
-            predictions_parquet=args.predictions_parquet,
-            participants_tsv=args.participants_tsv,
-            classical_config_yaml=args.classical_config,
-            output_dir=Path(args.output_dir).expanduser().resolve(),
-            group_specs=group_specs,
-            raw_total=raw_total,
-            analysed_ids=analysed_ids,
-            cohort_ids=cohort_ids,
-            n_window_features=n_win,
-            n_recording_features=n_rec,
-            split_variants_cohorts=list(args.split_variants_cohorts or ()),
-            n_shuffles=args.n_shuffles,
-            n_repeats=args.n_repeats,
-            n_bootstrap=args.n_bootstrap,
-            coverage_fraction=args.coverage_fraction,
-        )
-        return out["chance_summary"]
-
-    if args.matrix_dir is None or args.output_dir is None:
-        raise ValueError(
-            "Provide either --matrix-dir and --output-dir, "
-            "--null-curves-from, or --build-figure-inputs."
-        )
+        return _run_build_figure_inputs(args)
     base = {
         "n_shuffles": args.n_shuffles,
         "n_repeats": args.n_repeats,
@@ -1182,11 +985,9 @@ def main(argv: Sequence[str] | None = None) -> Path:
     out_df = pd.DataFrame(
         run_task_batch(tasks, summarize_score_matrix, max_workers=resolve_n_jobs(args.n_jobs))
     )
-    args.output_dir.mkdir(parents=True, exist_ok=True)
     out_p = args.output_dir / f"chance_summary_shard_{args.shard_idx}.parquet"
     assert_no_identifiers(out_df.columns, str(out_p))
-    out_df.to_parquet(out_p, index=False)
-    return out_p
+    return write_table(out_df, out_p)
 
 
 def cli() -> None:

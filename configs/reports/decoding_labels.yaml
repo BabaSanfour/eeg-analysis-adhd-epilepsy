@@ -1,0 +1,23 @@
+# Shared human-readable labels for decoding figures, tables, and descriptor catalogs.
+
+families: {bands: "Frequency-band power & ratios", parametric: "Aperiodic & alpha peak", complexity: "Signal complexity & dynamics"}
+subfamilies:
+  log_abs: "Band power (log)"
+  rel: "Relative band power"
+  abs: "Band power (linear)"
+  ratio: "Band power ratios"
+  aperiodic: "Aperiodic background"
+  peaks: "Alpha peak"
+  fit_quality: "Spectrum fit quality"
+  entropy: "Signal entropy"
+  fractal_complexity: "Fractal & sequence complexity"
+  signal_dynamics: "Waveform dynamics"
+scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both eye states"}
+cleaning: {base: "all windows, 45 Hz", baserejected: "artefacts removed, 45 Hz", base_30hz: "all windows, 30 Hz", baserejected_30hz: "artefacts removed, 30 Hz"}
+cleaning_short: {base: "all, 45 Hz", baserejected: "artefacts removed, 45 Hz", base_30hz: "all, 30 Hz", baserejected_30hz: "artefacts removed, 30 Hz"}
+level: {epoch: "window", recording: "recording"}
+level_prefix: {epoch: "windows", recording: "recording"}
+kind: {flat: "all features", subfamily: "one feature group", sensor: "one electrode", descriptor: "one feature type"}
+model: {logreg: "logistic regression", random_forest: "random forest"}
+model_tex: {logreg: "logistic", random_forest: "random forest"}
+winning_name_overrides: {zero_crossings: "Zero-crossing rate"}

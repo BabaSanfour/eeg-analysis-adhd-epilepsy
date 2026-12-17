@@ -21,6 +21,34 @@ from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.formatting import format_duration_hms
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
+
+_DEFAULT_LABELS_YAML = (
+    Path(__file__).resolve().parents[2] / "configs" / "reports" / "decoding_labels.yaml"
+)
+
+
+def load_decoding_labels(path: Path | None = None) -> dict[str, Any]:
+    """Load shared human-readable decoding/descriptor label mappings from YAML."""
+    return load_yaml_config(path or _DEFAULT_LABELS_YAML)
+
+
+def tex_escape(text: str) -> str:
+    """Escape special LaTeX characters and normalize en-dashes/units for tabular cells."""
+    s = str(text)
+    for src, dst in (
+        ("\\", r"\textbackslash{}"),
+        ("&", r"\&"),
+        ("%", r"\%"),
+        ("$", r"\$"),
+        ("#", r"\#"),
+        ("_", r"\_"),
+        ("\u2013", "--"),
+        (" Hz", "~Hz"),
+    ):
+        s = s.replace(src, dst)
+    return s
+
 
 MODE_TITLES = {
     "flat": "Full Analysis: All Sensors x All Features",

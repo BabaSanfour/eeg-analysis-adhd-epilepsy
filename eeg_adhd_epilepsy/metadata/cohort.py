@@ -581,8 +581,55 @@ def _build_medication_summary(df: pd.DataFrame) -> pd.DataFrame:
     return _metric_table(rows)
 
 
-def _patient_id_col(df: pd.DataFrame) -> str:
+def patient_id_col(df: pd.DataFrame) -> str:
+    """Return the canonical child-identifier column present in ``df``."""
     return "patient_group_id" if "patient_group_id" in df.columns else "patient_id"
+
+
+_patient_id_col = patient_id_col
+
+
+def summarize_demographics(df: pd.DataFrame) -> dict[str, Any]:
+    """Compute child-level age and sex counts/quantiles from canonical metadata columns."""
+    ages = (
+        pd.to_numeric(df["age"], errors="coerce").dropna()
+        if "age" in df
+        else pd.Series(dtype=float)
+    )
+    ag = (
+        df["age_group"].fillna("missing").astype(str).str.strip()
+        if "age_group" in df
+        else pd.Series("missing", index=df.index)
+    )
+    sex = (
+        df["sex"].fillna("missing").astype(str).str.strip().str.upper()
+        if "sex" in df
+        else pd.Series("missing", index=df.index)
+    )
+    bins = ("0-4", "5-8", "9-12", "13-18")
+    return {
+        "age_median": float(ages.median()) if len(ages) else None,
+        "age_min": float(ages.min()) if len(ages) else None,
+        "age_max": float(ages.max()) if len(ages) else None,
+        "n_age_missing": int((~ag.isin(bins)).sum()),
+        "n_female": int(sex.eq("F").sum()),
+        "n_male": int(sex.eq("M").sum()),
+        **{f"n_age_{b.replace('-', '_')}": int(ag.eq(b).sum()) for b in bins},
+    }
+
+
+def summarize_medications(df: pd.DataFrame) -> dict[str, int]:
+    """Count stimulant categories from ``psychostimulant`` and ``psychostimulant_category``."""
+    on_s = pd.to_numeric(df.get("psychostimulant", 0), errors="coerce").fillna(0).eq(1)
+    raw_c = df.get("psychostimulant_category", pd.Series("", index=df.index))
+    cat = raw_c.fillna("").astype(str).str.strip().str.lower()
+    mph, ldx = on_s & cat.eq("methylphenidate"), on_s & cat.eq("lisdexamfetamine")
+    return {
+        "n_med_mph": int(mph.sum()),
+        "n_med_ldx": int(ldx.sum()),
+        "n_med_other_stim": int((on_s & ~mph & ~ldx).sum()),
+        "n_med_none": int((~on_s).sum()),
+    }
 
 
 def _n_unique_patients(df: pd.DataFrame) -> int:

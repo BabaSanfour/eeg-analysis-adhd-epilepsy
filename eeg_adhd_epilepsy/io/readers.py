@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import mne
+import pandas as pd
 from coco_pipe.io import read_json
 from mne_bids import BIDSPath, read_raw_bids
 
@@ -13,6 +14,20 @@ from eeg_adhd_epilepsy.io.bids import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def write_table(df: pd.DataFrame, path: str | Path) -> Path:
+    """Write a DataFrame to ``.parquet``, ``.csv``, or ``.tsv`` (creating parent dirs)."""
+    out = Path(path).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    suffix = out.suffix.lower()
+    if suffix == ".parquet":
+        df.to_parquet(out, index=False)
+    elif suffix == ".tsv":
+        df.to_csv(out, sep="\t", index=False)
+    else:
+        df.to_csv(out, index=False)
+    return out
 
 
 def read_bids_raw(

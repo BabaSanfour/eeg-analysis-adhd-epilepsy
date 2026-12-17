@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
+from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from mne_bids import get_entities_from_fname
 
 from eeg_adhd_epilepsy.io.bids import bids_session_label, bids_subject_label
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
 class ReportStage(StrEnum):
@@ -27,6 +31,46 @@ class ReportStage(StrEnum):
 def default_reports_root(bids_root: Path) -> Path:
     """Return the default reports directory beside a BIDS dataset."""
     return Path(bids_root).expanduser().parent / "reports"
+
+
+def resolve_report_path(base: Path, raw: str | Path, *, derived_dir: Path | None = None) -> Path:
+    """Resolve a report config path relative to ``base`` or ``derived_dir``."""
+    text = str(raw)
+    if derived_dir is not None and text.startswith("derived/"):
+        return (derived_dir / text.removeprefix("derived/")).expanduser().resolve()
+    path = Path(text).expanduser()
+    return path if path.is_absolute() else (base / path).resolve()
+
+
+def parse_report_cli(
+    argv: Sequence[str] | None, description: str
+) -> tuple[dict[str, Any], Path, dict[str, Any], Path, bool]:
+    """Parse standard ``--config/--output-dir/--derived-dir/--path`` report CLI arguments."""
+    p = argparse.ArgumentParser(description=description)
+    p.add_argument("--config", type=Path, required=True)
+    for f in ("--output-dir", "--derived-dir"):
+        p.add_argument(f, type=Path, default=None)
+    p.add_argument("--path", action="append", default=[], metavar="KEY=PATH")
+    a = p.parse_args(argv)
+    cfg_file = Path(a.config).expanduser().resolve()
+    raw, base = load_yaml_config(cfg_file), cfg_file.parent
+    ddir = Path(a.derived_dir).expanduser().resolve() if a.derived_dir else None
+    raw_p = {
+        **raw["paths"],
+        **{k: (None if v == "" else v) for k, v in (s.split("=", 1) for s in a.path)},
+    }
+    res = lambda v: resolve_report_path(base, v, derived_dir=ddir)  # noqa: E731
+    paths = {
+        k: ([res(x) for x in v] if isinstance(v, list) else res(v))
+        for k, v in raw_p.items()
+        if v is not None
+    }
+    out_dir = (
+        Path(a.output_dir).expanduser().resolve()
+        if a.output_dir
+        else resolve_report_path(base, raw["outputs"]["output_dir"])
+    )
+    return raw, cfg_file, paths, out_dir, a.output_dir is not None
 
 
 def subject_report_dir(

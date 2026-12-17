@@ -187,76 +187,37 @@ def pub_style(figure_cfg: Mapping[str, Any] | None = None) -> Iterator[None]:
 def draw_bottom_legend(fig: Figure, legend_cfg: Mapping[str, Any], width_mm: float) -> float:
     """Draw a horizontal figure-wide dot legend from ``legend_cfg`` and return right edge (mm)."""
     y_fig = float(legend_cfg.get("y_fig", 0.011))
-    fontsize = float(legend_cfg.get("fontsize", font_pt("legend")))
+    fs = float(legend_cfg.get("fontsize", font_pt("legend")))
     title = str(legend_cfg.get("title", ""))
     items = [(resolve_color(str(it["color"])), str(it["label"])) for it in legend_cfg["items"]]
-
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0), frameon=False)
     ax.set(xlim=(0.0, width_mm), ylim=(0.0, 1.0), xticks=[], yticks=[])
     ax.patch.set_alpha(0.0)
     ax.set_zorder(10.0)
-
     fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    px_per_mm = fig.dpi / MM_PER_INCH
+    ren, ppm = fig.canvas.get_renderer(), fig.dpi / MM_PER_INCH
+    tk: dict[str, Any] = {"fontsize": fs, "color": INK, "va": "center", "ha": "left"}
 
-    def _text_w_mm(text: str, weight: str = "normal") -> float:
-        artist = ax.text(
-            0.0, y_fig, text, fontsize=fontsize, fontweight=weight, va="center", ha="left"
-        )
-        bbox = artist.get_window_extent(renderer)
-        artist.remove()
-        return float(bbox.width) / px_per_mm
+    def _w(text: str, wt: str = "normal") -> float:
+        a = ax.text(0.0, y_fig, text, fontweight=wt, **tk)
+        w = float(a.get_window_extent(ren).width) / ppm
+        a.remove()
+        return w
 
-    lead_w = _text_w_mm(title, "bold") if title else 0.0
-    item_ws = [_text_w_mm(lbl) for _, lbl in items]
-    dot_d = float(legend_cfg.get("dot_diameter_mm", 1.15))
-    dot_gap = float(legend_cfg.get("dot_gap_mm", 0.65))
-    lead_gap = float(legend_cfg.get("lead_gap_mm", 1.50)) if title else 0.0
-    inter_gap = float(legend_cfg.get("inter_gap_mm", 1.70))
-    dot_ms = float(legend_cfg.get("dot_markersize", 3.7))
-    total_w = (
-        lead_w
-        + lead_gap
-        + sum(dot_d + dot_gap + w for w in item_ws)
-        + inter_gap * max(0, len(items) - 1)
-    )
-    x_cur = max(2.8, 0.5 * (width_mm - total_w))
-
+    lw = _w(title, "bold") if title else 0.0
+    ws = [_w(lbl) for _, lbl in items]
+    dd = float(legend_cfg.get("dot_diameter_mm", 1.15))
+    dg = float(legend_cfg.get("dot_gap_mm", 0.65))
+    lg = float(legend_cfg.get("lead_gap_mm", 1.50)) if title else 0.0
+    ig = float(legend_cfg.get("inter_gap_mm", 1.70))
+    ms = float(legend_cfg.get("dot_markersize", 3.7))
+    tot = lw + lg + sum(dd + dg + w for w in ws) + ig * max(0, len(items) - 1)
+    x = max(2.8, 0.5 * (width_mm - tot))
     if title:
-        ax.text(
-            x_cur,
-            y_fig,
-            title,
-            fontsize=fontsize,
-            fontweight="bold",
-            color=INK,
-            va="center",
-            ha="left",
-        )
-        x_cur += lead_w + lead_gap
-
-    for (col, lbl), w_mm in zip(items, item_ws, strict=True):
-        ax.plot(
-            [x_cur + 0.5 * dot_d],
-            [y_fig],
-            marker="o",
-            markersize=dot_ms,
-            markerfacecolor=col,
-            markeredgecolor="none",
-            linestyle="None",
-        )
-        x_cur += dot_d + dot_gap
-        ax.text(
-            x_cur,
-            y_fig,
-            lbl,
-            fontsize=fontsize,
-            fontweight="normal",
-            color=INK,
-            va="center",
-            ha="left",
-        )
-        x_cur += w_mm + inter_gap
-
-    return x_cur - inter_gap
+        ax.text(x, y_fig, title, fontweight="bold", **tk)
+        x += lw + lg
+    for (col, lbl), w in zip(items, ws, strict=True):
+        ax.plot([x + 0.5 * dd], [y_fig], "o", ms=ms, mfc=col, mec="none")
+        ax.text(x + dd + dg, y_fig, lbl, **tk)
+        x += dd + dg + w + ig
+    return x - ig

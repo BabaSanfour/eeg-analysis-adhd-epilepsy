@@ -95,57 +95,35 @@ def resolve_score_panel_entries(
     panel_cfg: Mapping[str, Any], chance_df: pd.DataFrame
 ) -> tuple[list[tuple[str, str]], dict[tuple[int, str], list[tuple[Any, ...]]]]:
     """Resolve panel cells from ``chance_df`` keyed by cohort, target, scope, and variant."""
-    rows = list(panel_cfg["rows"])
-    scopes = [tuple(s) for s in panel_cfg.get("scopes", _SCOPES)]
-    include_meta = bool(panel_cfg.get("include_metadata", True))
-    series_defs = _SERIES_ALL if include_meta else _SERIES_EEG
-
-    has_sv = "search_variant" in chance_df.columns
-    if has_sv:
-        sv_vals = chance_df["search_variant"].fillna("all").astype(str)
-        work = chance_df.assign(_matched_b=chance_df["matched"].astype(bool), _sv=sv_vals)
-        idx_sv = work.set_index(["cohort", "target", "_matched_b", "scope", "kind", "_sv"])
-        idx_base = work.loc[work["_sv"] == "all"].set_index(
-            ["cohort", "target", "_matched_b", "scope", "kind"]
-        )
-    else:
-        work = chance_df.assign(_matched_b=chance_df["matched"].astype(bool))
-        idx_sv = None
-        idx_base = work.set_index(["cohort", "target", "_matched_b", "scope", "kind"])
-    idx_any = work.set_index(["cohort", "target", "_matched_b", "scope", "kind"])
-
+    rows, scopes = list(panel_cfg["rows"]), [tuple(s) for s in panel_cfg.get("scopes", _SCOPES)]
+    series_defs = _SERIES_ALL if bool(panel_cfg.get("include_metadata", True)) else _SERIES_EEG
+    sv = (
+        chance_df["search_variant"].fillna("all").astype(str)
+        if "search_variant" in chance_df
+        else "all"
+    )
+    work = chance_df.assign(_m=chance_df["matched"].astype(bool), _sv=sv)
+    grouped = {
+        k: grp for k, grp in work.groupby(["cohort", "target", "_m", "scope", "kind"], sort=False)
+    }
     cells: dict[tuple[int, str], list[tuple[Any, ...]]] = {}
     for r_i, spec in enumerate(rows):
-        coh = spec.get("cohort")
-        tgt = str(spec["target"])
-        variant = spec.get("variant")
+        coh, tgt, var = spec.get("cohort"), str(spec["target"]), spec.get("variant")
         skip = set(spec.get("scopes_not_run", ()))
         for sc, _ in scopes:
             found: list[tuple[Any, ...]] = []
             if coh is not None and sc not in skip:
                 for dy, is_mat, kind, s_name in series_defs:
-                    hit = None
-                    base_key = (str(coh), tgt, is_mat, sc, kind)
-                    if variant is not None:
-                        if idx_sv is not None and (*base_key, str(variant)) in idx_sv.index:
-                            hit = idx_sv.loc[(*base_key, str(variant))]
-                        elif base_key in idx_any.index:
-                            cand = idx_any.loc[base_key]
-                            if isinstance(cand, pd.DataFrame) and "variant" in cand.columns:
-                                sub = cand.loc[cand["variant"].astype(str) == str(variant)]
-                                hit = sub.iloc[0] if not sub.empty else None
-                            elif isinstance(cand, pd.Series) and (
-                                "variant" not in cand or str(cand["variant"]) == str(variant)
-                            ):
-                                hit = cand
-                    else:
-                        if base_key in idx_base.index:
-                            hit = idx_base.loc[base_key]
-                        elif base_key in idx_any.index:
-                            hit = idx_any.loc[base_key]
-                    if hit is not None:
-                        row = hit.iloc[0] if isinstance(hit, pd.DataFrame) else hit
-                        found.append((dy, s_name, is_mat, kind, row))
+                    grp = grouped.get((str(coh), tgt, is_mat, sc, kind))
+                    if grp is None:
+                        continue
+                    sub = grp.loc[grp["_sv"] == ("all" if var is None else str(var))]
+                    if sub.empty and var is not None and "variant" in grp:
+                        sub = grp.loc[grp["variant"].astype(str) == str(var)]
+                    if sub.empty and var is None:
+                        sub = grp
+                    if not sub.empty:
+                        found.append((dy, s_name, is_mat, kind, sub.iloc[0]))
             cells[(r_i, sc)] = found
     return scopes, cells
 
@@ -165,52 +143,31 @@ def _draw_header(
         ax.set_title(title, x=title_x)
     if not bool(panel_cfg.get("show_legend", True)):
         return
-
-    include_meta = bool(panel_cfg.get("include_metadata", True))
-    not_above = bool(panel_cfg.get("legend_not_above_chance", False))
-    meta_lbl = str(panel_cfg.get("metadata_label", "Matching variables only"))
-    leg_col = resolve_color(str(panel_cfg.get("legend_marker_color", INK)))
-    leg_ms = float(panel_cfg.get("legend_marker_size", 3.2))
-    mew_mat = float(panel_cfg.get("legend_matched_mew", 0.35 if not include_meta else 0.40))
-    mew_unm = float(panel_cfg.get("legend_unmatched_mew", 0.90))
-    bbox_y = float(panel_cfg.get("legend_bbox_y", 1.02))
-
+    inc_m = bool(panel_cfg.get("include_metadata", True))
+    col = resolve_color(str(panel_cfg.get("legend_marker_color", INK)))
+    ms = float(panel_cfg.get("legend_marker_size", 3.2))
+    mew_m = float(panel_cfg.get("legend_matched_mew", 0.35 if not inc_m else 0.40))
+    mew_u = float(panel_cfg.get("legend_unmatched_mew", 0.90))
+    line = lambda st, lbl: mlines.Line2D([], [], **st, label=lbl)  # noqa: E731
     handles: list[Any] = [
-        mlines.Line2D(
-            [], [], **_style("matched_eeg", leg_col, ms=leg_ms, mew=mew_mat), label="EEG, matched"
-        ),
-        mlines.Line2D(
-            [],
-            [],
-            **_style("unmatched_eeg", leg_col, ms=leg_ms, mew=mew_unm),
-            label="EEG, not matched",
-        ),
+        line(_style("matched_eeg", col, ms=ms, mew=mew_m), "EEG, matched"),
+        line(_style("unmatched_eeg", col, ms=ms, mew=mew_u), "EEG, not matched"),
     ]
-    if not_above:
-        handles.append(
-            mlines.Line2D(
-                [],
-                [],
-                **_style("matched_eeg", INK_SEC, ms=leg_ms, mew=mew_mat),
-                label="Not above chance",
-            )
-        )
-    if include_meta:
-        handles.append(
-            mlines.Line2D(
-                [], [], **_style("matching_variables_only", COL_GREY, ms=leg_ms), label=meta_lbl
-            )
-        )
+    if bool(panel_cfg.get("legend_not_above_chance", False)):
+        handles.append(line(_style("matched_eeg", INK_SEC, ms=ms, mew=mew_m), "Not above chance"))
+    if inc_m:
+        m_lbl = str(panel_cfg.get("metadata_label", "Matching variables only"))
+        handles.append(line(_style("matching_variables_only", COL_GREY, ms=ms), m_lbl))
     handles.append(
         mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label="Chance (95%)")
     )
     if show_fair:
         fair_kw = {**_style("fair", INK, ms=3.0), "ls": "-", "lw": 0.85, "color": INK}
-        handles.append(mlines.Line2D([], [], **fair_kw, label="5-part fair (95% CI)"))
+        handles.append(line(fair_kw, "5-part fair (95% CI)"))
     ax.legend(
         handles=handles,
         loc="upper left",
-        bbox_to_anchor=(title_x, bbox_y),
+        bbox_to_anchor=(title_x, float(panel_cfg.get("legend_bbox_y", 1.02))),
         ncol=len(handles),
         handlelength=1.0,
         handletextpad=0.32,
@@ -350,32 +307,27 @@ def _draw_scope(
     if c_idx == 0:
         mark_labels = panel_cfg.get("row_mark_labels")
         if mark_labels and len(rows) == 1:
-            ax_p.set_yticks([y_pos[0] + 0.24, y_pos[0] + 0.00])
-            ax_p.set_yticklabels(
-                [str(lbl) for lbl in mark_labels], fontsize=font_pt("label"), color=INK
-            )
-        elif not include_meta and not blocks:
-            ax_p.set_yticks([y + 0.12 for y in y_pos])
-            ax_p.set_yticklabels(
-                [str(r["label"]) for r in rows], fontsize=font_pt("label"), color=INK
-            )
+            yt, yl = [y_pos[0] + 0.24, y_pos[0]], [str(lbl) for lbl in mark_labels]
         else:
-            ax_p.set_yticks(list(y_pos))
-            ax_p.set_yticklabels(
-                [str(r["label"]) for r in rows], fontsize=font_pt("label"), color=INK
-            )
+            yt = [y + (0.12 if not include_meta and not blocks else 0.0) for y in y_pos]
+            yl = [str(r["label"]) for r in rows]
+        ax_p.set_yticks(yt)
+        ax_p.set_yticklabels(yl, fontsize=font_pt("label"), color=INK)
         ax_p.tick_params(axis="y", length=0.0, pad=3.5)
         if not bool(panel_cfg.get("drop_chance_label", False)):
             ch_off = float(panel_cfg.get("chance_y_offset", -13.5))
-            ch_lbl = str(panel_cfg.get("chance_label", "Chance"))
-            ax_p.annotate(ch_lbl, xy=(0.50, 0.0), xytext=(0.0, ch_off), **_CHANCE_KW)
+            ax_p.annotate(
+                str(panel_cfg.get("chance_label", "Chance")),
+                xy=(0.50, 0.0),
+                xytext=(0.0, ch_off),
+                **_CHANCE_KW,
+            )
     else:
         ax_p.set_yticks([])
     if c_idx == n_scopes // 2:
-        lbl_role = str(panel_cfg.get("xlabel_role", "label"))
         ax_p.set_xlabel(
             str(panel_cfg.get("xlabel", "AUC per child")),
-            fontsize=font_pt(lbl_role),
+            fontsize=font_pt(str(panel_cfg.get("xlabel_role", "label"))),
             color=INK,
             labelpad=float(panel_cfg.get("xlabel_pad", 2.2)),
         )
@@ -426,22 +378,23 @@ def _compute_layout(
                     if np.isfinite(v := float(row.get(k, np.nan)))
                 )
     vmin, vmax = (min(vals), max(vals)) if vals else (0.45, 0.75)
-    if "xlim" in panel_cfg and panel_cfg["xlim"] is not None:
-        x_lo, x_hi = float(panel_cfg["xlim"][0]), float(panel_cfg["xlim"][1])
-    else:
-        x_lo, x_hi = round(min(vmin, 0.485) - 0.016, 3), round(max(vmax, 0.705) + 0.016, 3)
-    if "xticks" in panel_cfg and panel_cfg["xticks"] is not None:
-        ticks = [float(t) for t in panel_cfg["xticks"]]
-    else:
-        ticks = (
-            ([0.4] if vmin <= 0.405 else [])
-            + [0.5, 0.6, 0.7]
-            + [t for t, thr in ((0.8, 0.785), (0.9, 0.885)) if vmax >= thr]
-        )
-    if "xticklabels" in panel_cfg and panel_cfg["xticklabels"] is not None:
-        tick_labels = [str(lbl) for lbl in panel_cfg["xticklabels"]]
-    else:
-        tick_labels = [f"{v:.1f}" for v in ticks]
+    x_lo, x_hi = (
+        (float(panel_cfg["xlim"][0]), float(panel_cfg["xlim"][1]))
+        if panel_cfg.get("xlim") is not None
+        else (round(min(vmin, 0.485) - 0.016, 3), round(max(vmax, 0.705) + 0.016, 3))
+    )
+    ticks = (
+        [float(t) for t in panel_cfg["xticks"]]
+        if panel_cfg.get("xticks") is not None
+        else ([0.4] if vmin <= 0.405 else [])
+        + [0.5, 0.6, 0.7]
+        + [t for t, thr in ((0.8, 0.785), (0.9, 0.885)) if vmax >= thr]
+    )
+    tick_labels = (
+        [str(lbl) for lbl in panel_cfg["xticklabels"]]
+        if panel_cfg.get("xticklabels") is not None
+        else [f"{v:.1f}" for v in ticks]
+    )
     return layout, (x_lo, x_hi, ticks, tick_labels)
 
 
