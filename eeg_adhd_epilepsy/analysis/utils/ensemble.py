@@ -13,7 +13,16 @@ from coco_pipe.decoding import aggregate_predictions_for_inference, rank_average
 from scipy.stats import rankdata
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
-__all__ = ["child_column", "child_scores", "ensemble", "evaluate", "late_fusion", "ranked_auc"]
+__all__ = [
+    "child_column",
+    "child_multiclass_scores",
+    "child_scores",
+    "ensemble",
+    "evaluate",
+    "late_fusion",
+    "multiclass_ovr_auc",
+    "ranked_auc",
+]
 
 
 def child_column(predictions: pd.DataFrame) -> str:
@@ -23,24 +32,81 @@ def child_column(predictions: pd.DataFrame) -> str:
     return "Group"
 
 
-def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
-    """One row per child of a fit's predictions: its label and mean positive-class probability."""
+def _proba_columns(predictions: pd.DataFrame) -> list[str]:
     proba = sorted(
         (column for column in predictions if column.startswith("y_proba_")),
         key=lambda c: int(c.rsplit("_", 1)[-1]),
     )
     if not proba:
         raise ValueError("The predictions hold no class probabilities (y_proba_*).")
+    return proba
+
+
+def _unit_predictions(predictions: pd.DataFrame, proba: list[str]) -> tuple[pd.DataFrame, bool]:
+    col = child_column(predictions)
+    within_child = bool(
+        "y_true" in predictions.columns
+        and not predictions.empty
+        and int(predictions.groupby(col, sort=False)["y_true"].nunique().max()) > 1
+    )
+    if "inference_unit" in predictions.columns:
+        unit_col = "inference_unit"
+        frame = predictions
+    elif within_child:
+        frame = predictions.assign(
+            _inference_unit=(
+                predictions[col].astype(str) + "__" + predictions["y_true"].astype(int).astype(str)
+            )
+        )
+        unit_col = "_inference_unit"
+    else:
+        unit_col = col
+        frame = predictions
+    if len(proba) > 2:
+        agg_dict: dict[str, str] = {"y_true": "first", **{c: "mean" for c in proba}}
+        grouped = frame.groupby(unit_col, sort=False, observed=True).agg(agg_dict).reset_index()
+        return grouped.rename(columns={unit_col: "InferentialUnitID"}), within_child
     agg = aggregate_predictions_for_inference(
-        predictions,
+        frame,
         metric="roc_auc",
         task="classification",
-        unit_of_inference=child_column(predictions),
+        unit_of_inference=unit_col,
         custom_aggregation="mean",
     )
+    return agg, within_child
+
+
+def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
+    """One row per inference unit of a fit's predictions: label and mean positive-class score."""
+    proba = _proba_columns(predictions)
+    agg, _ = _unit_predictions(predictions, proba)
     return pd.DataFrame(
         {"child": agg["InferentialUnitID"], "y": agg["y_true"], "score": agg[proba[-1]]}
     )
+
+
+def child_multiclass_scores(predictions: pd.DataFrame) -> pd.DataFrame:
+    """One row per child with averaged class probabilities across ``y_proba_*`` columns."""
+    proba = _proba_columns(predictions)
+    agg, _ = _unit_predictions(predictions, proba)
+    out = pd.DataFrame({"child": agg["InferentialUnitID"], "y": agg["y_true"]})
+    for column in proba:
+        out[column] = agg[column].to_numpy(dtype=float)
+    return out
+
+
+def multiclass_ovr_auc(proba: np.ndarray, labels: np.ndarray) -> float:
+    """Mean one-against-the-rest ROC-AUC across observed classes."""
+    arr = np.asarray(proba, dtype=np.float64)
+    y = np.asarray(labels, dtype=int)
+    classes = np.unique(y)
+    if len(classes) < 2 or arr.ndim != 2 or arr.shape[1] < len(classes):
+        return float("nan")
+    aucs = [
+        float(ranked_auc(arr[:, int(cls)], (y == cls).astype(np.int8))) for cls in sorted(classes)
+    ]
+    finite = [val for val in aucs if np.isfinite(val)]
+    return float(np.mean(finite)) if len(finite) == len(classes) else float("nan")
 
 
 def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:

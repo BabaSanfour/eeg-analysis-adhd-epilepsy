@@ -1,0 +1,12 @@
+# Configuration for the 46-descriptor catalog CSV and LaTeX table (eeg-decoding-table).
+# Build derived/descriptor_catalog.csv first using eeg-descriptor-catalog, or pass --path fits_parquet=...
+
+table_type: "descriptor_catalog"
+
+paths:
+  descriptors_yaml: "../descriptors.yaml"
+  descriptor_catalog: "derived/descriptor_catalog.csv"
+
+outputs:
+  output_dir: "tables"
+  table_stem: "descriptor_catalog_table"

@@ -60,6 +60,7 @@ def _draw_bars(
     idx: int,
     n_cols: int,
     xlabel: str,
+    ylabel: str,
 ) -> None:
     above = bool(dist["above_chance"])
     ax.set(xlim=(geom["lo_x"], geom["hi_x"]), ylim=(-geom["y_half"], geom["y_half"]))
@@ -98,7 +99,7 @@ def _draw_bars(
         ax.set_yticklabels([str(abs(v)) for v in geom["yticks"]], color=INK)
         ax.tick_params(axis="y", length=1.8, width=0.5, pad=1.4)
         ax.set_ylabel(
-            "% of children\n(ADHD above,\nnon-ADHD below)",
+            ylabel,
             fontsize=font_pt("base"),
             color=INK,
             labelpad=2.2,
@@ -168,6 +169,7 @@ def draw_child_histograms_panel(
         wspace=float(panel_cfg.get("col_wspace", 0.16)),
     )
     xlabel = str(panel_cfg.get("xlabel", "Model score (towards ADHD \u2192)"))
+    ylabel = str(panel_cfg.get("ylabel", "% of children\n(ADHD above,\nnon-ADHD below)"))
     for idx, ((spec, d, _, _), pp, pn) in enumerate(zip(splits, h_pos, h_neg, strict=True)):
         _draw_header(fig.add_subplot(gs[0, idx]), spec, d)
-        _draw_bars(fig.add_subplot(gs[1, idx]), spec, d, pp, pn, geom, idx, n_cols, xlabel)
+        _draw_bars(fig.add_subplot(gs[1, idx]), spec, d, pp, pn, geom, idx, n_cols, xlabel, ylabel)

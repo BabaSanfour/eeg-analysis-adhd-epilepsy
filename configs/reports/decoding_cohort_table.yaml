@@ -1,0 +1,11 @@
+# Configuration for the all-children cohort characteristics CSV and LaTeX table (eeg-decoding-table).
+# Build derived/cohort_aggregates.json first using eeg-cohort-summary, or pass --derived-dir.
+
+table_type: "cohort_characteristics"
+
+paths:
+  cohort_aggregates: "derived/cohort_aggregates.json"
+
+outputs:
+  output_dir: "tables"
+  table_stem: "decoding_cohort_table"

@@ -64,7 +64,11 @@ eeg-dim-reduce = "eeg_adhd_epilepsy.analysis.dimensionality_reduction:main"
 eeg-classical-decode = "eeg_adhd_epilepsy.analysis.classical_decoding:main"
 eeg-foundation-decode = "eeg_adhd_epilepsy.analysis.foundation_decoding:main"
 eeg-align-subject-embeddings = "eeg_adhd_epilepsy.analysis.align_subject_embeddings:main"
-eeg-decoding-figure = "eeg_adhd_epilepsy.reports.decoding_figure:main"
+eeg-cohort-summary = "eeg_adhd_epilepsy.analysis.cohort_summary:cli"
+eeg-decoding-summary = "eeg_adhd_epilepsy.analysis.decoding_summary:cli"
+eeg-descriptor-catalog = "eeg_adhd_epilepsy.analysis.descriptor_catalog:cli"
+eeg-decoding-figure = "eeg_adhd_epilepsy.reports.decoding_figure:cli"
+eeg-decoding-table = "eeg_adhd_epilepsy.reports.decoding_tables:cli"
 
 [tool.setuptools]
 packages = { find = { where = ["."], include = ["eeg_adhd_epilepsy*"], exclude = ["tests*"] } }
