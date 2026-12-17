@@ -19,6 +19,7 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_SLATE,
     INK,
     INK_SEC,
+    font_pt,
     resolve_color,
 )
 
@@ -98,7 +99,7 @@ def _draw_bars(
         ax.tick_params(axis="y", length=1.8, width=0.5, pad=1.4)
         ax.set_ylabel(
             "% of children\n(ADHD above,\nnon-ADHD below)",
-            fontsize=6.0,
+            fontsize=font_pt("base"),
             color=INK,
             labelpad=2.2,
             linespacing=1.02,
@@ -150,18 +151,21 @@ def draw_child_histograms_panel(
     ax_t = fig.add_subplot(subspec)
     ax_t.axis("off")
     ax_t.set_facecolor("none")
-    ax_t.set_title(str(panel_cfg["title"]), loc="left").set_x(title_x)
+    pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
+    ax_t.set_title(str(panel_cfg["title"]), loc="left", **pad_kw).set_x(title_x)
 
     n_cols = len(groups)
-    widths = [1.0] * (n_cols - 1) + [1.12]
+    last_scale = float(panel_cfg.get("last_col_scale", 1.12))
+    widths = [1.0] * (n_cols - 1) + [last_scale]
+    hdr_r = float(panel_cfg.get("header_height_ratio", 0.285))
     gs = gridspec.GridSpecFromSubplotSpec(
         2,
         n_cols,
         subplot_spec=subspec,
-        height_ratios=[0.285, 0.715],
+        height_ratios=[hdr_r, 1.0 - hdr_r],
         width_ratios=widths,
-        hspace=0.06,
-        wspace=0.16,
+        hspace=float(panel_cfg.get("header_hspace", 0.06)),
+        wspace=float(panel_cfg.get("col_wspace", 0.16)),
     )
     xlabel = str(panel_cfg.get("xlabel", "Model score (towards ADHD \u2192)"))
     for idx, ((spec, d, _, _), pp, pn) in enumerate(zip(splits, h_pos, h_neg, strict=True)):
