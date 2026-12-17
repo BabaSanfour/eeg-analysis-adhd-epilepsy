@@ -1,4 +1,4 @@
-dataset_name: pooled_01_all_subjects_age_9-18
+dataset_name: pooled_07_epilepsy_only_age_13-18
 subject_col: subject
 conditions:
 - EO_baseline
@@ -14,15 +14,18 @@ group_filters:
   - 0
   psychostimulant:
   - 0
+  epilepsy:
+  - 1
 - adhd:
   - 1
   psychostimulant:
   - 1
+  epilepsy:
+  - 1
 filter_col:
 - age_group
 filter_val:
-- - 9-12
-  - 13-18
+- - 13-18
 evals:
 - name: med_adhd_vs_ctrl
   target_col: combined_diagnosis
