@@ -828,10 +828,12 @@ def main(argv: Sequence[str] | None = None) -> Path:
     pf = sub.add_parser("figure-inputs")
     fig_flags = (
         "config fits-parquet predictions-parquet participants-tsv classical-config "
-        "figure-config cohort-aggregates window-features recording-features output-dir"
+        "figure-config cohort-aggregates recording-features output-dir"
     )
     for f in fig_flags.split():
         pf.add_argument(f"--{f}", type=Path, required=True)
+    for f in ("--window-features", "--cohort-config"):
+        pf.add_argument(f, type=Path, action="extend", nargs="+", required=True)
     pf.add_argument("--split-variants-cohorts", nargs="*", default=())
 
     a = p.parse_args(argv)
@@ -875,15 +877,19 @@ def main(argv: Sequence[str] | None = None) -> Path:
     )
     p_tsv = Path(a.participants_tsv).expanduser()
     cls_cfg = load_yaml_config(Path(a.classical_config).expanduser().resolve())
+    coh_cfgs = [load_yaml_config(Path(cp).expanduser().resolve()) for cp in a.cohort_config]
     ec_s, eo_s = usable_subjects_from_features(
-        a.window_features, participants_tsv=p_tsv, classical_config=cls_cfg
+        a.window_features,
+        participants_tsv=p_tsv,
+        classical_config=cls_cfg,
+        cohort_configs=coh_cfgs,
     )
     ana_ids, coh_ids = select_bids_cohort_ids(
         read_participants(p_tsv), ec_subjects=ec_s, eo_subjects=eo_s
     )
     w_n, r_n = (
         len(descriptor_feature_columns(read_table(fp, drop_all_empty=False).columns))
-        for fp in (a.window_features, a.recording_features)
+        for fp in (a.window_features[0], a.recording_features)
     )
     p_kw = {
         k: Path(getattr(a, k)).expanduser().resolve()

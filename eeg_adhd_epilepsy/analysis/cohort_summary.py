@@ -9,17 +9,12 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from coco_pipe.io import read_json, read_table, write_json
 
-from eeg_adhd_epilepsy.analysis.dataset import (
-    GROUP_BY_COLUMN,
-    KNOWN_FAMILY_TOKENS,
-    attach_subject_metadata,
-    compute_grouped_qc_masks,
-    drop_children_with_few_windows,
-    load_descriptor_table,
-)
-from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc, qc_keys
+from eeg_adhd_epilepsy.analysis.dataset import GROUP_BY_COLUMN, build_dataset
+from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
+from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args, load_condition_scope
 from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
 from eeg_adhd_epilepsy.metadata.cohort import (
     DROP_REASON_TO_EXCLUSION_GROUP,
@@ -58,62 +53,130 @@ _TOTAL_KEYS = (
 ).split()
 
 
-def usable_subjects_from_features(
-    features_parquet: Path,
-    *,
-    participants_tsv: Path,
-    classical_config: Mapping[str, Any],
-) -> tuple[set[str], set[str]]:
-    """Return bare BIDS subject IDs surviving the analysis descriptor QC in EC and EO."""
+def _as_paths(paths: Path | Sequence[Path], *, name: str) -> list[Path]:
+    items = [Path(paths)] if isinstance(paths, (str, Path)) else [Path(p) for p in paths]
+    if not items:
+        raise ValueError(f"{name} must provide at least one path.")
+    return [p.expanduser() for p in items]
+
+
+def _validate_classical_config(classical_config: Mapping[str, Any]) -> dict[str, Any]:
     if (
         not isinstance(classical_config, Mapping)
         or not isinstance(classical_config.get("qc"), Mapping)
         or not classical_config["qc"]
     ):
         raise ValueError("classical_config must provide a non-empty analysis 'qc' mapping.")
-    qc_cfg = dict(classical_config["qc"])
-    outlier_cfg = qc_cfg.get("outlier") or {}
-    group_by = outlier_cfg.get("group_by")
+    group_by = (classical_config["qc"].get("outlier") or {}).get("group_by")
     if group_by not in GROUP_BY_COLUMN:
         raise ValueError(
             f"qc.outlier.group_by must be one of {sorted(GROUP_BY_COLUMN)}; got {group_by!r}."
         )
-    col_prune = qc_cfg.get("column_prune") or {}
-    bids_df = read_participants(Path(participants_tsv).expanduser())
-    subjects = sorted({bids_subject(s) for s in bids_df["subject"].dropna().unique()})
-    min_win = int(classical_config.get("min_windows_per_child") or 0)
-    res: list[set[str]] = []
-    for cond in ("EC_baseline", "EO_baseline"):
-        container = load_descriptor_table(
-            table_path=Path(features_parquet).expanduser(),
-            known_families=KNOWN_FAMILY_TOKENS,
-            condition=cond,
-            target_col=None,
-            subjects=subjects,
-            subject_col="subject",
-            descriptor_families=classical_config.get("descriptor_families"),
-            descriptor_max_abs_value=float(classical_config.get("descriptor_max_abs_value", 1e12)),
-            drop_degenerate_columns=bool(col_prune.get("enabled", False)),
-            max_missing_rate=float(col_prune.get("max_missing_rate", 0.20)),
-            drop_constant_columns=bool(col_prune.get("drop_constant", True)),
-            max_row_drop_rate=col_prune.get("max_row_drop_rate"),
-            location_statistic=classical_config.get("location_statistic"),
-        )
-        container = attach_subject_metadata(container, bids_df, "subject")
-        family_masks, _ = compute_grouped_qc_masks(
-            container, subject_col="subject", qc_config=qc_cfg
-        )
-        ids = qc_keys(container)
-        container.meta = {
-            **dict(container.meta),
-            "family_qc_bad_ids": {f: ids[~m].tolist() for f, m in family_masks.items()},
-            "family_qc_group_by": group_by,
+    return dict(classical_config)
+
+
+def _validate_cohort_configs(cohort_configs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    if isinstance(cohort_configs, Mapping) or not cohort_configs:
+        raise ValueError("cohort_configs must be a non-empty sequence of cohort config mappings.")
+    validated: list[dict[str, Any]] = []
+    for idx, cfg in enumerate(cohort_configs):
+        if not isinstance(cfg, Mapping) or not cfg.get("group_filters") or not cfg.get("evals"):
+            raise ValueError(
+                f"cohort_configs[{idx}] must define non-empty 'group_filters' and 'evals'."
+            )
+        validated.append(dict(cfg))
+    return validated
+
+
+def _parquet_representation(features_parquet: Path, classical_config: Mapping[str, Any]) -> str:
+    if "epoch" in pq.read_schema(features_parquet).names:
+        return "epoch"
+    return str(classical_config.get("representation", "recording"))
+
+
+def usable_subjects_from_features(
+    features_parquets: Path | Sequence[Path],
+    *,
+    participants_tsv: Path,
+    classical_config: Mapping[str, Any],
+    cohort_configs: Sequence[Mapping[str, Any]],
+) -> tuple[set[str], set[str]]:
+    """Return bare BIDS subject IDs surviving cohort-scoped QC in EC and EO.
+
+    Applies each cohort config's ``group_filters`` and stratum filters via
+    :func:`load_condition_scope` before ``keep_first_recording`` and ``apply_unit_qc``,
+    returning the union across all configured feature parquets and cohort configs.
+    """
+    parquet_paths = _as_paths(features_parquets, name="features_parquets")
+    cls_cfg = _validate_classical_config(classical_config)
+    cohorts = _validate_cohort_configs(cohort_configs)
+    p_path = Path(participants_tsv).expanduser()
+    group_col = patient_id_col(read_participants(p_path))
+    ec_subjects: set[str] = set()
+    eo_subjects: set[str] = set()
+    for fp in parquet_paths:
+        rep = _parquet_representation(fp, cls_cfg)
+        for cohort_cfg in cohorts:
+            cfg: dict[str, Any] = {
+                **cls_cfg,
+                **cohort_cfg,
+                "input_mode": "descriptors",
+                "descriptor_table_path": str(fp),
+                "metadata": str(p_path),
+                "bids_root": str(p_path.parent),
+                "subject_col": str(cohort_cfg.get("subject_col", "subject")),
+                "session_col": str(cls_cfg.get("session_col", "session")),
+                "group_col": group_col,
+                "representation": rep,
+            }
+            eval_spec = dict(cohort_cfg["evals"][0])
+            for cond, target_set in (("EC_baseline", ec_subjects), ("EO_baseline", eo_subjects)):
+                container, _, _ = load_condition_scope(cfg, cond, eval_spec)
+                kept, _ = apply_unit_qc(container, container, cfg)
+                target_set.update(
+                    bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str)
+                )
+    return ec_subjects, eo_subjects
+
+
+def _age_excluded_usable_subjects(
+    parquet_paths: Sequence[Path],
+    *,
+    bids_df: pd.DataFrame,
+    participants_tsv: Path,
+    classical_config: Mapping[str, Any],
+) -> tuple[set[str], set[str]]:
+    """Return usable EC/EO bare IDs among age-excluded (0-4 yr) BIDS rows."""
+    if (
+        "age_group" not in bids_df.columns
+        or not bids_df["age_group"].astype(str).str.strip().eq(AGE_EXCLUDED_GROUP).any()
+    ):
+        return set(), set()
+    ec_s: set[str] = set()
+    eo_s: set[str] = set()
+    for fp in parquet_paths:
+        cfg: dict[str, Any] = {
+            **dict(classical_config),
+            "input_mode": "descriptors",
+            "descriptor_table_path": str(fp),
+            "metadata": str(participants_tsv),
+            "bids_root": str(participants_tsv.parent),
+            "subject_col": "subject",
+            "session_col": str(classical_config.get("session_col", "session")),
+            "representation": _parquet_representation(fp, classical_config),
+            "filter_col": ["age_group"],
+            "filter_val": [[AGE_EXCLUDED_GROUP]],
         }
-        kept, _ = apply_unit_qc(container, container, classical_config)
-        if "epoch" in kept.coords and min_win > 1:
-            kept = drop_children_with_few_windows(kept, min_win)
-        res.append({bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str)})
-    return res[0], res[1]
+        loader_args = build_loader_args(cfg, input_mode="descriptors", layout_mode="flat")
+        for cond, target_set in (("EC_baseline", ec_s), ("EO_baseline", eo_s)):
+            container = build_dataset(loader_args, bids_df, cond, target_col=None)
+            if container.X.shape[0] == 0:
+                continue
+            kept, _ = apply_unit_qc(container, container, cfg)
+            target_set.update(
+                bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str)
+            )
+    return ec_s, eo_s
 
 
 def select_representative_row(pool: pd.DataFrame) -> pd.Series:
@@ -150,7 +213,7 @@ def _classify_bids_child_pool(bids_rows: pd.DataFrame) -> tuple[str, pd.DataFram
     under5, older = bool((~age_ok).all()), bids_rows.loc[age_ok]
     gk = "excl_age_0_4" if under5 else "excl_no_usable_rest"
     pool = bids_rows if (under5 or older.empty) else older
-    return gk, pool, bool(bids_rows["has_ec"].any()), bool(bids_rows["has_eo"].any())
+    return gk, pool, bool(pool["has_ec"].any()), bool(pool["has_eo"].any())
 
 
 def _annotate_bids_rest_availability(
@@ -198,8 +261,9 @@ def build_cohort_aggregates(
     *,
     patients_metadata_csv: Path,
     removed_json: Path,
-    features_parquet: Path,
+    features_parquets: Path | Sequence[Path],
     classical_config_yaml: Path,
+    cohort_config_yamls: Path | Sequence[Path],
     participants_tsv: Path | None = None,
     bids_root: Path | None = None,
 ) -> dict[str, Any]:
@@ -210,13 +274,23 @@ def build_cohort_aggregates(
         raise ValueError("One of participants_tsv or bids_root is required.")
     p_path = Path(participants_tsv) if participants_tsv else Path(bids_root) / "participants.tsv"  # type: ignore[arg-type]
     bids_df = read_participants(p_path)
+    parquet_paths = _as_paths(features_parquets, name="features_parquets")
+    cohort_paths = _as_paths(cohort_config_yamls, name="cohort_config_yamls")
     cls_cfg = load_yaml_config(Path(classical_config_yaml).expanduser().resolve())
+    cohort_cfgs = [load_yaml_config(cp.resolve()) for cp in cohort_paths]
     ec_s, eo_s = usable_subjects_from_features(
-        Path(features_parquet),
+        parquet_paths,
+        participants_tsv=p_path,
+        classical_config=cls_cfg,
+        cohort_configs=cohort_cfgs,
+    )
+    ec_04, eo_04 = _age_excluded_usable_subjects(
+        parquet_paths,
+        bids_df=bids_df,
         participants_tsv=p_path,
         classical_config=cls_cfg,
     )
-    bids_df = _annotate_bids_rest_availability(bids_df, ec_s, eo_s)
+    bids_df = _annotate_bids_rest_availability(bids_df, ec_s | ec_04, eo_s | eo_04)
     r_id, b_id = patient_id_col(raw_df), patient_id_col(bids_df)
     raw_by = {int(g): grp for g, grp in raw_df.groupby(raw_df[r_id].astype(int))}
     bids_by = {int(g): grp for g, grp in bids_df.groupby(bids_df[b_id].astype(int))}
@@ -295,14 +369,10 @@ def build_cohort_aggregates(
 def main(argv: Sequence[str] | None = None) -> Path:
     """CLI entry point registered as ``eeg-cohort-summary``."""
     p = argparse.ArgumentParser(description="Build zero-ID cohort characteristics JSON.")
-    for f in (
-        "--patients-metadata",
-        "--removed-json",
-        "--features-parquet",
-        "--classical-config",
-        "--output",
-    ):
+    for f in ("--patients-metadata", "--removed-json", "--classical-config", "--output"):
         p.add_argument(f, type=Path, required=True)
+    for f in ("--features-parquet", "--cohort-config"):
+        p.add_argument(f, type=Path, action="extend", nargs="+", required=True)
     for f in ("--participants-tsv", "--bids-root"):
         p.add_argument(f, type=Path, default=None)
     a = p.parse_args(argv)
@@ -313,8 +383,9 @@ def main(argv: Sequence[str] | None = None) -> Path:
         removed_json=a.removed_json,
         participants_tsv=a.participants_tsv,
         bids_root=a.bids_root,
-        features_parquet=a.features_parquet,
+        features_parquets=a.features_parquet,
         classical_config_yaml=a.classical_config,
+        cohort_config_yamls=a.cohort_config,
     )
     return write_json(Path(a.output).expanduser().resolve(), res)
 
