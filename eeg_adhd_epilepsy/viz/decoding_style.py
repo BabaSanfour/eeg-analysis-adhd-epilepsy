@@ -140,27 +140,13 @@ def resolve_font_sizes(figure_cfg: Mapping[str, Any] | None = None) -> dict[str,
     sizes = dict(DEFAULT_FONTS)
     if not figure_cfg:
         return sizes
-    raw_scale = figure_cfg.get("font_scale")
-    scale = 1.0 if raw_scale is None else float(raw_scale)
-    if "base_font_pt" in figure_cfg and figure_cfg["base_font_pt"] is not None:
-        scale *= float(figure_cfg["base_font_pt"]) / DEFAULT_FONTS["base"]
-    if scale != 1.0:
-        sizes = {k: round(v * scale, 4) for k, v in sizes.items()}
-    fonts_cfg = figure_cfg.get("fonts")
-    if isinstance(fonts_cfg, Mapping):
-        if "base" in fonts_cfg:
-            base_val = float(fonts_cfg["base"])
-            sizes["base"] = base_val
-            if "tick" not in fonts_cfg:
-                sizes["tick"] = base_val
-            if "legend" not in fonts_cfg:
-                sizes["legend"] = base_val
-        for role, val in fonts_cfg.items():
-            if val is not None:
-                sizes[str(role)] = float(val)
-    if "min_font_pt" in figure_cfg and figure_cfg["min_font_pt"] is not None:
-        floor = float(figure_cfg["min_font_pt"])
-        sizes = {k: max(v, floor) for k, v in sizes.items()}
+    fonts = figure_cfg["fonts"]
+    if "base" in fonts:
+        base = float(fonts["base"])
+        sizes.update(base=base, tick=base, legend=base)
+    sizes.update({str(k): float(v) for k, v in fonts.items() if v is not None})
+    if (floor := figure_cfg["min_font_pt"]) is not None:
+        sizes = {k: max(v, float(floor)) for k, v in sizes.items()}
     return sizes
 
 
@@ -195,24 +181,29 @@ def pub_style(figure_cfg: Mapping[str, Any] | None = None) -> Iterator[None]:
 
 def draw_bottom_legend(fig: Figure, legend_cfg: Mapping[str, Any], width_mm: float) -> float:
     """Draw a horizontal figure-wide dot legend from ``legend_cfg`` and return right edge (mm)."""
-    y_fig, fs = float(legend_cfg["y_fig"]), float(legend_cfg["fontsize"])
-    title = str(legend_cfg.get("title") or "")
+    y_fig, fs, title = (
+        float(legend_cfg["y_fig"]),
+        float(legend_cfg["fontsize"]),
+        str(legend_cfg["title"]),
+    )
     items = [(resolve_color(str(it["color"])), str(it["label"])) for it in legend_cfg["items"]]
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0), frameon=False)
     ax.set(xlim=(0.0, width_mm), ylim=(0.0, 1.0), xticks=[], yticks=[])
     ax.patch.set_alpha(0.0)
     ax.set_zorder(10.0)
     ren, ppm = fig.canvas.get_renderer(), fig.dpi / MM_PER_INCH
-    tk: dict[str, Any] = {"fontsize": fs, "color": INK, "va": "center", "ha": "left"}
+    tk: dict[str, Any] = dict(fontsize=fs, color=INK, va="center", ha="left")
     ws_all = []
     for text, wt in ([(title, "bold")] if title else []) + [(lbl, "normal") for _, lbl in items]:
         a = ax.text(0.0, y_fig, text, fontweight=wt, **tk)
         ws_all.append(float(a.get_window_extent(ren).width) / ppm)
         a.remove()
     lw, ws = (ws_all[0], ws_all[1:]) if title else (0.0, ws_all)
-    dd, dg = float(legend_cfg["dot_diameter_mm"]), float(legend_cfg["dot_gap_mm"])
+    dd, dg, ig, ms = (
+        float(legend_cfg[k])
+        for k in ("dot_diameter_mm", "dot_gap_mm", "inter_gap_mm", "dot_markersize")
+    )
     lg = float(legend_cfg["lead_gap_mm"]) if title else 0.0
-    ig, ms = float(legend_cfg["inter_gap_mm"]), float(legend_cfg["dot_markersize"])
     total_w = lw + lg + sum(dd + dg + w for w in ws) + ig * max(0, len(items) - 1)
     x = max(2.8, 0.5 * (width_mm - total_w))
     if title:
@@ -225,81 +216,53 @@ def draw_bottom_legend(fig: Figure, legend_cfg: Mapping[str, Any], width_mm: flo
     return x - ig
 
 
+def _legend_handle(kind: str, color: str, label: str, ms: float = 3.4) -> mlines.Line2D:
+    if kind == "line":
+        return mlines.Line2D([], [], ls="--", lw=0.80, color=color, label=label)
+    if kind == "ring":
+        return mlines.Line2D(
+            [], [], marker="o", ls="None", ms=3.6, mfc=SURFACE, mec=color, mew=0.75, label=label
+        )
+    return mlines.Line2D([], [], marker="o", ls="None", ms=ms, mfc=color, mec="none", label=label)
+
+
 def draw_cloud_legend(fig: Figure, legend_cfg: Mapping[str, Any]) -> None:
-    """Draw a two-part cloud legend box (summary items + optional multi-column colour grid)."""
+    """Draw a two-part cloud legend box (summary items + multi-column colour grid)."""
     l_x, r_x, t_y, b_y = (float(v) for v in legend_cfg["box"])
     ax = fig.add_axes((l_x, b_y, r_x - l_x, t_y - b_y), frameon=False)
     ax.axis("off")
     ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
-    h_top = []
-    for it in legend_cfg["top_items"]:
-        col, lbl, kind = resolve_color(str(it["color"])), str(it["label"]), str(it["kind"])
-        if kind == "line":
-            h_top.append(mlines.Line2D([], [], ls="--", lw=0.80, color=col, label=lbl))
-        elif kind == "ring":
-            h_top.append(
-                mlines.Line2D(
-                    [], [], marker="o", ls="None", ms=3.6, mfc=SURFACE, mec=col, mew=0.75, label=lbl
-                )
-            )
-        else:
-            h_top.append(
-                mlines.Line2D([], [], marker="o", ls="None", ms=3.4, mfc=col, mec="none", label=lbl)
-            )
-    leg_kw: dict[str, Any] = {
-        "loc": "upper left",
-        "frameon": False,
-        "fontsize": font_pt("legend"),
-        "handlelength": 1.15,
-        "handletextpad": 0.45,
-        "borderpad": 0.0,
-        "borderaxespad": 0.0,
-        "labelcolor": INK_SEC,
-    }
+    leg_kw = dict(loc="upper left", frameon=False, fontsize=font_pt("legend"), handlelength=1.15)
+    leg_kw |= dict(handletextpad=0.45, borderpad=0.0, borderaxespad=0.0, labelcolor=INK_SEC)
+    h_top = [
+        _legend_handle(str(i["kind"]), resolve_color(str(i["color"])), str(i["label"]))
+        for i in legend_cfg["top_items"]
+    ]
     l1 = ax.legend(
         handles=h_top,
         bbox_to_anchor=(0.0, 1.0),
         ncol=1,
-        labelspacing=float(legend_cfg.get("top_labelspacing", 0.22)),
+        labelspacing=float(legend_cfg["top_labelspacing"]),
         **leg_kw,
     )
     ax.add_artist(l1)
-    head_y = float(legend_cfg.get("heading_y", 0.50))
-    ax.text(
-        0.0,
-        head_y,
-        str(legend_cfg["group_heading"]),
-        fontsize=font_pt("base"),
-        fontweight="bold",
-        color=INK,
-        ha="left",
-        va="top",
-        clip_on=False,
+    hkw = dict(
+        fontsize=font_pt("base"), fontweight="bold", color=INK, ha="left", va="top", clip_on=False
     )
-    items = list(legend_cfg["group_items"])
-    ncol = int(legend_cfg.get("group_ncol", 1))
+    ax.text(0.0, float(legend_cfg["heading_y"]), str(legend_cfg["group_heading"]), **hkw)
+    items, ncol = list(legend_cfg["group_items"]), int(legend_cfg["group_ncol"])
     nrow = (len(items) + ncol - 1) // ncol
     ordered = [
         items[r * ncol + c] for c in range(ncol) for r in range(nrow) if r * ncol + c < len(items)
     ]
     h_cols = [
-        mlines.Line2D(
-            [],
-            [],
-            marker="o",
-            ls="None",
-            ms=3.5,
-            mfc=resolve_color(str(it["color"])),
-            mec="none",
-            label=str(it["label"]),
-        )
-        for it in ordered
+        _legend_handle("dot", resolve_color(str(i["color"])), str(i["label"]), ms=3.5)
+        for i in ordered
     ]
-    ax.legend(
-        handles=h_cols,
-        bbox_to_anchor=(0.0, float(legend_cfg.get("group_y", head_y - 0.14))),
+    g_kw = dict(
+        bbox_to_anchor=(0.0, float(legend_cfg["group_y"])),
         ncol=ncol,
-        labelspacing=float(legend_cfg.get("group_labelspacing", 0.22)),
-        columnspacing=float(legend_cfg.get("group_columnspacing", 1.10)),
-        **leg_kw,
+        labelspacing=float(legend_cfg["group_labelspacing"]),
+        columnspacing=float(legend_cfg["group_columnspacing"]),
     )
+    ax.legend(handles=h_cols, **g_kw, **leg_kw)

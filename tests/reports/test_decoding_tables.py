@@ -74,36 +74,33 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
     p_tsv = write_table(bids, tmp_path / "p.tsv")
 
     with pytest.raises(TypeError):
-        cs.usable_subjects_from_features(fp, participants_tsv=p_tsv, cohort_configs=coh_cfgs)  # type: ignore[call-arg]
+        cs.usable_subjects_from_features([fp], participants_tsv=p_tsv, cohort_configs=coh_cfgs)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
-        cs.usable_subjects_from_features(fp, participants_tsv=p_tsv, classical_config=cls_cfg)  # type: ignore[call-arg]
-    with pytest.raises(ValueError, match="qc"):
+        cs.usable_subjects_from_features([fp], participants_tsv=p_tsv, classical_config=cls_cfg)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
         cs.usable_subjects_from_features(
-            fp, participants_tsv=p_tsv, classical_config={}, cohort_configs=coh_cfgs
+            fp, participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=coh_cfgs
+        )  # type: ignore[arg-type]
+    with pytest.raises(KeyError):
+        cs.usable_subjects_from_features(
+            [fp], participants_tsv=p_tsv, classical_config={}, cohort_configs=coh_cfgs
         )
-    with pytest.raises(ValueError, match="cohort_configs"):
+    with pytest.raises(ValueError, match="non-empty"):
         cs.usable_subjects_from_features(
-            fp, participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=[]
+            [fp], participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=[]
         )
     with pytest.raises(TypeError):
         cs.build_cohort_aggregates(  # type: ignore[call-arg]
             patients_metadata_csv=p_tsv,
             removed_json=p_tsv,
-            features_parquets=fp,
+            features_parquets=[fp],
             classical_config_yaml=cls_p,
             participants_tsv=p_tsv,
         )
     base_cli = [
-        "--patients-metadata",
-        str(p_tsv),
-        "--removed-json",
-        str(p_tsv),
-        "--features-parquet",
-        str(fp),
-        "--participants-tsv",
-        str(p_tsv),
-        "--output",
-        str(tmp_path / "out.json"),
+        *("--patients-metadata", str(p_tsv), "--removed-json", str(p_tsv)),
+        *("--features-parquet", str(fp), "--participants-tsv", str(p_tsv)),
+        *("--output", str(tmp_path / "out.json")),
     ]
     with pytest.raises(SystemExit):
         cs.main([*base_cli, "--cohort-config", str(coh_ps[0])])
@@ -111,7 +108,7 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
         cs.main([*base_cli, "--classical-config", str(cls_p)])
 
     ec_s, eo_s = cs.usable_subjects_from_features(
-        fp, participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=coh_cfgs
+        [fp], participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=coh_cfgs
     )
     assert len(eo_s) == 16 and len(ec_s) == 15
     assert {"0001", "0002"} <= ec_s and {"0001", "0002"} <= eo_s and "0016" not in ec_s

@@ -168,9 +168,10 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
         {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"},
         {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism"},
     ]
-    panel = {
+    cfg_dir = request.config.rootpath / "configs/reports"
+    base_panel = yaml.safe_load((cfg_dir / "decoding_cohort_figure.yaml").read_text())["panels"][2]
+    panel = base_panel | {
         "id": "c",
-        "type": "score",
         "title": "c   Scores",
         "box": [0.14, 0.98, 0.88, 0.16],
         "title_left": 0.03,
@@ -178,12 +179,13 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
         "scopes": [["EC_baseline", "Eyes closed"]],
         "rows": rows,
     }
-    lbl_p = str(request.config.rootpath / "configs/reports/decoding_labels.yaml")
+    lbl_p = str(cfg_dir / "decoding_labels.yaml")
     out = {"output_dir": str(tmp_path / "out"), "figure_stem": "smoke", "max_dropped_rows": 0}
+    fig_cfg = {"width_mm": 183.0, "height_mm": 90.0, "pdf_dpi": 400, "png_dpi": 300}
     cfg = {
-        "paths": {"chance_summary": str(chance_p), "labels": lbl_p},
-        "figure": {"width_mm": 183.0, "height_mm": 90.0, "pdf_dpi": 400, "png_dpi": 300},
-        "outputs": {**out, "numbers_format": "standard"},
+        "paths": {"chance_summary": [str(chance_p)], "labels": lbl_p},
+        "figure": fig_cfg | {"min_font_pt": None, "fonts": {}},
+        "outputs": {**out, "numbers_format": "standard", "reference_clouds": []},
         "panels": [panel],
     }
     cfg_p = tmp_path / "smoke.yaml"
