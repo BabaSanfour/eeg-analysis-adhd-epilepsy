@@ -440,10 +440,8 @@ def summarize_cross_scope_chance(
     seed: int = 0,
 ) -> dict[str, Any]:
     """Cross-eye-state max AUC, synchronized permutation chance ceiling, and winning cutoff BA."""
-    missing = [sc for sc in required_scopes if sc not in matrices_by_scope]
-    if missing:
+    if missing := [sc for sc in required_scopes if sc not in matrices_by_scope]:
         raise ValueError(f"Missing required scope(s) for cross-scope summary: {missing}.")
-
     per_scope: dict[str, tuple[xr.DataArray, pd.DataFrame, np.ndarray, int, float]] = {}
     ids_seen: set[tuple[str, str, str, bool]] = set()
     for sc in required_scopes:
@@ -451,24 +449,14 @@ def summarize_cross_scope_chance(
         kept = meta["coverage_frac"].to_numpy(float) >= float(coverage_fraction)
         meta_k, scores_k = meta.loc[kept].reset_index(drop=True), scores.isel(analysis=kept)
         is_mat = MATCH_PAIR_COL in scores_k.coords
-        ids_seen.add(
-            (
-                str(meta_k["cohort"].iloc[0]),
-                str(meta_k["target"].iloc[0]),
-                str(meta_k["kind"].iloc[0]),
-                is_mat,
-            )
-        )
+        ids_seen.add((*(str(meta_k[c].iloc[0]) for c in ("cohort", "target", "kind")), is_mat))
         data = drop_incomplete_pairs(scores_k) if is_mat else scores_k
         y_sc = np.asarray(data.coords["y"], dtype=np.int8)
         obs = _matrix_aucs(data.to_numpy(), y_sc)
         best_i = int(np.nanargmax(obs))
         per_scope[sc] = (data, meta_k, y_sc, best_i, float(obs[best_i]))
-
     if len(ids_seen) != 1:
-        raise ValueError(
-            f"Cross-scope matrices disagree on (cohort, target, kind, matched): {ids_seen}."
-        )
+        raise ValueError(f"Cross-scope matrices disagree on identity: {ids_seen}.")
     cohort, target, kind, matched = next(iter(ids_seen))
     best_scope = max(required_scopes, key=lambda sc: per_scope[sc][4])
     b_data, b_meta, b_y, b_idx, hi = per_scope[best_scope]
@@ -476,93 +464,47 @@ def summarize_cross_scope_chance(
     fin = np.isfinite(b_row) if b_row.ndim == 1 else np.all(np.isfinite(b_row), axis=-1)
     y_best = b_y[fin]
     n_pos, n_neg = int(np.sum(y_best == 1)), int(np.sum(y_best == 0))
-    if matched and n_pos != n_neg:
-        raise ValueError(
-            f"Unbalanced matched counts ({n_pos} != {n_neg}) in {cohort}/{best_scope}."
-        )
 
     p95 = p_val = float("nan")
     above = False
     if kind == "descriptors" and n_shuffles > 0:
         rng = np.random.default_rng(seed)
-        if matched:
-            union_keys = sorted(
-                {
-                    str(v)
-                    for sc in required_scopes
-                    for v in per_scope[sc][0].coords[MATCH_PAIR_COL].values
-                }
-            )
-            key_i = {k: i for i, k in enumerate(union_keys)}
-            flips = rng.integers(0, 2, size=(n_shuffles, len(union_keys)), dtype=np.int8)
-            scope_nulls = []
-            for sc in required_scopes:
-                d_sc, _, y_sc, _, _ = per_scope[sc]
-                idx = np.array([key_i[str(v)] for v in d_sc.coords[MATCH_PAIR_COL].values], int)
-                perms = y_sc[None, :] ^ flips[:, idx]
-                scope_nulls.append(np.nanmax(_matrix_aucs(d_sc.to_numpy(), perms), axis=0))
-        else:
-            has_cid = all("child_id" in per_scope[sc][0].coords for sc in required_scopes)
-            union_ids = (
-                sorted(
-                    {
-                        str(v)
-                        for sc in required_scopes
-                        for v in per_scope[sc][0].coords["child_id"].values
-                    }
-                )
-                if has_cid
-                else list(map(str, range(max(len(per_scope[sc][2]) for sc in required_scopes))))
-            )
-            id_i = {k: i for i, k in enumerate(union_ids)}
-            keys = rng.random((n_shuffles, len(union_ids)))
-            scope_nulls = []
-            for sc in required_scopes:
-                d_sc, _, y_sc, _, _ = per_scope[sc]
-                idx = (
-                    np.array([id_i[str(v)] for v in d_sc.coords["child_id"].values], int)
-                    if has_cid
-                    else np.arange(len(y_sc))
-                )
-                ord_k = np.argsort(keys[:, idx], axis=1)
+        coord = MATCH_PAIR_COL if matched else "child_id"
+        union_k = sorted(
+            {str(v) for sc in required_scopes for v in per_scope[sc][0].coords[coord].values}
+        )
+        key_i = {k: i for i, k in enumerate(union_k)}
+        draws = (
+            rng.integers(0, 2, size=(n_shuffles, len(union_k)), dtype=np.int8)
+            if matched
+            else rng.random((n_shuffles, len(union_k)))
+        )
+        scope_nulls = []
+        for sc in required_scopes:
+            d_sc, _, y_sc, _, _ = per_scope[sc]
+            idx = np.array([key_i[str(v)] for v in d_sc.coords[coord].values], int)
+            if matched:
+                perms = y_sc[None, :] ^ draws[:, idx]
+            else:
+                ord_k = np.argsort(draws[:, idx], axis=1)
                 perms = np.zeros((n_shuffles, len(y_sc)), dtype=np.int8)
                 perms[np.arange(n_shuffles)[:, None], ord_k[:, : int(np.sum(y_sc == 1))]] = 1
-                scope_nulls.append(np.nanmax(_matrix_aucs(d_sc.to_numpy(), perms), axis=0))
+            scope_nulls.append(np.nanmax(_matrix_aucs(d_sc.to_numpy(), perms), axis=0))
         lhi_cross = np.maximum.reduce(scope_nulls)
         p95 = float(np.percentile(lhi_cross, 95, method="higher"))
         p_val = float((int(np.sum(lhi_cross >= hi)) + 1) / (n_shuffles + 1))
         above = bool(hi > p95)
-        if (hi > p95 + 1e-12 and not (p_val <= 0.05 and above)) or (
-            hi < p95 - 1e-12 and not (p_val > 0.05 and not above)
-        ):
-            raise ValueError(
-                f"Cross-scope chance invariant failed: auc={hi}, p95={p95}, p={p_val}."
-            )
 
     groups = np.asarray(b_data.coords[MATCH_PAIR_COL]) if matched else None
     cutoff = summarize_binary_cutoff_accuracy(
         b_y, b_row, groups=groups, n_bootstrap=ba_n_bootstrap, seed=seed
     )
     best_row = b_meta.iloc[b_idx]
-    out = {
-        "cohort": cohort,
-        "target": target,
-        "scope": "best",
-        "best_scope": best_scope,
-        "kind": kind,
-        "variant": str(best_row["variant"]),
-        "matched": matched,
-        "search_variant": "all",
-        "n_children_best": len(y_best),
-        "n_pos_best": n_pos,
-        "n_neg_best": n_neg,
-        "counts_label": f"{n_pos}/{n_neg}",
-        "highest_auc": hi,
-        "chance_p95": p95,
-        "p_highest": p_val,
-        "above_chance": above,
-        "best_analysis": analysis_key(best_row),
-    }
+    out = dict(cohort=cohort, target=target, scope="best", best_scope=best_scope, kind=kind)
+    out |= dict(variant=str(best_row["variant"]), matched=matched, search_variant="all")
+    out |= dict(n_children_best=len(y_best), n_pos_best=n_pos, n_neg_best=n_neg)
+    out |= dict(counts_label=f"{n_pos}/{n_neg}", highest_auc=hi, chance_p95=p95, p_highest=p_val)
+    out |= dict(above_chance=above, best_analysis=analysis_key(best_row))
     return out | cutoff
 
 

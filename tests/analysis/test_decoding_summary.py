@@ -169,9 +169,14 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
         {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"},
         {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism"},
     ]
+    cfg_dir = request.config.rootpath / "configs/reports"
+    base_p = next(
+        p
+        for p in yaml.safe_load((cfg_dir / "decoding_cohort_figure.yaml").read_text())["panels"]
+        if p["id"] == "c"
+    )
     panel = {
-        "id": "c",
-        "type": "score",
+        **base_p,
         "title": "c   Scores",
         "box": [0.14, 0.98, 0.88, 0.16],
         "title_left": 0.03,
@@ -179,7 +184,7 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
         "scopes": [["EC_baseline", "Eyes closed"]],
         "rows": rows,
     }
-    lbl_p = str(request.config.rootpath / "configs/reports/decoding_labels.yaml")
+    lbl_p = str(cfg_dir / "decoding_labels.yaml")
     out = {"output_dir": str(tmp_path / "out"), "figure_stem": "smoke", "max_dropped_rows": 0}
     cfg = {
         "paths": {"chance_summary": str(chance_p), "labels": lbl_p},
@@ -200,12 +205,11 @@ def test_cross_scope_chance_and_guards():
     rng, n_p = np.random.default_rng(42), 18
     y = np.tile([0, 1], n_p).astype(np.int8)
     coords = {"y": ("child", y), MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_p), 2))}
-    meta = pd.DataFrame(
-        [{**_META, "analysis_mode": "flat", "unit_name": "all", "coverage_frac": 1.0}]
-    )
+    m_row = {**_META, "analysis_mode": "flat", "unit_name": "all", "coverage_frac": 1.0}
+    meta = pd.DataFrame([m_row])
     mats = {}
-    for sc, boost in (("EC_baseline", 0.0), ("EO_baseline", 2.2), ("pooled", 0.1)):
-        s = (y * boost + rng.normal(0.0, 0.5, size=2 * n_p))[None, :]
+    for sc, b in (("EC_baseline", 0.0), ("EO_baseline", 2.2), ("pooled", 0.1)):
+        s = (y * b + rng.normal(0.0, 0.5, size=2 * n_p))[None, :]
         mats[sc] = (
             xr.DataArray(s, dims=("analysis", "child"), coords=coords),
             meta.assign(scope=sc),
@@ -213,9 +217,11 @@ def test_cross_scope_chance_and_guards():
     res = summarize_cross_scope_chance(mats, n_shuffles=200, ba_n_bootstrap=5, seed=5)
     assert res["best_scope"] == "EO_baseline" and res["above_chance"] and res["p_highest"] <= 0.05
     assert res["n_pos_best"] == res["n_neg_best"] == n_p and np.isfinite(res["bal_acc_pct"])
-    mats_u = {sc: (da.drop_vars(MATCH_PAIR_COL), df) for sc, (da, df) in mats.items()}
-    assert not summarize_cross_scope_chance(mats_u, n_shuffles=80, ba_n_bootstrap=5, seed=5)[
-        "matched"
-    ]
+    cids = ("child", np.arange(2 * n_p))
+    unm = {sc: (da.drop_vars(MATCH_PAIR_COL), df) for sc, (da, df) in mats.items()}
+    unm_c = {sc: (da.assign_coords(child_id=cids), df) for sc, (da, df) in unm.items()}
+    assert not summarize_cross_scope_chance(unm_c, n_shuffles=80, ba_n_bootstrap=5)["matched"]
+    with pytest.raises(KeyError):
+        summarize_cross_scope_chance(unm, n_shuffles=10, ba_n_bootstrap=5)
     with pytest.raises(ValueError, match="Missing required scope"):
         summarize_cross_scope_chance({"EC_baseline": mats["EC_baseline"]})

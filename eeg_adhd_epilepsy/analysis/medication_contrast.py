@@ -47,7 +47,7 @@ from coco_pipe.decoding import (
     safe_group_n_splits,
     write_run_status,
 )
-from coco_pipe.io import read_json, read_table
+from coco_pipe.io import read_json
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -866,251 +866,86 @@ def contrasts(
 
 
 _FORBIDDEN_MED_FEATURES = frozenset(
-    {
-        "asm",
-        "LEV",
-        "LTG",
-        "LCS",
-        "CLB",
-        "CBZ",
-        "VPA",
-        "ETH",
-        "TPM",
-        "RUF",
-        "BRV",
-        "STP",
-        "OXZ",
-        "CBM",
-        "other_asm",
-    }
+    "asm LEV LTG LCS CLB CBZ VPA ETH TPM RUF BRV STP OXZ CBM other_asm".split()
 )
-_MATCH_TO_SCHEME_ID = {
-    "": "none",
-    "none": "none",
-    "sex": "sex",
-    "age_group": "age_group",
-    "autism": "autism",
-    "age_group,sex": "age_sex",
-    "autism,age_group,sex": "autism_age_sex",
-    "epilepsy,asm_resistant": "epilepsy_asm",
-    "epilepsy,asm_resistant,age_group,sex": "epilepsy_asm_age_sex",
-    "epilepsy,asm_resistant,autism,age_group,sex": "all_five",
-}
-
-
-_TRANSFER_BLOCKS = {"cross_drug": "drug_transfer", "med_to_unmed": "transfer"}
 
 
 def load_medication_contrast_grid(
-    path: Path, *, cohort: str | None = None, variant: str = "base"
+    path: Path, *, valid_schemes: Collection[str] | None = None
 ) -> dict[str, Any]:
-    """Load a multi-scheme medication-contrast grid from JSON, parquet, or run directory."""
+    """Load the multi-scheme medication-contrast JSON grid and guard against non-EEG features."""
     src = Path(path).expanduser()
-    if src.is_dir():
-        raw_schemes: dict[str, Any] = {}
-        for sub_json in sorted(src.rglob("summary.json")):
-            obj = read_json(sub_json)
-            mkey = ",".join(obj["matched_on"])
-            sid = _MATCH_TO_SCHEME_ID[mkey]
-            raw_schemes[sid] = {
-                "requested_match": mkey or "none",
-                **obj["by_source"]["descriptors"],
-            }
-        grid: dict[str, Any] = {"schemes": raw_schemes, "source_file": str(src)}
-    elif src.suffix.lower() == ".json":
-        grid = dict(read_json(src))
-        grid["source_file"] = str(src)
-    else:
-        df = read_table(src, drop_all_empty=False)
-        if cohort is not None:
-            df = df.loc[df["cohort"].astype(str) == str(cohort)]
-        if "variant" in df.columns:
-            df = df.loc[df["variant"].astype(str) == str(variant)]
-        raw_schemes = {}
-        for _, row in df.iterrows():
-            mkey = str(row["matched_on"]).strip()
-            sid = _MATCH_TO_SCHEME_ID[mkey]
-            desc = row["descriptors"]
-            obj = json.loads(desc) if isinstance(desc, str) else dict(desc)
-            raw_schemes[sid] = {"requested_match": mkey or "none", **obj}
-        grid = {"schemes": raw_schemes, "source_file": str(src)}
-
-    if src.suffix.lower() == ".json" or "feature_names" in grid:
-        bad = [
-            str(c)
-            for c in grid["feature_names"]
-            if "_ch-" not in str(c) or str(c) in _FORBIDDEN_MED_FEATURES
-        ]
-        if bad:
-            raise ValueError(f"Non-EEG feature(s) in medication contrast grid: {bad[:10]}.")
-
-    schemes_norm: dict[str, dict[str, Any]] = {}
-    for sid, sobj in grid["schemes"].items():
-        entry = dict(sobj)
-        if "against_draws" not in entry and "unmedicated_vs_control" in entry:
-            entry["against_draws"] = entry["unmedicated_vs_control"]
-        if "fully_realised" not in entry:
-            req_raw = entry["requested_match"]
-            req_key = (
-                ",".join(map(str, req_raw))
-                if isinstance(req_raw, list)
-                else str(req_raw).replace("+", ",")
-            ) or "none"
-            fr: dict[str, bool] = {}
-            for bkey in ("against_draws", "transfer", "drug_transfer"):
-                if bkey in entry and "realised_match_shares" in entry[bkey]:
-                    sh = entry[bkey]["realised_match_shares"]
-                    ctrl, drw = sh["controls"], sh["drawn"]
-                    fr[bkey] = (
-                        req_key in ctrl
-                        and req_key in drw
-                        and float(ctrl[req_key]) >= 1.0 - 1e-12
-                        and float(drw[req_key]) >= 1.0 - 1e-12
-                    )
-            entry["fully_realised"] = fr
-        schemes_norm[str(sid)] = entry
-    grid["schemes"] = schemes_norm
-    return grid
+    grid = dict(read_json(src))
+    bad = [
+        str(c)
+        for c in grid["feature_names"]
+        if "_ch-" not in str(c) or str(c) in _FORBIDDEN_MED_FEATURES
+    ]
+    if bad:
+        raise ValueError(f"Non-EEG feature(s) in medication contrast grid: {bad[:10]}.")
+    if valid_schemes is not None and (unknown := sorted(set(grid["schemes"]) - set(valid_schemes))):
+        raise ValueError(f"Unknown matching scheme(s) in medication contrast grid: {unknown}.")
+    return {**grid, "source_file": str(src)}
 
 
 def extract_normalisation_table(
     grid: Mapping[str, Any], schemes: Sequence[Mapping[str, Any]]
 ) -> pd.DataFrame:
     """Extract fully realised unmedicated-vs-medicated AUC difference rows for Fig 2c & Table S6."""
-    src = str(grid["source_file"])
-    rows: list[dict[str, Any]] = []
+    src, rows = str(grid["source_file"]), []
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])
         sc = grid["schemes"][sid]
-        if not bool(sc["fully_realised"]["against_draws"]):
+        if not sc["fully_realised"]["against_draws"]:
             raise ValueError(f"Scheme {sid!r} is not fully realised for 'against_draws'.")
         ad = sc["against_draws"]
         ref, drw, diff = ad["reference_auc"], ad["drawn_auc"], ad["difference"]
         share = float(ad["share_of_draws_reference_higher"])
+        r = dict(section_order=order, scheme_key=sid, row_label=str(spec["label"]))
+        r |= dict(plot_label=str(spec["plot_label"]), n_draws=int(ad["n_draws"]))
+        for pfx, d in (("unmed_auc", ref), ("med_auc", drw), ("diff_unmed_minus_med", diff)):
+            r[f"{pfx}_median"], r[f"{pfx}_lo95"], r[f"{pfx}_hi95"] = (
+                float(d["median"]),
+                float(d["95"][0]),
+                float(d["95"][1]),
+            )
         rows.append(
-            {
-                "section_order": order,
-                "scheme_key": sid,
-                "row_label": str(spec["label"]),
-                "plot_label": str(spec["plot_label"]),
-                "n_draws": int(ad["n_draws"]),
-                "unmed_auc_median": float(ref["median"]),
-                "unmed_auc_lo95": float(ref["95"][0]),
-                "unmed_auc_hi95": float(ref["95"][1]),
-                "med_auc_median": float(drw["median"]),
-                "med_auc_lo95": float(drw["95"][0]),
-                "med_auc_hi95": float(drw["95"][1]),
-                "diff_unmed_minus_med_median": float(diff["median"]),
-                "diff_unmed_minus_med_lo95": float(diff["95"][0]),
-                "diff_unmed_minus_med_hi95": float(diff["95"][1]),
-                "share_unmed_higher": share,
-                "share_unmed_higher_pct": share * 100.0,
-                "source_file": src,
-            }
+            r
+            | dict(share_unmed_higher=share, share_unmed_higher_pct=share * 100.0, source_file=src)
         )
     return pd.DataFrame(rows)
 
 
 def extract_transfer_table(
-    grid: Mapping[str, Any], *, block: str, schemes: Sequence[Mapping[str, Any]]
+    grid: Mapping[str, Any],
+    *,
+    block_spec: Mapping[str, Any],
+    schemes: Sequence[Mapping[str, Any]],
 ) -> pd.DataFrame:
-    """Extract fully realised transfer & own-test AUC rows for Fig 2d and Table S7."""
-    bkey = _TRANSFER_BLOCKS[block]
-    src = str(grid["source_file"])
-    rows: list[dict[str, Any]] = []
+    """Extract fully realised transfer & own-test AUC rows from a YAML-configured block spec."""
+    bkey, ckey = str(block_spec["json_key"]), str(block_spec["counts_key"])
+    src, rows = str(grid["source_file"]), []
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])
         sc = grid["schemes"][sid]
-        if not bool(sc["fully_realised"][bkey]):
+        if not sc["fully_realised"][bkey]:
             raise ValueError(f"Scheme {sid!r} is not fully realised for {bkey!r}.")
-        obj = sc[bkey]
-        if block == "cross_drug":
-            mph_own_k = (
-                "methylphenidate_own_auc"
-                if "methylphenidate_own_auc" in obj
-                else "methylphenidate_vs_control_auc"
+        obj, cnt = sc[bkey], sc[ckey]
+        base = dict(scheme_order=order, scheme_key=sid, row_label=str(spec["label"]))
+        base |= dict(plot_label=str(spec["plot_label"]), n_group1_per_draw=int(cnt["n_reference"]))
+        base |= dict(
+            n_non_adhd_per_draw=int(cnt["n_controls"]), n_draws=int(cnt["n_draws"]), source_file=src
+        )
+        for sdef in block_spec["series"]:
+            st = obj[str(sdef["key"])]
+            rec = dict(series_id=str(sdef["id"]), series_label=str(sdef["label"]))
+            rec |= dict(model_group=str(sdef["model_group"]), test_role=str(sdef["role"]))
+            rec |= dict(
+                auc_median=float(st["median"]),
+                auc_95_lo=float(st["95"][0]),
+                auc_95_hi=float(st["95"][1]),
             )
-            ldx_own_k = (
-                "lisdexamfetamine_own_auc"
-                if "lisdexamfetamine_own_auc" in obj
-                else "lisdexamfetamine_vs_control_auc"
-            )
-            series_defs = (
-                (
-                    "mph_on_ldx",
-                    "methylphenidate",
-                    "transfer",
-                    "MPH model on LDX against non-ADHD (transfer)",
-                    "methylphenidate_model_on_lisdexamfetamine_auc",
-                ),
-                (
-                    "mph_on_mph",
-                    "methylphenidate",
-                    "own_test",
-                    "MPH model on MPH against non-ADHD (own test)",
-                    mph_own_k,
-                ),
-                (
-                    "ldx_on_mph",
-                    "lisdexamfetamine",
-                    "transfer",
-                    "LDX model on MPH against non-ADHD (transfer)",
-                    "lisdexamfetamine_model_on_methylphenidate_auc",
-                ),
-                (
-                    "ldx_on_ldx",
-                    "lisdexamfetamine",
-                    "own_test",
-                    "LDX model on LDX against non-ADHD (own test)",
-                    ldx_own_k,
-                ),
-            )
-            n_ref = int(obj["n_reference"])
-            n_ctrl = int(obj["n_controls"])
-            n_drw = int(obj["n_draws"])
-        else:
-            ag = sc["against_draws"]
-            series_defs = (
-                (
-                    "med_on_unmed",
-                    "medicated",
-                    "transfer",
-                    "Medicated model on unmedicated ADHD against non-ADHD (transfer)",
-                    "unmedicated_vs_control_auc",
-                ),
-                (
-                    "med_on_med",
-                    "medicated",
-                    "own_test",
-                    "Medicated model on medicated ADHD against non-ADHD (own test)",
-                    "medicated_vs_control_auc",
-                ),
-            )
-            n_ref = int(ag["n_reference"])
-            n_ctrl = int(ag["n_controls"])
-            n_drw = int(ag["n_draws"])
-        for series_id, model_grp, role, slbl, jkey in series_defs:
-            stat = obj[jkey]
-            rows.append(
-                {
-                    "scheme_order": order,
-                    "scheme_key": sid,
-                    "row_label": str(spec["label"]),
-                    "plot_label": str(spec["plot_label"]),
-                    "series_id": series_id,
-                    "series_label": slbl,
-                    "model_group": model_grp,
-                    "test_role": role,
-                    "n_group1_per_draw": n_ref,
-                    "n_group2_per_draw": n_ref,
-                    "n_non_adhd_per_draw": n_ctrl,
-                    "n_draws": n_drw,
-                    "auc_median": float(stat["median"]),
-                    "auc_95_lo": float(stat["95"][0]),
-                    "auc_95_hi": float(stat["95"][1]),
-                    "source_file": src,
-                }
-            )
+            rows.append(base | rec)
     return pd.DataFrame(rows)
 
 

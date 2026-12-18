@@ -1,7 +1,6 @@
 # Configuration for the decoding winners CSV and LaTeX table (eeg-decoding-table).
 # Replace the relative paths below (or pass --derived-dir) to point to your derived tables.
 table_type: "decoding_winners"
-target: "med_adhd_vs_ctrl"
 parbox_width_mm: 11.5
 
 paths:
@@ -28,8 +27,8 @@ tex_header: |-
   \textbf{Group} & \textbf{Eye state} & \textbf{Analysis} & \textbf{ADHD / non-ADHD} & \textbf{AUC} & \textbf{(95th pct.)} & \textbf{$p$} & \textbf{\% [95\% CI]} & \textbf{ADHD / non-ADHD} & \textbf{Winning analysis (kind)} & \textbf{Level and cleaning} & \textbf{Model} \\
   \midrule
 
-group_keys: ["all", "no_autism", "with_epilepsy", "no_epilepsy", "neither"]
-scope_keys: ["EC_baseline", "EO_baseline", "pooled"]
+sections:
+  - {title: null, count_groups: null, target: "med_adhd_vs_ctrl", scopes: ["EC_baseline", "EO_baseline", "pooled"], group_keys: ["all", "no_autism", "with_epilepsy", "no_epilepsy", "neither"]}
 analyses:
   - {series: "matched_eeg", matched: true, kind: "descriptors"}
   - {series: "unmatched_eeg", matched: false, kind: "descriptors"}

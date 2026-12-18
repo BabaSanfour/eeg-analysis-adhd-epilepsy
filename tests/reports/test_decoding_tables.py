@@ -131,5 +131,5 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
         args = ["--config", str(cfg_dir / cfg), "--derived-dir", str(drv), "--output-dir", str(out)]
         csv_p, tex_p = table_cli_main(args)
         df_t, tex = pd.read_csv(csv_p), tex_p.read_text(encoding="utf-8")
-        assert len(df_t) == n_exp and not ids & set(df_t)
-        assert "\\begin{table}" not in tex and "\\begin{tabular*}" in tex
+        assert len(df_t) == n_exp and not ids & set(df_t) and "\\begin{tabular*}" in tex
+        assert "\\begin{table}" not in tex
