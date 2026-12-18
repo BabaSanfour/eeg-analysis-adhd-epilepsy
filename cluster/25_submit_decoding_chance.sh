@@ -30,7 +30,8 @@ dra_pin_threads 1
 
 echo "Shard $((SHARD_IDX + 1))/$N_SHARDS  Matrices: $MATRIX_DIR  Output: $OUTPUT_DIR"
 
-python -m eeg_adhd_epilepsy.analysis.decoding_summary \
+python -m eeg_adhd_epilepsy.analysis.decoding_summary shard \
+    --config "$PROJECT_ROOT/configs/analyses/decoding/summary.yaml" \
     --matrix-dir "$MATRIX_DIR" \
     --output-dir "$OUTPUT_DIR" \
     --shard-idx "$SHARD_IDX" \

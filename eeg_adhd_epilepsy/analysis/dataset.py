@@ -35,6 +35,13 @@ from eeg_adhd_epilepsy.qc.feature_qc import compute_grouped_qc_masks
 
 logger = logging.getLogger(__name__)
 
+DESCRIPTOR_COLUMN_PREFIXES: tuple[str, ...] = tuple(f"{token}_" for token in KNOWN_FAMILY_TOKENS)
+
+
+def descriptor_feature_columns(columns: Sequence[str]) -> list[str]:
+    """Return descriptor feature column names matching ``KNOWN_FAMILY_TOKENS`` prefixes."""
+    return [str(col) for col in columns if str(col).startswith(DESCRIPTOR_COLUMN_PREFIXES)]
+
 
 def build_container(
     bids_root: Path,

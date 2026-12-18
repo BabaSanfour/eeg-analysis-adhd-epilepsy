@@ -17,6 +17,7 @@ __all__ = [
     "child_column",
     "child_multiclass_scores",
     "child_scores",
+    "child_unit_predictions",
     "ensemble",
     "evaluate",
     "late_fusion",
@@ -29,7 +30,9 @@ def child_column(predictions: pd.DataFrame) -> str:
     """Child-ID column in *predictions*: ``Group_id`` when present, else ``Group``."""
     if "Group_id" in predictions.columns and predictions["Group_id"].notna().any():
         return "Group_id"
-    return "Group"
+    if "Group" in predictions.columns:
+        return "Group"
+    raise KeyError("Predictions DataFrame is missing both 'Group_id' and 'Group'.")
 
 
 def proba_columns(predictions: pd.DataFrame) -> list[str]:
@@ -43,45 +46,88 @@ def proba_columns(predictions: pd.DataFrame) -> list[str]:
     return proba
 
 
-def _unit_predictions(predictions: pd.DataFrame, proba: list[str]) -> pd.DataFrame:
+def _unit_predictions(
+    predictions: pd.DataFrame, proba: list[str]
+) -> tuple[pd.DataFrame, pd.Series]:
+    if predictions.empty:
+        raise ValueError("Predictions DataFrame is empty.")
     col = child_column(predictions)
     within = bool(
         "y_true" in predictions
-        and not predictions.empty
         and int(predictions.groupby(col, sort=False)["y_true"].nunique().max()) > 1
     )
-    if "inference_unit" in predictions:
-        unit_col, frame = "inference_unit", predictions
-    elif within:
-        unit_col = "_inference_unit"
-        frame = predictions.assign(
-            _inference_unit=predictions[col].astype(str)
-            + "__"
-            + predictions["y_true"].astype(int).astype(str)
+    if "inference_unit" in predictions.columns:
+        unit_col = "inference_unit"
+        if len(proba) > 2:
+            agg = (
+                predictions.groupby(unit_col, sort=False, observed=True)
+                .agg({"y_true": "first", col: "first", **{c: "mean" for c in proba}})
+                .reset_index()
+                .rename(columns={unit_col: "InferentialUnitID"})
+            )
+            child_series = agg[col]
+        else:
+            agg = aggregate_predictions_for_inference(
+                predictions,
+                metric="roc_auc",
+                task="classification",
+                unit_of_inference=unit_col,
+                custom_aggregation="mean",
+            )
+            unit_to_child = predictions.groupby(unit_col, sort=False, observed=True)[col].first()
+            child_series = agg["InferentialUnitID"].map(unit_to_child)
+        return agg.assign(_unit_key=agg["InferentialUnitID"].astype(str)), child_series
+
+    if within:
+        agg = (
+            predictions.groupby([col, "y_true"], sort=False, observed=True)[proba]
+            .mean()
+            .reset_index()
+            .rename(columns={col: "InferentialUnitID"})
+        )
+        unit_keys = pd.Series(
+            list(zip(agg["InferentialUnitID"].astype(str), agg["y_true"].astype(int), strict=True)),
+            index=agg.index,
+        )
+        return agg.assign(_unit_key=unit_keys), agg["InferentialUnitID"]
+
+    if len(proba) > 2:
+        agg = (
+            predictions.groupby(col, sort=False, observed=True)
+            .agg({"y_true": "first", **{c: "mean" for c in proba}})
+            .reset_index()
+            .rename(columns={col: "InferentialUnitID"})
         )
     else:
-        unit_col, frame = col, predictions
-    if len(proba) > 2:
-        agg_d = {"y_true": "first", **{c: "mean" for c in proba}}
-        return (
-            frame.groupby(unit_col, sort=False, observed=True)
-            .agg(agg_d)
-            .reset_index()
-            .rename(columns={unit_col: "InferentialUnitID"})
+        agg = aggregate_predictions_for_inference(
+            predictions,
+            metric="roc_auc",
+            task="classification",
+            unit_of_inference=col,
+            custom_aggregation="mean",
         )
-    return aggregate_predictions_for_inference(
-        frame,
-        metric="roc_auc",
-        task="classification",
-        unit_of_inference=unit_col,
-        custom_aggregation="mean",
+    return agg.assign(_unit_key=agg["InferentialUnitID"].astype(str)), agg["InferentialUnitID"]
+
+
+def child_unit_predictions(predictions: pd.DataFrame) -> pd.DataFrame:
+    """Return unit-level predictions with explicit ``unit_key``, ``child``, ``y``, and probs."""
+    proba = proba_columns(predictions)
+    agg, bare_child = _unit_predictions(predictions, proba)
+    return pd.DataFrame(
+        {
+            "unit_key": agg["_unit_key"],
+            "child": bare_child,
+            "y": agg["y_true"],
+            "score": agg[proba[-1]],
+            **{c: agg[c].to_numpy(float) for c in proba},
+        }
     )
 
 
 def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
     """One row per inference unit of a fit's predictions: label and mean positive-class score."""
     proba = proba_columns(predictions)
-    agg = _unit_predictions(predictions, proba)
+    agg, _ = _unit_predictions(predictions, proba)
     return pd.DataFrame(
         {"child": agg["InferentialUnitID"], "y": agg["y_true"], "score": agg[proba[-1]]}
     )
@@ -90,7 +136,7 @@ def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
 def child_multiclass_scores(predictions: pd.DataFrame) -> pd.DataFrame:
     """One row per child with averaged class probabilities across ``y_proba_*`` columns."""
     proba = proba_columns(predictions)
-    agg = _unit_predictions(predictions, proba)
+    agg, _ = _unit_predictions(predictions, proba)
     return pd.DataFrame(
         {
             "child": agg["InferentialUnitID"],
@@ -103,11 +149,19 @@ def child_multiclass_scores(predictions: pd.DataFrame) -> pd.DataFrame:
 def multiclass_ovr_auc(proba: np.ndarray, labels: np.ndarray) -> float:
     """Mean one-against-the-rest ROC-AUC across observed classes."""
     arr, y = np.asarray(proba, np.float64), np.asarray(labels, int)
+    if len(y) == 0 or arr.ndim != 2:
+        raise ValueError("multiclass_ovr_auc requires a non-empty 2D probability array.")
     classes = np.unique(y)
-    if len(classes) < 2 or arr.ndim != 2 or arr.shape[1] < len(classes):
-        return float("nan")
+    if len(classes) < 2:
+        raise ValueError("multiclass_ovr_auc requires at least two distinct classes.")
+    if arr.shape[1] < len(classes):
+        raise ValueError(
+            f"Probability columns ({arr.shape[1]}) fewer than observed classes ({len(classes)})."
+        )
     aucs = [float(ranked_auc(arr[:, int(c)], (y == c).astype(np.int8))) for c in sorted(classes)]
-    return float(np.mean(aucs)) if all(np.isfinite(aucs)) else float("nan")
+    if not all(np.isfinite(aucs)):
+        raise ValueError("Non-finite class AUC encountered in multiclass_ovr_auc.")
+    return float(np.mean(aucs))
 
 
 def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:

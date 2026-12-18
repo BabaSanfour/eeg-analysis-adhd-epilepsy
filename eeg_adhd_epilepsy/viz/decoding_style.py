@@ -9,8 +9,11 @@ from typing import Any
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
+from eeg_adhd_epilepsy.utils.artifacts import require_key
+
 __all__ = [
     "COL_ADHD",
+    "COL_BETWEEN_CURVES",
     "COL_CHARCOAL",
     "COL_CLOUD_INSIDE",
     "COL_DIVIDER",
@@ -42,7 +45,8 @@ MM_PER_INCH, PANEL_TITLE_PAD_PT = 25.4, 4.5
 INK, INK_SEC, SURFACE = "#0B0B0B", "#4F4E4B", "#FFFFFF"
 COL_ADHD, COL_GUESS_CURVE, COL_CHARCOAL = "#111827", "#1F2937", "#374151"
 COL_SLATE, COL_GREY, COL_MID_GREY = "#4B5563", "#6B7280", "#8C9099"
-COL_LIGHT_GREY, COL_CLOUD_INSIDE, COL_PALE_SLATE = "#9CA3AF", "#C8CCD2", "#CBD5E1"
+COL_LIGHT_GREY, COL_CLOUD_INSIDE, COL_BETWEEN_CURVES = "#9CA3AF", "#C8CCD2", "#B8BDC5"
+COL_PALE_SLATE = "#CBD5E1"
 COL_PALE_GREY, COL_HIST_NEG, COL_DIVIDER = "#D1D5DB", "#D5D8DD", "#E5E7EB"
 
 COMORBIDITY_COLORS = {
@@ -70,7 +74,7 @@ _NAMED_COLORS = {
     "slate": COL_SLATE,
     "mid_grey": COL_MID_GREY,
     "cloud_other": COL_MID_GREY,
-    "between_curves": "#B8BDC5",
+    "between_curves": COL_BETWEEN_CURVES,
 }
 PAPER_RC = {
     "font.family": "sans-serif",
@@ -123,8 +127,11 @@ _ACTIVE_FONTS: dict[str, float] = dict(DEFAULT_FONTS)
 
 
 def resolve_color(name_or_hex: str) -> str:
-    """Resolve a named palette key to its hex colour, returning raw hex strings unchanged."""
-    return _NAMED_COLORS.get(str(name_or_hex), str(name_or_hex))
+    """Resolve a named palette key to its hex colour, leaving explicit ``#`` hex unchanged."""
+    val = str(name_or_hex)
+    if val.startswith("#"):
+        return val
+    return str(require_key(_NAMED_COLORS, val, "named_colors"))
 
 
 def resolve_font_sizes(figure_cfg: Mapping[str, Any] | None = None) -> dict[str, float]:
@@ -132,7 +139,8 @@ def resolve_font_sizes(figure_cfg: Mapping[str, Any] | None = None) -> dict[str,
     sizes = dict(DEFAULT_FONTS)
     if not figure_cfg:
         return sizes
-    scale = float(figure_cfg.get("font_scale", 1.0))
+    raw_scale = figure_cfg.get("font_scale")
+    scale = 1.0 if raw_scale is None else float(raw_scale)
     if "base_font_pt" in figure_cfg and figure_cfg["base_font_pt"] is not None:
         scale *= float(figure_cfg["base_font_pt"]) / DEFAULT_FONTS["base"]
     if scale != 1.0:
@@ -157,7 +165,7 @@ def resolve_font_sizes(figure_cfg: Mapping[str, Any] | None = None) -> dict[str,
 
 def font_pt(role: str = "base") -> float:
     """Return the active font size in points for ``role``."""
-    return _ACTIVE_FONTS.get(role, _ACTIVE_FONTS["base"])
+    return float(require_key(_ACTIVE_FONTS, role, "active_fonts"))
 
 
 @contextmanager
@@ -186,15 +194,18 @@ def pub_style(figure_cfg: Mapping[str, Any] | None = None) -> Iterator[None]:
 
 def draw_bottom_legend(fig: Figure, legend_cfg: Mapping[str, Any], width_mm: float) -> float:
     """Draw a horizontal figure-wide dot legend from ``legend_cfg`` and return right edge (mm)."""
-    y_fig = float(legend_cfg.get("y_fig", 0.011))
-    fs = float(legend_cfg.get("fontsize", font_pt("legend")))
-    title = str(legend_cfg.get("title", ""))
-    items = [(resolve_color(str(it["color"])), str(it["label"])) for it in legend_cfg["items"]]
+    y_fig = float(require_key(legend_cfg, "y_fig", "bottom_legend"))
+    fs = float(require_key(legend_cfg, "fontsize", "bottom_legend"))
+    raw_title = legend_cfg.get("title")
+    title = "" if raw_title is None else str(raw_title)
+    items = [
+        (resolve_color(str(it["color"])), str(it["label"]))
+        for it in require_key(legend_cfg, "items", "bottom_legend")
+    ]
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0), frameon=False)
     ax.set(xlim=(0.0, width_mm), ylim=(0.0, 1.0), xticks=[], yticks=[])
     ax.patch.set_alpha(0.0)
     ax.set_zorder(10.0)
-    fig.canvas.draw()
     ren, ppm = fig.canvas.get_renderer(), fig.dpi / MM_PER_INCH
     tk: dict[str, Any] = {"fontsize": fs, "color": INK, "va": "center", "ha": "left"}
 
@@ -206,11 +217,11 @@ def draw_bottom_legend(fig: Figure, legend_cfg: Mapping[str, Any], width_mm: flo
 
     lw = _w(title, "bold") if title else 0.0
     ws = [_w(lbl) for _, lbl in items]
-    dd = float(legend_cfg.get("dot_diameter_mm", 1.15))
-    dg = float(legend_cfg.get("dot_gap_mm", 0.65))
-    lg = float(legend_cfg.get("lead_gap_mm", 1.50)) if title else 0.0
-    ig = float(legend_cfg.get("inter_gap_mm", 1.70))
-    ms = float(legend_cfg.get("dot_markersize", 3.7))
+    dd = float(require_key(legend_cfg, "dot_diameter_mm", "bottom_legend"))
+    dg = float(require_key(legend_cfg, "dot_gap_mm", "bottom_legend"))
+    lg = float(require_key(legend_cfg, "lead_gap_mm", "bottom_legend")) if title else 0.0
+    ig = float(require_key(legend_cfg, "inter_gap_mm", "bottom_legend"))
+    ms = float(require_key(legend_cfg, "dot_markersize", "bottom_legend"))
     tot = lw + lg + sum(dd + dg + w for w in ws) + ig * max(0, len(items) - 1)
     x = max(2.8, 0.5 * (width_mm - tot))
     if title:

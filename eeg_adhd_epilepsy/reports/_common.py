@@ -23,14 +23,10 @@ from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.formatting import format_duration_hms
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
-_DEFAULT_LABELS_YAML = (
-    Path(__file__).resolve().parents[2] / "configs" / "reports" / "decoding_labels.yaml"
-)
 
-
-def load_decoding_labels(path: Path | None = None) -> dict[str, Any]:
-    """Load shared human-readable decoding/descriptor label mappings from YAML."""
-    return load_yaml_config(path or _DEFAULT_LABELS_YAML)
+def load_decoding_labels(path: Path) -> dict[str, Any]:
+    """Load shared human-readable decoding/descriptor label mappings from ``path``."""
+    return load_yaml_config(path)
 
 
 def tex_escape(text: str) -> str:

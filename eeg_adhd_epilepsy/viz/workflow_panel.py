@@ -10,6 +10,7 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.path import Path as MplPath
 
+from eeg_adhd_epilepsy.utils.artifacts import require_key
 from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_CHARCOAL,
     COL_GREY,
@@ -195,12 +196,12 @@ def _body_items(
 
 def draw_workflow_panel(ax: Axes, panel_cfg: Mapping[str, Any], s: Mapping[str, Any]) -> None:
     """Draw the monochrome analysis workflow schematic directly from ``schematic_counts``."""
-    compact = bool(panel_cfg.get("compact", False))
-    wrap = bool(panel_cfg.get("wrap_labels", compact))
+    compact = bool(require_key(panel_cfg, "compact", "workflow_panel"))
+    wrap = bool(require_key(panel_cfg, "wrap_labels", "workflow_panel"))
     ylim = (0.0, 54.0) if compact else (-2.4 if wrap else 0.0, 56.0)
-    ax.set(xlim=(0.0, 95.0), ylim=ylim)
+    ax.set(xlim=(0.0, 95.0), ylim=ylim, xticks=[], yticks=[])
     ax.axis("off")
-    ax.set_title(str(panel_cfg["title"]))
+    ax.set_title(str(require_key(panel_cfg, "title", "workflow_panel")))
     _draw_wave_and_folds(ax, int(s["n_cv_folds"]), compact=compact)
     _draw_peak_and_null(ax, compact=compact)
 

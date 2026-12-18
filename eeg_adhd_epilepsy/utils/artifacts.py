@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import yaml
 
 # Hash and fit/run identifier columns that pandas must read as text
@@ -49,6 +50,47 @@ def write_text_atomic(path: str | Path, text: str) -> None:
         except FileNotFoundError:
             pass
         raise
+
+
+def write_table(df: pd.DataFrame, path: str | Path) -> Path:
+    """Atomically write ``df`` to ``.parquet``, ``.csv``, or ``.tsv`` via sibling temp file."""
+    destination = Path(path).expanduser()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    suffix = destination.suffix.lower()
+    if suffix not in {".parquet", ".csv", ".tsv"}:
+        raise ValueError(f"Unsupported table suffix {suffix!r} for {destination}.")
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        if suffix == ".parquet":
+            with os.fdopen(fd, "wb") as handle:
+                df.to_parquet(handle, index=False)
+        else:
+            sep = "\t" if suffix == ".tsv" else ","
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                df.to_csv(handle, sep=sep, index=False)
+        os.replace(temporary, destination)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return destination
+
+
+def require_columns(df: pd.DataFrame, columns: Sequence[str], source: str) -> None:
+    """Raise ``ValueError`` if ``df`` is missing any required columns in ``columns``."""
+    missing = [col for col in columns if col not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required column(s) {missing} in {source}.")
+
+
+def require_key(mapping: Mapping[str, Any], key: str, source: str) -> Any:
+    """Return ``mapping[key]`` or raise ``KeyError`` naming ``source`` and ``key``."""
+    if key not in mapping:
+        raise KeyError(f"Missing required key {key!r} in {source}.")
+    return mapping[key]
 
 
 def freeze_config_used(

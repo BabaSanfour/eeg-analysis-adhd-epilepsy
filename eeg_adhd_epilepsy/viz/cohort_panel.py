@@ -15,6 +15,7 @@ from matplotlib.gridspec import SubplotSpec
 from matplotlib.textpath import TextPath
 from matplotlib.ticker import MaxNLocator
 
+from eeg_adhd_epilepsy.utils.artifacts import require_key
 from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_ADHD,
     COL_CHARCOAL,
@@ -61,6 +62,8 @@ def _draw_inline_key(
     ax_pt: tuple[float, float],
 ) -> None:
     x0, x1, y_c = bounds
+    if not items:
+        raise ValueError("Inline key requires at least one legend item.")
     w_pt, h_pt = ax_pt
     sw_w, sw_h = 4.2, 4.0 / h_pt
     hdr_w = _text_pt(header, font_pt("base"), "bold") * 1.03
@@ -69,7 +72,7 @@ def _draw_inline_key(
     need = hdr_w + gh + sum(sw_w + gs + w for w in widths) + gi * max(0, len(items) - 1)
     avail = (x1 - x0) * w_pt
     if need > avail > 0:
-        shrink = min(1.8, (need - avail) / max(1, len(items)))
+        shrink = min(1.8, (need - avail) / len(items))
         gh, gi = max(2.2, gh - shrink), max(2.0, gi - shrink)
     cx = x0
     ax.text(cx, y_c, header, fontweight="bold", color=INK, **_LEFT)
@@ -90,7 +93,7 @@ def _draw_stacked_bar(
     x0, x1, y_c, bh = bounds
     total = sum(c for c, _, _ in segs)
     if total <= 0:
-        return
+        raise ValueError("Stacked covariate bar has zero total children.")
     cx, y0 = x0, y_c - bh * 0.5
     for idx, (cnt, fcol, tcol) in enumerate(segs):
         sw = (x1 - x0) * (cnt / total)
@@ -108,13 +111,13 @@ def _draw_covariates(
     ax: Axes, fig: Figure, cohort: Mapping[str, Any], panel_cfg: Mapping[str, Any]
 ) -> None:
     ax.axis("off")
-    ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0))
+    ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
     pos = ax.get_position()
     w_pt = max(1.0, pos.width * fig.get_figwidth() * 72.0)
     h_pt = max(1.0, pos.height * fig.get_figheight() * 72.0)
-    y_key = float(panel_cfg.get("cov_key_y", 0.88))
-    y_rows = tuple(float(v) for v in panel_cfg.get("cov_row_ys", (0.51, 0.16)))
-    bar_h = float(panel_cfg.get("cov_bar_height", 0.27))
+    y_key = float(require_key(panel_cfg, "cov_key_y", "cohort_panel"))
+    y_rows = tuple(float(v) for v in require_key(panel_cfg, "cov_row_ys", "cohort_panel"))
+    bar_h = float(require_key(panel_cfg, "cov_bar_height", "cohort_panel"))
     for y_v, lbl in zip(y_rows, ("ADHD", "Non-ADHD"), strict=True):
         ax.text(0.0, y_v, lbl, color=INK, **_LEFT)
     x_s0 = max(0.155, (max(_text_pt("ADHD"), _text_pt("Non-ADHD")) + 4.5) / w_pt)
@@ -144,7 +147,7 @@ def _draw_upset_top(
     ax_tl: Axes, ax_b: Axes, bars: Sequence[tuple[bool, bool, int, list[int]]], x_base: float
 ) -> tuple[float, float]:
     ax_tl.axis("off")
-    ax_tl.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0))
+    ax_tl.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
     swatches = (
         (0.82, COL_ADHD, "none", 0.0, None, "ADHD", INK),
         (0.58, COL_GREY, "none", 0.0, None, "Non-ADHD", INK),
@@ -186,16 +189,20 @@ def _draw_upset_sets(
     x_base: float,
     bar_max: float = 0.215,
 ) -> None:
-    n_rows, max_tot = len(set_defs), max(set_totals) if set_totals else 1
+    if not set_totals or max(set_totals) <= 0:
+        raise ValueError("UpSet set totals must be non-empty and positive.")
+    n_rows, max_tot = len(set_defs), max(set_totals)
     ax_s.axis("off")
-    ax_s.set(xlim=(0.0, 1.0), ylim=(n_rows + 0.22, -0.45))
+    ax_s.set(xlim=(0.0, 1.0), ylim=(n_rows + 0.22, -0.45), xticks=[], yticks=[])
     w_pt = max(1.0, ax_s.get_position().width * fig.get_figwidth() * 72.0)
     for r_i, (sdef, tot) in enumerate(zip(set_defs, set_totals, strict=True)):
         blen = bar_max * (tot / max_tot)
         bleft = x_base - blen
         if sdef["key"] == "epilepsy" and tot > 0:
             n_res, n_non = epi_split
-            w_res = blen * (n_res / max(1, n_res + n_non))
+            if n_res + n_non <= 0:
+                raise ValueError("Epilepsy set total is positive but split counts sum to zero.")
+            w_res = blen * (n_res / (n_res + n_non))
             rect = mpatches.Rectangle(
                 (bleft, r_i - 0.30),
                 w_res,
@@ -246,7 +253,7 @@ def _draw_upset_matrix(
 ) -> None:
     n_rows = len(set_defs)
     ax_m.axis("off")
-    ax_m.set(xlim=xlim, ylim=(n_rows + 0.22, -0.45))
+    ax_m.set(xlim=xlim, ylim=(n_rows + 0.22, -0.45), xticks=[], yticks=[])
     for y_div in dividers:
         if y_div < n_rows - 0.5:
             ax_s.axhline(y_div, color=COL_DIVIDER, lw=0.45, zorder=1.5)
@@ -305,9 +312,13 @@ def draw_cohort_panel(
 ) -> None:
     """Draw the cohort covariate and UpSet overview panel directly from ``cohort``."""
     df: pd.DataFrame = cohort["upset"]
-    min_bar = int(panel_cfg.get("min_bar_count", 10))
+    min_bar = int(require_key(panel_cfg, "min_bar_count", "cohort_panel"))
     has_other = bool(((~df["adhd_med"].isin(_PRIMARY_MEDS)) & (df["count"] > 0)).any())
-    set_defs = [s for s in panel_cfg["sets"] if s["key"] != "other_stimulant" or has_other]
+    set_defs = [
+        s
+        for s in require_key(panel_cfg, "sets", "cohort_panel")
+        if s["key"] != "other_stimulant" or has_other
+    ]
     set_totals = [int(df.loc[_set_mask(df, s["key"]), "count"].sum()) for s in set_defs]
     masks = [_set_mask(df, s["key"]).to_numpy(bool) for s in set_defs]
     bars: list[tuple[bool, bool, int, list[int]]] = [
@@ -317,17 +328,20 @@ def draw_cohort_panel(
     ]
     if (oth := int(df.loc[df["count"] < min_bar, "count"].sum())) > 0:
         bars.append((True, False, oth, []))
+    if not bars:
+        raise ValueError("UpSet panel resolved zero non-empty bars.")
 
-    h_ratios = list(panel_cfg.get("height_ratios", (0.064, 0.196, 0.740)))
-    panel_hspace = float(panel_cfg.get("panel_hspace", 0.055))
+    h_ratios = list(require_key(panel_cfg, "height_ratios", "cohort_panel"))
+    panel_hspace = float(require_key(panel_cfg, "panel_hspace", "cohort_panel"))
     gs_out = gridspec.GridSpecFromSubplotSpec(
         3, 1, subplot_spec=subspec, height_ratios=h_ratios, hspace=panel_hspace
     )
     ax_h = fig.add_subplot(gs_out[0, 0])
     ax_h.axis("off")
-    ax_h.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0))
-    ax_h.set_title(str(panel_cfg["title"]))
-    if sub_tpl := str(panel_cfg.get("subtitle_template", "")):
+    ax_h.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
+    ax_h.set_title(str(require_key(panel_cfg, "title", "cohort_panel")))
+    sub_tpl = panel_cfg.get("subtitle_template")
+    if sub_tpl is not None and str(sub_tpl):
         kw = {
             "fontsize": font_pt("label"),
             "fontweight": "bold",
@@ -336,12 +350,12 @@ def draw_cohort_panel(
             "va": "top",
             "clip_on": False,
         }
-        ax_h.text(0.0, 0.88, sub_tpl.format(**cohort), **kw)
+        ax_h.text(0.0, 0.88, str(sub_tpl).format(**cohort), **kw)
     _draw_covariates(fig.add_subplot(gs_out[1, 0]), fig, cohort, panel_cfg)
 
-    u_h_ratios = list(panel_cfg.get("upset_height_ratios", (0.74, 1.30)))
-    u_w_ratios = list(panel_cfg.get("upset_width_ratios", (1.05, 1.53)))
-    upset_hspace = float(panel_cfg.get("upset_hspace", 0.05))
+    u_h_ratios = list(require_key(panel_cfg, "upset_height_ratios", "cohort_panel"))
+    u_w_ratios = list(require_key(panel_cfg, "upset_width_ratios", "cohort_panel"))
+    upset_hspace = float(require_key(panel_cfg, "upset_hspace", "cohort_panel"))
     gs_u = gridspec.GridSpecFromSubplotSpec(
         2,
         2,
@@ -351,8 +365,8 @@ def draw_cohort_panel(
         hspace=upset_hspace,
         wspace=0.0,
     )
-    x_base = float(panel_cfg.get("upset_x_base", 0.375))
-    bar_max = float(panel_cfg.get("upset_bar_max", 0.215))
+    x_base = float(require_key(panel_cfg, "upset_x_base", "cohort_panel"))
+    bar_max = float(require_key(panel_cfg, "upset_bar_max", "cohort_panel"))
     xlim = _draw_upset_top(fig.add_subplot(gs_u[0, 0]), fig.add_subplot(gs_u[0, 1]), bars, x_base)
     ax_s, ax_m = fig.add_subplot(gs_u[1, 0]), fig.add_subplot(gs_u[1, 1])
     epi_split = (
@@ -360,4 +374,11 @@ def draw_cohort_panel(
         int(cohort["all"]["n_epilepsy_not_resistant"]),
     )
     _draw_upset_sets(ax_s, fig, set_defs, set_totals, epi_split, x_base, bar_max=bar_max)
-    _draw_upset_matrix(ax_s, ax_m, set_defs, bars, xlim, panel_cfg.get("dividers", [1.5, 3.5]))
+    _draw_upset_matrix(
+        ax_s,
+        ax_m,
+        set_defs,
+        bars,
+        xlim,
+        list(require_key(panel_cfg, "dividers", "cohort_panel")),
+    )

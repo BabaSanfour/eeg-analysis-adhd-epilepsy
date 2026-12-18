@@ -59,9 +59,12 @@ def parse_report_cli(
         **raw["paths"],
         **{k: (None if v == "" else v) for k, v in (s.split("=", 1) for s in a.path)},
     }
-    res = lambda v: resolve_report_path(base, v, derived_dir=ddir)  # noqa: E731
+
+    def _resolve(value: str | Path) -> Path:
+        return resolve_report_path(base, value, derived_dir=ddir)
+
     paths = {
-        k: ([res(x) for x in v] if isinstance(v, list) else res(v))
+        k: ([_resolve(x) for x in v] if isinstance(v, list) else _resolve(v))
         for k, v in raw_p.items()
         if v is not None
     }

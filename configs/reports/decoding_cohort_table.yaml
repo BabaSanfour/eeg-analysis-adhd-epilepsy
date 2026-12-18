@@ -4,6 +4,7 @@
 table_type: "cohort_characteristics"
 
 paths:
+  labels: "decoding_labels.yaml"
   cohort_aggregates: "derived/cohort_aggregates.json"
 
 outputs:
@@ -51,26 +52,26 @@ rows:
   - {kind: midrule}
   - {kind: age_range, section: Demographics, label: "Age in years, median (range)", tex: "Age in years, median (range)"}
   - {kind: header, tex: 'Age group, \textit{n} (\%)'}
-  - {kind: count, section: Demographics, label: "Age 0\u20134 years", tex: '\quad 0--4 years', field: n_age_0_4}
-  - {kind: count, section: Demographics, label: "Age 5\u20138 years", tex: '\quad 5--8 years', field: n_age_5_8}
-  - {kind: count, section: Demographics, label: "Age 9\u201312 years", tex: '\quad 9--12 years', field: n_age_9_12}
-  - {kind: count, section: Demographics, label: "Age 13\u201318 years", tex: '\quad 13--18 years', field: n_age_13_18}
-  - {kind: count, section: Demographics, label: "Age missing", tex: '\quad Missing', field: n_age_missing}
-  - {kind: count, section: Demographics, label: "Girls", tex: 'Girls, \textit{n} (\%)', field: n_female}
+  - {kind: count, section: Demographics, label: "Age 0\u20134 years", tex: '\quad 0--4 years', field: n_age_0_4, with_pct: true}
+  - {kind: count, section: Demographics, label: "Age 5\u20138 years", tex: '\quad 5--8 years', field: n_age_5_8, with_pct: true}
+  - {kind: count, section: Demographics, label: "Age 9\u201312 years", tex: '\quad 9--12 years', field: n_age_9_12, with_pct: true}
+  - {kind: count, section: Demographics, label: "Age 13\u201318 years", tex: '\quad 13--18 years', field: n_age_13_18, with_pct: true}
+  - {kind: count, section: Demographics, label: "Age missing", tex: '\quad Missing', field: n_age_missing, with_pct: true}
+  - {kind: count, section: Demographics, label: "Girls", tex: 'Girls, \textit{n} (\%)', field: n_female, with_pct: true}
   - {kind: midrule}
   - {kind: header, tex: 'ADHD diagnosis, \textit{n} (\%)'}
-  - {kind: count, section: Diagnoses, label: "ADHD: Yes", tex: '\quad Yes', field: n_adhd_yes}
-  - {kind: count, section: Diagnoses, label: "ADHD: No", tex: '\quad No', field: n_adhd_no}
-  - {kind: count, section: Diagnoses, label: "ADHD: Uncertain / missing", tex: '\quad Uncertain / missing', field: n_adhd_uncertain_missing}
-  - {kind: count, section: Diagnoses, label: "Epilepsy", tex: 'Epilepsy, \textit{n} (\%)', field: n_epilepsy_yes}
-  - {kind: count, section: Diagnoses, label: "Drug-resistant epilepsy", tex: '\quad Drug-resistant epilepsy, \textit{n} (\%)', field: n_asm_resistant}
-  - {kind: count, section: Diagnoses, label: "Autism", tex: 'Autism, \textit{n} (\%)', field: n_autism_yes}
+  - {kind: count, section: Diagnoses, label: "ADHD: Yes", tex: '\quad Yes', field: n_adhd_yes, with_pct: true}
+  - {kind: count, section: Diagnoses, label: "ADHD: No", tex: '\quad No', field: n_adhd_no, with_pct: true}
+  - {kind: count, section: Diagnoses, label: "ADHD: Uncertain / missing", tex: '\quad Uncertain / missing', field: n_adhd_uncertain_missing, with_pct: true}
+  - {kind: count, section: Diagnoses, label: "Epilepsy", tex: 'Epilepsy, \textit{n} (\%)', field: n_epilepsy_yes, with_pct: true}
+  - {kind: count, section: Diagnoses, label: "Drug-resistant epilepsy", tex: '\quad Drug-resistant epilepsy, \textit{n} (\%)', field: n_asm_resistant, with_pct: true}
+  - {kind: count, section: Diagnoses, label: "Autism", tex: 'Autism, \textit{n} (\%)', field: n_autism_yes, with_pct: true}
   - {kind: midrule}
   - {kind: header, tex: 'Stimulant medication, \textit{n} (\%)'}
-  - {kind: count, section: "Stimulant medication", label: "MPH", tex: '\quad MPH', field: n_med_mph}
-  - {kind: count, section: "Stimulant medication", label: "LDX", tex: '\quad LDX', field: n_med_ldx}
-  - {kind: count, section: "Stimulant medication", label: "Other stimulant", tex: '\quad Other stimulant', field: n_med_other_stim}
-  - {kind: count, section: "Stimulant medication", label: "None", tex: '\quad None', field: n_med_none}
+  - {kind: count, section: "Stimulant medication", label: "MPH", tex: '\quad MPH', field: n_med_mph, with_pct: true}
+  - {kind: count, section: "Stimulant medication", label: "LDX", tex: '\quad LDX', field: n_med_ldx, with_pct: true}
+  - {kind: count, section: "Stimulant medication", label: "Other stimulant", tex: '\quad Other stimulant', field: n_med_other_stim, with_pct: true}
+  - {kind: count, section: "Stimulant medication", label: "None", tex: '\quad None', field: n_med_none, with_pct: true}
   - {kind: midrule}
-  - {kind: count, section: "Resting EEG", label: "Eyes-closed recording available", tex: 'Eyes-closed recording available, \textit{n} (\%)', field: n_with_ec}
-  - {kind: count, section: "Resting EEG", label: "Eyes-open recording available", tex: 'Eyes-open recording available, \textit{n} (\%)', field: n_with_eo}
+  - {kind: count, section: "Resting EEG", label: "Eyes-closed recording available", tex: 'Eyes-closed recording available, \textit{n} (\%)', field: n_with_ec, with_pct: true}
+  - {kind: count, section: "Resting EEG", label: "Eyes-open recording available", tex: 'Eyes-open recording available, \textit{n} (\%)', field: n_with_eo, with_pct: true}

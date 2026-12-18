@@ -1,0 +1,93 @@
+# Shared figure typography, DPI, bottom legend, and panel defaults for decoding figures.
+
+figure:
+  pdf_dpi: 400
+  png_dpi: 300
+  min_font_pt: 7.0
+  fonts:
+    base: 7.0
+    label: 7.2
+    value: 7.2
+    subhead: 7.6
+    title: 8.5
+  bottom_legend:
+    y_fig: 0.011
+    fontsize: 7.0
+    title: "Legend:"
+    dot_diameter_mm: 1.15
+    dot_gap_mm: 0.65
+    lead_gap_mm: 1.50
+    inter_gap_mm: 1.70
+    dot_markersize: 3.7
+    group_keys: ["all", "no_autism", "with_epilepsy", "no_epilepsy", "neither"]
+    extra_items:
+      - {color: "mid_grey", label: "Other"}
+      - {color: "between_curves", label: "Between 95% curves"}
+
+outputs:
+  numbers_format: "standard"
+  max_dropped_rows: 0
+
+panel_defaults:
+  cohort:
+    height_ratios: [0.064, 0.196, 0.740]
+    panel_hspace: 0.055
+    cov_key_y: 0.88
+    cov_row_ys: [0.51, 0.16]
+    cov_bar_height: 0.27
+    upset_height_ratios: [0.74, 1.30]
+    upset_hspace: 0.05
+    upset_width_ratios: [1.05, 1.53]
+    upset_x_base: 0.375
+    upset_bar_max: 0.215
+    min_bar_count: 10
+    dividers: [1.5, 3.5]
+  workflow:
+    compact: false
+    wrap_labels: false
+  score:
+    scopes: ["EC_baseline", "EO_baseline", "pooled"]
+    include_metadata: true
+    show_legend: true
+    legend_not_above_chance: false
+    legend_marker_color: "#0B0B0B"
+    legend_marker_size: 3.2
+    legend_matched_mew: 0.40
+    legend_unmatched_mew: 0.90
+    legend_bbox_y: 1.02
+    color_dot_by_sig: false
+    count_header: "ADHD /\nnon-ADHD"
+    col_width_ratios: [1.76, 0.48, 0.76]
+    col_wspace: 0.05
+    scope_wspace: 0.11
+    header_hspace: 0.16
+    block_label_x: 0.025
+    chance_y_offset: -13.5
+    chance_label: "Chance"
+    drop_chance_label: false
+    xlabel: "AUC per child"
+    xlabel_role: "label"
+    xlabel_pad: 2.2
+  cloud:
+    kind: "descriptors"
+    include_unmatched_peaks: false
+    marker_size: 2.2
+    curve_points: 260
+    rng_seed: 20261214
+    ylim: [0.15, 0.98]
+    yticks: [0.20, 0.35, 0.50, 0.65, 0.80, 0.95]
+    axis_label_role: "label"
+    show_ylabel: true
+    ylabel: "AUC per child"
+    xlabel: "Number of children (log scale)"
+    cohort_group_keys: ["all", "no_autism", "with_epilepsy", "no_epilepsy", "neither"]
+    scopes: ["EC_baseline", "EO_baseline", "pooled"]
+    max_dropped_rows: 0
+  histograms:
+    n_bins: 12
+    last_col_scale: 1.12
+    header_height_ratio: 0.285
+    header_hspace: 0.06
+    col_wspace: 0.16
+    xlabel: "Model score (towards ADHD \u2192)"
+    ylabel: "% of children\n(ADHD above,\nnon-ADHD below)"

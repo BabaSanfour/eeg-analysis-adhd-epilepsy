@@ -15,6 +15,7 @@ from matplotlib.figure import Figure
 from matplotlib.gridspec import SubplotSpec
 from matplotlib.transforms import blended_transform_factory
 
+from eeg_adhd_epilepsy.utils.artifacts import require_columns, require_key
 from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_DIVIDER,
     COL_GREY,
@@ -30,11 +31,6 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
 
 __all__ = ["draw_score_panel", "resolve_score_panel_entries"]
 
-_SCOPES = (
-    ("EC_baseline", "Eyes closed"),
-    ("EO_baseline", "Eyes open"),
-    ("pooled", "Both eye states"),
-)
 _SERIES_ALL = (
     (+0.24, True, "descriptors", "matched_eeg"),
     (0.00, False, "descriptors", "unmatched_eeg"),
@@ -45,7 +41,6 @@ _MARKERS: dict[str, dict[str, Any]] = {
     "matched_eeg": {"marker": "o", "ls": "None", "ms": 3.9, "mew": 0.40},
     "unmatched_eeg": {"marker": "o", "ls": "None", "ms": 3.7, "mew": 0.90},
     "matching_variables_only": {"marker": "s", "ls": "None", "ms": 3.5, "mew": 0.35},
-    "covariates_only": {"marker": "s", "ls": "None", "ms": 3.5, "mew": 0.35},
     "fair": {"marker": "D", "ls": "None", "ms": 3.1, "mew": 0.75},
 }
 _CTR: dict[str, Any] = {"ha": "center", "va": "center"}
@@ -79,7 +74,7 @@ def _style(
         **({"ms": ms} if ms is not None else {}),
         **({"mew": mew} if mew is not None else {}),
     }
-    is_meta = series in ("matching_variables_only", "covariates_only")
+    is_meta = series == "matching_variables_only"
     face = color if series == "matched_eeg" else (COL_GREY if is_meta else SURFACE)
     edge = SURFACE if (series == "matched_eeg" or is_meta) else color
     return {**st, "mfc": face, "mec": edge}
@@ -94,38 +89,73 @@ def _draw_not_run(axes: tuple[Axes, Axes, Axes], y: float, x_mid: float) -> None
 def resolve_score_panel_entries(
     panel_cfg: Mapping[str, Any], chance_df: pd.DataFrame
 ) -> tuple[list[tuple[str, str]], dict[tuple[int, str], list[tuple[Any, ...]]]]:
-    """Resolve panel cells from ``chance_df`` keyed by cohort, target, scope, and variant."""
-    rows, scopes = list(panel_cfg["rows"]), [tuple(s) for s in panel_cfg.get("scopes", _SCOPES)]
-    series_defs = _SERIES_ALL if bool(panel_cfg.get("include_metadata", True)) else _SERIES_EEG
-    sv = (
-        chance_df["search_variant"].fillna("all").astype(str)
-        if "search_variant" in chance_df
-        else "all"
+    """Resolve panel cells from ``chance_df`` keyed by cohort, target, scope, and search_variant."""
+    require_columns(
+        chance_df,
+        (
+            "cohort",
+            "target",
+            "matched",
+            "scope",
+            "kind",
+            "search_variant",
+            "counts_label",
+            "highest_auc",
+            "chance_p95",
+            "above_chance",
+        ),
+        "chance_summary",
     )
-    work = chance_df.assign(_m=chance_df["matched"].astype(bool), _sv=sv)
+    if int(chance_df["search_variant"].isna().sum()):
+        raise ValueError("chance_summary column 'search_variant' contains missing values.")
+
+    rows = list(require_key(panel_cfg, "rows", "score_panel"))
+    scopes = [tuple(s) for s in require_key(panel_cfg, "scopes", "score_panel")]
+    include_metadata = bool(require_key(panel_cfg, "include_metadata", "score_panel"))
+    series_defs = _SERIES_ALL if include_metadata else _SERIES_EEG
+
     grouped = {
-        k: grp for k, grp in work.groupby(["cohort", "target", "_m", "scope", "kind"], sort=False)
+        key: grp
+        for key, grp in chance_df.groupby(
+            [
+                chance_df["cohort"],
+                chance_df["target"],
+                chance_df["matched"].astype(bool),
+                chance_df["scope"],
+                chance_df["kind"],
+                chance_df["search_variant"].astype(str),
+            ],
+            sort=False,
+        )
     }
+
     cells: dict[tuple[int, str], list[tuple[Any, ...]]] = {}
     for r_i, spec in enumerate(rows):
-        coh, tgt, var = spec.get("cohort"), str(spec["target"]), spec.get("variant")
-        skip = set(spec.get("scopes_not_run", ()))
+        coh = spec.get("cohort")
+        tgt = str(require_key(spec, "target", "score_row"))
+        var = spec.get("variant")
+        raw_skip = spec.get("scopes_not_run")
+        skip = set(raw_skip) if raw_skip is not None else set()
+        target_sv = "all" if var is None else str(var)
         for sc, _ in scopes:
             found: list[tuple[Any, ...]] = []
             if coh is not None and sc not in skip:
                 for dy, is_mat, kind, s_name in series_defs:
-                    grp = grouped.get((str(coh), tgt, is_mat, sc, kind))
-                    if grp is None:
-                        continue
-                    sub = grp.loc[grp["_sv"] == ("all" if var is None else str(var))]
-                    if sub.empty and var is not None and "variant" in grp:
-                        sub = grp.loc[grp["variant"].astype(str) == str(var)]
-                    if sub.empty and var is None:
-                        sub = grp
-                    if not sub.empty:
-                        found.append((dy, s_name, is_mat, kind, sub.iloc[0]))
+                    key = (str(coh), tgt, is_mat, sc, kind, target_sv)
+                    if key not in grouped:
+                        raise KeyError(f"Missing chance_summary entry for {key}.")
+                    sub = grouped[key]
+                    if len(sub) != 1:
+                        raise ValueError(
+                            f"Expected 1 chance_summary row for {key}, found {len(sub)}."
+                        )
+                    found.append((dy, s_name, is_mat, kind, sub.iloc[0]))
             cells[(r_i, sc)] = found
     return scopes, cells
+
+
+def _legend_line(style: Mapping[str, Any], label: str) -> mlines.Line2D:
+    return mlines.Line2D([], [], **style, label=label)
 
 
 def _draw_header(
@@ -139,35 +169,56 @@ def _draw_header(
     ax = fig.add_subplot(subspec)
     ax.axis("off")
     ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
-    if title := str(panel_cfg.get("title", "")):
-        ax.set_title(title, x=title_x)
-    if not bool(panel_cfg.get("show_legend", True)):
+    raw_title = panel_cfg.get("title")
+    if raw_title is not None and str(raw_title):
+        ax.set_title(str(raw_title), x=title_x)
+    if not bool(require_key(panel_cfg, "show_legend", "score_panel")):
         return
-    inc_m = bool(panel_cfg.get("include_metadata", True))
-    col = resolve_color(str(panel_cfg.get("legend_marker_color", INK)))
-    ms = float(panel_cfg.get("legend_marker_size", 3.2))
-    mew_m = float(panel_cfg.get("legend_matched_mew", 0.35 if not inc_m else 0.40))
-    mew_u = float(panel_cfg.get("legend_unmatched_mew", 0.90))
-    line = lambda st, lbl: mlines.Line2D([], [], **st, label=lbl)  # noqa: E731
+
+    series_labels = require_key(panel_cfg, "series_labels", "score_panel")
+    legend_labels = require_key(panel_cfg, "legend_labels", "score_panel")
+    inc_m = bool(require_key(panel_cfg, "include_metadata", "score_panel"))
+    col = resolve_color(str(require_key(panel_cfg, "legend_marker_color", "score_panel")))
+    ms = float(require_key(panel_cfg, "legend_marker_size", "score_panel"))
+    mew_m = float(require_key(panel_cfg, "legend_matched_mew", "score_panel"))
+    mew_u = float(require_key(panel_cfg, "legend_unmatched_mew", "score_panel"))
     handles: list[Any] = [
-        line(_style("matched_eeg", col, ms=ms, mew=mew_m), "EEG, matched"),
-        line(_style("unmatched_eeg", col, ms=ms, mew=mew_u), "EEG, not matched"),
+        _legend_line(
+            _style("matched_eeg", col, ms=ms, mew=mew_m), str(series_labels["matched_eeg"])
+        ),
+        _legend_line(
+            _style("unmatched_eeg", col, ms=ms, mew=mew_u), str(series_labels["unmatched_eeg"])
+        ),
     ]
-    if bool(panel_cfg.get("legend_not_above_chance", False)):
-        handles.append(line(_style("matched_eeg", INK_SEC, ms=ms, mew=mew_m), "Not above chance"))
+    if bool(require_key(panel_cfg, "legend_not_above_chance", "score_panel")):
+        handles.append(
+            _legend_line(
+                _style("matched_eeg", INK_SEC, ms=ms, mew=mew_m),
+                str(legend_labels["not_above_chance"]),
+            )
+        )
     if inc_m:
-        m_lbl = str(panel_cfg.get("metadata_label", "Matching variables only"))
-        handles.append(line(_style("matching_variables_only", COL_GREY, ms=ms), m_lbl))
+        handles.append(
+            _legend_line(
+                _style("matching_variables_only", COL_GREY, ms=ms),
+                str(series_labels["matching_variables_only"]),
+            )
+        )
     handles.append(
-        mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label="Chance (95%)")
+        mpatches.Patch(
+            fc=COL_PALE_GREY,
+            ec=COL_LIGHT_GREY,
+            lw=0.40,
+            label=str(legend_labels["chance_95"]),
+        )
     )
     if show_fair:
         fair_kw = {**_style("fair", INK, ms=3.0), "ls": "-", "lw": 0.85, "color": INK}
-        handles.append(line(fair_kw, "5-part fair (95% CI)"))
+        handles.append(_legend_line(fair_kw, str(legend_labels["fair_95"])))
     ax.legend(
         handles=handles,
         loc="upper left",
-        bbox_to_anchor=(title_x, float(panel_cfg.get("legend_bbox_y", 1.02))),
+        bbox_to_anchor=(title_x, float(require_key(panel_cfg, "legend_bbox_y", "score_panel"))),
         ncol=len(handles),
         handlelength=1.0,
         handletextpad=0.32,
@@ -190,8 +241,8 @@ def _draw_point(
     ax_p, ax_a, ax_n = axes
     _, s_name, is_mat, kind, row = entry
     hi = float(row["highest_auc"])
-    p95 = float(row.get("chance_p95", np.nan)) if kind == "descriptors" else float("nan")
-    above = bool(row.get("above_chance", False)) if kind == "descriptors" else False
+    p95 = float(row["chance_p95"]) if kind == "descriptors" else float("nan")
+    above = bool(row["above_chance"]) if kind == "descriptors" else False
     if kind == "descriptors" and np.isfinite(p95) and p95 > 0.50:
         ax_p.barh(
             y,
@@ -226,11 +277,10 @@ def _draw_point(
         color=color if is_hi else INK_SEC,
         **_CTR,
     )
-    raw_cnt = row.get("counts_label")
-    if raw_cnt is not None and pd.notna(raw_cnt) and str(raw_cnt).strip():
-        cnt = str(raw_cnt).strip().replace(" / ", "/")
-    else:
-        cnt = f"{int(round(row['n_pos_best']))}/{int(round(row['n_neg_best']))}"
+    raw_cnt = row["counts_label"]
+    if raw_cnt is None or pd.isna(raw_cnt) or not str(raw_cnt).strip():
+        raise ValueError("chance_summary row is missing required non-empty 'counts_label'.")
+    cnt = str(raw_cnt).strip().replace(" / ", "/")
     ax_n.text(0.50, y, cnt, fontsize=val_pt, color=INK_SEC if kind == "metadata" else INK, **_CTR)
 
 
@@ -249,16 +299,18 @@ def _draw_scope(
 ) -> Axes:
     scope, scope_lbl = scope_pair
     x_lo, x_hi, xticks, xticklabels = x_cfg
-    rows, blocks = panel_cfg["rows"], panel_cfg.get("blocks", ())
-    include_meta = bool(panel_cfg.get("include_metadata", True))
+    rows = panel_cfg["rows"]
+    raw_blocks = panel_cfg.get("blocks")
+    blocks = raw_blocks if raw_blocks is not None else ()
+    include_meta = bool(require_key(panel_cfg, "include_metadata", "score_panel"))
     y_pos, y_lim, inline_hdrs, divider_shift = layout
-    dot_by_sig = bool(panel_cfg.get("color_dot_by_sig", False))
+    dot_by_sig = bool(require_key(panel_cfg, "color_dot_by_sig", "score_panel"))
     top_hdr = next(
         (str(b["count_header"]) for b in blocks if int(b["start"]) == 0 and b.get("count_header")),
-        str(panel_cfg.get("count_header", "ADHD /\nnon-ADHD")),
+        str(require_key(panel_cfg, "count_header", "score_panel")),
     )
-    ratios = list(panel_cfg.get("col_width_ratios", (1.76, 0.48, 0.76)))
-    col_wspace = float(panel_cfg.get("col_wspace", 0.05))
+    ratios = list(require_key(panel_cfg, "col_width_ratios", "score_panel"))
+    col_wspace = float(require_key(panel_cfg, "col_wspace", "score_panel"))
     sub_c = gridspec.GridSpecFromSubplotSpec(
         1, 3, subplot_spec=subspec, width_ratios=ratios, wspace=col_wspace
     )
@@ -285,28 +337,22 @@ def _draw_scope(
         if not entries:
             _draw_not_run((ax_p, ax_a, ax_n), y_b, 0.5 * (x_lo + x_hi))
             continue
-        col = resolve_color(str(spec["color"]))
-        for e in entries:
+        col = resolve_color(str(require_key(spec, "color", "score_row")))
+        for entry in entries:
             _draw_point(
                 (ax_p, ax_a, ax_n),
-                y_b + float(e[0]),
-                e,
+                y_b + float(entry[0]),
+                entry,
                 col,
                 show_fair=show_fair,
                 color_dot_by_sig=dot_by_sig,
             )
-        if (
-            include_meta
-            and not any(e[3] == "metadata" for e in entries)
-            and not spec.get("skip_cov_not_run_label")
-        ):
-            _draw_not_run((ax_p, ax_a, ax_n), y_b - 0.24, 0.5 * (x_lo + x_hi))
     ax_p.set_xticklabels(xticklabels, color=INK)
     ax_p.tick_params(axis="x", pad=1.6, colors=INK)
     ax_p.spines["left"].set_visible(False)
     if c_idx == 0:
         mark_labels = panel_cfg.get("row_mark_labels")
-        if mark_labels and len(rows) == 1:
+        if mark_labels is not None and len(rows) == 1:
             yt, yl = [y_pos[0] + 0.24, y_pos[0]], [str(lbl) for lbl in mark_labels]
         else:
             yt = [y + (0.12 if not include_meta and not blocks else 0.0) for y in y_pos]
@@ -314,10 +360,10 @@ def _draw_scope(
         ax_p.set_yticks(yt)
         ax_p.set_yticklabels(yl, fontsize=font_pt("label"), color=INK)
         ax_p.tick_params(axis="y", length=0.0, pad=3.5)
-        if not bool(panel_cfg.get("drop_chance_label", False)):
-            ch_off = float(panel_cfg.get("chance_y_offset", -13.5))
+        if not bool(require_key(panel_cfg, "drop_chance_label", "score_panel")):
+            ch_off = float(require_key(panel_cfg, "chance_y_offset", "score_panel"))
             ax_p.annotate(
-                str(panel_cfg.get("chance_label", "Chance")),
+                str(require_key(panel_cfg, "chance_label", "score_panel")),
                 xy=(0.50, 0.0),
                 xytext=(0.0, ch_off),
                 **_CHANCE_KW,
@@ -326,10 +372,10 @@ def _draw_scope(
         ax_p.set_yticks([])
     if c_idx == n_scopes // 2:
         ax_p.set_xlabel(
-            str(panel_cfg.get("xlabel", "AUC per child")),
-            fontsize=font_pt(str(panel_cfg.get("xlabel_role", "label"))),
+            str(require_key(panel_cfg, "xlabel", "score_panel")),
+            fontsize=font_pt(str(require_key(panel_cfg, "xlabel_role", "score_panel"))),
             color=INK,
-            labelpad=float(panel_cfg.get("xlabel_pad", 2.2)),
+            labelpad=float(require_key(panel_cfg, "xlabel_pad", "score_panel")),
         )
     return ax_p
 
@@ -345,7 +391,7 @@ def _compute_layout(
     tuple[list[float], tuple[float, float], list[tuple[float, str]], float],
     tuple[float, float, list[float], list[str]],
 ]:
-    include_meta = bool(panel_cfg.get("include_metadata", True))
+    include_meta = bool(require_key(panel_cfg, "include_metadata", "score_panel"))
     hdrs = {
         int(b["start"]): str(b["count_header"])
         for b in blocks
@@ -369,7 +415,7 @@ def _compute_layout(
     for entries in cells.values():
         for _, _, _, kind, row in entries:
             vals.append(float(row["highest_auc"]))
-            if kind == "descriptors" and np.isfinite(p95 := float(row.get("chance_p95", np.nan))):
+            if kind == "descriptors" and np.isfinite(p95 := float(row["chance_p95"])):
                 vals.append(p95)
             if show_fair:
                 vals.extend(
@@ -377,24 +423,31 @@ def _compute_layout(
                     for k in ("fair_auc", "fair_ci95_low", "fair_ci95_high")
                     if np.isfinite(v := float(row.get(k, np.nan)))
                 )
-    vmin, vmax = (min(vals), max(vals)) if vals else (0.45, 0.75)
-    x_lo, x_hi = (
-        (float(panel_cfg["xlim"][0]), float(panel_cfg["xlim"][1]))
-        if panel_cfg.get("xlim") is not None
-        else (round(min(vmin, 0.485) - 0.016, 3), round(max(vmax, 0.705) + 0.016, 3))
-    )
-    ticks = (
-        [float(t) for t in panel_cfg["xticks"]]
-        if panel_cfg.get("xticks") is not None
-        else ([0.4] if vmin <= 0.405 else [])
-        + [0.5, 0.6, 0.7]
-        + [t for t, thr in ((0.8, 0.785), (0.9, 0.885)) if vmax >= thr]
-    )
-    tick_labels = (
-        [str(lbl) for lbl in panel_cfg["xticklabels"]]
-        if panel_cfg.get("xticklabels") is not None
-        else [f"{v:.1f}" for v in ticks]
-    )
+    if not vals:
+        raise ValueError("Score panel resolved zero finite AUC values across all configured cells.")
+    vmin, vmax = min(vals), max(vals)
+
+    xlim_cfg = panel_cfg.get("xlim")
+    if xlim_cfg is not None:
+        x_lo, x_hi = float(xlim_cfg[0]), float(xlim_cfg[1])
+    else:
+        x_lo, x_hi = round(min(vmin, 0.485) - 0.016, 3), round(max(vmax, 0.705) + 0.016, 3)
+
+    xticks_cfg = panel_cfg.get("xticks")
+    if xticks_cfg is not None:
+        ticks = [float(t) for t in xticks_cfg]
+    else:
+        ticks = (
+            ([0.4] if vmin <= 0.405 else [])
+            + [0.5, 0.6, 0.7]
+            + [t for t, thr in ((0.8, 0.785), (0.9, 0.885)) if vmax >= thr]
+        )
+
+    xtick_lbls_cfg = panel_cfg.get("xticklabels")
+    if xtick_lbls_cfg is not None:
+        tick_labels = [str(lbl) for lbl in xtick_lbls_cfg]
+    else:
+        tick_labels = [f"{v:.1f}" for v in ticks]
     return layout, (x_lo, x_hi, ticks, tick_labels)
 
 
@@ -430,22 +483,33 @@ def draw_score_panel(
     show_fair: bool | None = None,
 ) -> None:
     """Draw a multi-column score panel directly from ``chance_df``."""
-    use_fair = bool(panel_cfg.get("show_fair", False)) if show_fair is None else show_fair
-    rows, blocks = list(panel_cfg["rows"]), list(panel_cfg.get("blocks", ()))
+    raw_show_fair = panel_cfg.get("show_fair")
+    use_fair = (
+        (False if raw_show_fair is None else bool(raw_show_fair))
+        if show_fair is None
+        else show_fair
+    )
+    rows = list(require_key(panel_cfg, "rows", "score_panel"))
+    raw_blocks = panel_cfg.get("blocks")
+    blocks = list(raw_blocks) if raw_blocks is not None else []
     scopes, cells = resolve_score_panel_entries(panel_cfg, chance_df)
     layout, x_cfg = _compute_layout(panel_cfg, rows, blocks, cells, show_fair=use_fair)
+    raw_hdr_r = panel_cfg.get("header_ratio")
     def_hdr = 0.088 if len(rows) <= 4 else (0.072 if len(rows) <= 6 else 0.055)
-    hdr_r = float(panel_cfg.get("header_ratio", def_hdr))
+    hdr_r = def_hdr if raw_hdr_r is None else float(raw_hdr_r)
     outer = gridspec.GridSpecFromSubplotSpec(
         2,
         1,
         subplot_spec=subspec,
         height_ratios=[hdr_r, 1.0 - hdr_r],
-        hspace=float(panel_cfg.get("header_hspace", 0.16)),
+        hspace=float(require_key(panel_cfg, "header_hspace", "score_panel")),
     )
     _draw_header(fig, outer[0, 0], panel_cfg, title_x, show_fair=use_fair)
     gs_cols = gridspec.GridSpecFromSubplotSpec(
-        1, len(scopes), subplot_spec=outer[1, 0], wspace=float(panel_cfg.get("scope_wspace", 0.11))
+        1,
+        len(scopes),
+        subplot_spec=outer[1, 0],
+        wspace=float(require_key(panel_cfg, "scope_wspace", "score_panel")),
     )
     first_ax = None
     for c_idx, sc_pair in enumerate(scopes):
@@ -464,5 +528,9 @@ def draw_score_panel(
         first_ax = ax_p if c_idx == 0 else first_ax
     if blocks and first_ax is not None:
         _draw_block_labels(
-            fig, first_ax, blocks, layout[0], float(panel_cfg.get("block_label_x", 0.025))
+            fig,
+            first_ax,
+            blocks,
+            layout[0],
+            float(require_key(panel_cfg, "block_label_x", "score_panel")),
         )
