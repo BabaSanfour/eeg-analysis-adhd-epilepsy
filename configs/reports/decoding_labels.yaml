@@ -12,7 +12,7 @@ level_prefix: {epoch: "windows", recording: "recording"}
 kind: {flat: "all features", subfamily: "one feature group", sensor: "one electrode", descriptor: "one feature type"}
 model: {logreg: "logistic regression", random_forest: "random forest"}
 model_tex: {logreg: "logistic", random_forest: "random forest"}
-winning_name_overrides: {zero_crossings: "Zero-crossing rate"}
+winning_name_overrides: {}
 
 cohort_groups:
   all: {code: "01_all_subjects", cohort: "pooled_01_all_subjects_total", label: "All children", hist_label: "All children", tex_label: 'All\\children', color: "all"}
