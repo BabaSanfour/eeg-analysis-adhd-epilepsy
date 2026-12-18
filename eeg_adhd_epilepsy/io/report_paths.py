@@ -55,16 +55,10 @@ def parse_report_cli(
     cfg_file = Path(a.config).expanduser().resolve()
     raw, base = load_yaml_config(cfg_file), cfg_file.parent
     ddir = Path(a.derived_dir).expanduser().resolve() if a.derived_dir else None
-    raw_p = {
-        **raw["paths"],
-        **{k: (None if v == "" else v) for k, v in (s.split("=", 1) for s in a.path)},
-    }
-
-    def _resolve(value: str | Path) -> Path:
-        return resolve_report_path(base, value, derived_dir=ddir)
-
+    raw_p = {**raw["paths"], **{k: (v or None) for k, v in (s.split("=", 1) for s in a.path)}}
+    res = lambda x: resolve_report_path(base, x, derived_dir=ddir)  # noqa: E731
     paths = {
-        k: ([_resolve(x) for x in v] if isinstance(v, list) else _resolve(v))
+        k: ([res(x) for x in v] if isinstance(v, list) else res(v))
         for k, v in raw_p.items()
         if v is not None
     }

@@ -1,135 +1,30 @@
 # Configuration for the supplementary sensitivity and positive-control decoding figure (eeg-decoding-figure).
-paths:
-  labels: "decoding_labels.yaml"
-  style: "decoding_style.yaml"
-  analysis_summaries: "derived/analysis_summaries.parquet"
-  chance_summary: "derived/chance_summary.parquet"
-  null_curves: "derived/null_curves.json"
+paths: {labels: "decoding_labels.yaml", analysis_summaries: "derived/analysis_summaries.parquet", chance_summary: "derived/chance_summary.parquet", null_curves: "derived/null_curves.json"}
 
 figure:
   width_mm: 170.0
   height_mm: 190.0
-  bottom_legend:
-    y_fig: 0.014
+  pdf_dpi: 400
+  png_dpi: 300
+  min_font_pt: 7.0
+  fonts: {base: 7.0, label: 7.2, value: 7.2, subhead: 7.6, title: 8.5}
+  bottom_legend: {y_fig: 0.014, fontsize: 7.0, title: "Legend:", dot_diameter_mm: 1.15, dot_gap_mm: 0.65, lead_gap_mm: 1.50, inter_gap_mm: 1.70, dot_markersize: 3.7, items: [{color: "all", label: "All children"}, {color: "no_autism", label: "Without autism"}, {color: "with_epilepsy", label: "With epilepsy"}, {color: "no_epilepsy", label: "Without epilepsy"}, {color: "neither", label: "Neither epilepsy nor autism"}, {color: "mid_grey", label: "Other"}, {color: "between_curves", label: "Between 95% curves"}]}
 
 outputs:
   output_dir: "figures"
   figure_stem: "decoding_checks_summary"
   numbers_csv: "figures/decoding_checks_summary_numbers.csv"
   numbers_format: "cloud_summary"
-  reference_clouds:
-    - {id: "medicated_adhd_reference", target: "med_adhd_vs_ctrl", kind: "descriptors"}
+  max_dropped_rows: 0
+  reference_clouds: [{id: "medicated_adhd_reference", target: "med_adhd_vs_ctrl", kind: "descriptors"}]
 
-_score_pos: &score_pos
-  type: "score"
-  title_left: 0.022
-  include_metadata: false
-  show_legend: false
-  scope_wspace: 0.13
-  chance_y_offset: -13.5
-  color_dot_by_sig: true
-  xlabel_role: "base"
-  xlabel_pad: 2.2
-  row_mark_labels: ["Matched", "Not matched"]
-  drop_chance_label: false
-
-_cloud_common: &cloud_common
-  type: "cloud"
-  title_pad: 5.5
-  include_unmatched_peaks: true
-  marker_size: 2.0
-  curve_points: 240
-  xticks: [20, 50, 100, 300, 900]
-  axis_label_role: "base"
-  numbers_format: "cloud_summary"
+_score_pos: &score_pos {type: "score", title_left: 0.022, scopes: ["EC_baseline", "EO_baseline", "pooled"], include_metadata: false, show_legend: false, col_wspace: 0.05, scope_wspace: 0.13, block_label_x: 0.025, chance_y_offset: -13.5, chance_label: "Chance", drop_chance_label: false, color_dot_by_sig: true, xlabel_role: "base", xlabel_pad: 2.2, row_mark_labels: ["Matched", "Not matched"]}
+_cloud_common: &cloud_common {type: "cloud", kind: "descriptors", title_pad: 5.5, include_unmatched_peaks: true, marker_size: 2.0, curve_points: 240, xticks: [20, 50, 100, 300, 900], ylim: [0.15, 0.98], yticks: [0.20, 0.35, 0.50, 0.65, 0.80, 0.95], axis_label_role: "base", ylabel: "AUC per child", xlabel: "Number of children (log scale)", scopes: ["EC_baseline", "EO_baseline", "pooled"], max_dropped_rows: 0, numbers_format: "cloud_summary", cohort_groups: {"01_all_subjects": {key: "all", label: "All children", color: "all"}, "03_no_autism": {key: "no_autism", label: "Without autism", color: "no_autism"}, "07_epilepsy_only": {key: "with_epilepsy", label: "With epilepsy", color: "with_epilepsy"}, "02_no_epilepsy": {key: "no_epilepsy", label: "Without epilepsy", color: "no_epilepsy"}, "04_no_comorbidities": {key: "neither", label: "Neither epilepsy nor autism", color: "neither"}}}
 
 panels:
-  - id: "a"
-    type: "score"
-    title: "a   Medicated ADHD against non-ADHD children, by cleaning and frequency"
-    box: [0.176, 0.988, 0.970, 0.650]
-    title_left: 0.022
-    include_metadata: false
-    show_legend: true
-    legend_not_above_chance: true
-    legend_marker_color: "#0B0B0B"
-    legend_marker_size: 3.2
-    legend_matched_mew: 0.35
-    legend_unmatched_mew: 0.85
-    legend_bbox_y: 1.02
-    count_header: "ADHD /\nnon-ADHD"
-    col_width_ratios: [1.52, 0.56, 0.92]
-    scope_wspace: 0.13
-    header_ratio: 0.105
-    header_hspace: 0.24
-    chance_y_offset: -15.5
-    color_dot_by_sig: true
-    xlabel: "AUC per child"
-    xlabel_role: "label"
-    xlabel_pad: 2.2
-    rows:
-      - {label: "All windows,\n1\u201345 Hz", cohort: "pooled_01_all_subjects_total", variant: "base", target: "med_adhd_vs_ctrl", color: "all"}
-      - {label: "Artefacts removed,\n1\u201345 Hz", cohort: "pooled_01_all_subjects_total", variant: "baserejected", target: "med_adhd_vs_ctrl", color: "all"}
-      - {label: "All windows,\n1\u201330 Hz", cohort: "pooled_01_all_subjects_total", variant: "base_30hz", target: "med_adhd_vs_ctrl", color: "all"}
-      - {label: "Artefacts removed,\n1\u201330 Hz", cohort: "pooled_01_all_subjects_total", variant: "baserejected_30hz", target: "med_adhd_vs_ctrl", color: "all"}
-  - <<: *score_pos
-    id: "b"
-    title: "b   Sex (boys against girls), all children"
-    box: [0.176, 0.988, 0.568, 0.478]
-    count_header: "Boys /\ngirls"
-    col_width_ratios: [1.52, 0.56, 0.92]
-    header_ratio: 0.18
-    header_hspace: 0.45
-    xlim: [0.469, 0.816]
-    xticks: [0.5, 0.6, 0.7, 0.8]
-    xlabel: "AUC per child"
-    rows:
-      - {label: "All children", cohort: "pooled_01_all_subjects_total", target: "sex_separation", color: "all"}
-  - <<: *score_pos
-    id: "c"
-    title: "c   Age group (5\u20138, 9\u201312, 13\u201318; mean of three one-against-the-rest AUCs), all children"
-    box: [0.176, 0.988, 0.408, 0.318]
-    count_header: "5\u20138 / 9\u201312 /\n13\u201318"
-    col_width_ratios: [1.50, 0.48, 1.02]
-    header_ratio: 0.18
-    header_hspace: 0.45
-    xlim: [0.469, 0.916]
-    xticks: [0.5, 0.6, 0.7, 0.8, 0.9]
-    xlabel: "Mean of three one-against-the-rest AUCs per child"
-    rows:
-      - {label: "All children", cohort: "pooled_01_all_subjects_total", target: "age_separation", color: "all"}
-  - <<: *score_pos
-    id: "d"
-    title: "d   Eye state (eyes closed against open)"
-    box: [0.125, 0.432, 0.246, 0.118]
-    scopes: [["pooled", "EC and EO\nrecordings"]]
-    count_header: "EC / EO\nrecordings"
-    col_width_ratios: [1.82, 0.46, 0.80]
-    header_ratio: 0.15
-    header_hspace: 0.42
-    xlim: [0.469, 1.020]
-    xticks: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
-    xticklabels: ["0.5", "0.6", "0.7", "0.8", "0.9", "1.0"]
-    xlabel: "AUC per child-condition"
-    xlabel_pad: 11.0
-    rows:
-      - {label: "All children", cohort: "pooled_01_all_subjects_total", target: "condition_separation", color: "all"}
-  - <<: *cloud_common
-    id: "e"
-    title: "e   All analyses: sex"
-    box: [0.512, 0.734430, 0.232, 0.072]
-    target: "sex_separation"
-    peaks_from_panel: "b"
-    xlim: [7.0, 1050.0]
-    show_ylabel: true
-    rng_seed: 20261215
-  - <<: *cloud_common
-    id: "f"
-    title: "f   All analyses: age group"
-    box: [0.765570, 0.988, 0.232, 0.072]
-    target: "age_separation"
-    null_curve_key: "age_separation"
-    peaks_from_panel: "c"
-    xlim: [12.0, 1050.0]
-    show_ylabel: false
-    rng_seed: 20261216
+  - {id: "a", type: "score", title: "a   Medicated ADHD against non-ADHD children, by cleaning and frequency", box: [0.176, 0.988, 0.970, 0.650], title_left: 0.022, scopes: ["EC_baseline", "EO_baseline", "pooled"], include_metadata: false, show_legend: true, legend_not_above_chance: true, legend_marker_color: "#0B0B0B", legend_marker_size: 3.2, legend_matched_mew: 0.35, legend_unmatched_mew: 0.85, legend_bbox_y: 1.02, count_header: "ADHD /\nnon-ADHD", col_width_ratios: [1.52, 0.56, 0.92], col_wspace: 0.05, scope_wspace: 0.13, header_ratio: 0.105, header_hspace: 0.24, block_label_x: 0.025, chance_y_offset: -15.5, chance_label: "Chance", drop_chance_label: false, color_dot_by_sig: true, xlabel: "AUC per child", xlabel_role: "label", xlabel_pad: 2.2, rows: [{label: "All windows,\n1\u201345 Hz", cohort: "pooled_01_all_subjects_total", variant: "base", target: "med_adhd_vs_ctrl", color: "all"}, {label: "Artefacts removed,\n1\u201345 Hz", cohort: "pooled_01_all_subjects_total", variant: "baserejected", target: "med_adhd_vs_ctrl", color: "all"}, {label: "All windows,\n1\u201330 Hz", cohort: "pooled_01_all_subjects_total", variant: "base_30hz", target: "med_adhd_vs_ctrl", color: "all"}, {label: "Artefacts removed,\n1\u201330 Hz", cohort: "pooled_01_all_subjects_total", variant: "baserejected_30hz", target: "med_adhd_vs_ctrl", color: "all"}]}
+  - {<<: *score_pos, id: "b", title: "b   Sex (boys against girls), all children", box: [0.176, 0.988, 0.568, 0.478], count_header: "Boys /\ngirls", col_width_ratios: [1.52, 0.56, 0.92], header_ratio: 0.18, header_hspace: 0.45, xlim: [0.469, 0.816], xticks: [0.5, 0.6, 0.7, 0.8], xlabel: "AUC per child", rows: [{label: "All children", cohort: "pooled_01_all_subjects_total", target: "sex_separation", color: "all"}]}
+  - {<<: *score_pos, id: "c", title: "c   Age group (5\u20138, 9\u201312, 13\u201318; mean of three one-against-the-rest AUCs), all children", box: [0.176, 0.988, 0.408, 0.318], count_header: "5\u20138 / 9\u201312 /\n13\u201318", col_width_ratios: [1.50, 0.48, 1.02], header_ratio: 0.18, header_hspace: 0.45, xlim: [0.469, 0.916], xticks: [0.5, 0.6, 0.7, 0.8, 0.9], xlabel: "Mean of three one-against-the-rest AUCs per child", rows: [{label: "All children", cohort: "pooled_01_all_subjects_total", target: "age_separation", color: "all"}]}
+  - {<<: *score_pos, id: "d", title: "d   Eye state (eyes closed against open)", box: [0.125, 0.432, 0.246, 0.118], scopes: [["pooled", "EC and EO\nrecordings"]], count_header: "EC / EO\nrecordings", col_width_ratios: [1.82, 0.46, 0.80], header_ratio: 0.15, header_hspace: 0.42, xlim: [0.469, 1.020], xticks: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0], xticklabels: ["0.5", "0.6", "0.7", "0.8", "0.9", "1.0"], xlabel: "AUC per child-condition", xlabel_pad: 11.0, rows: [{label: "All children", cohort: "pooled_01_all_subjects_total", target: "condition_separation", color: "all"}]}
+  - {<<: *cloud_common, id: "e", title: "e   All analyses: sex", box: [0.512, 0.734430, 0.232, 0.072], target: "sex_separation", peaks_from_panel: "b", xlim: [7.0, 1050.0], show_ylabel: true, rng_seed: 20261215}
+  - {<<: *cloud_common, id: "f", title: "f   All analyses: age group", box: [0.765570, 0.988, 0.232, 0.072], target: "age_separation", null_curve_key: "age_separation", peaks_from_panel: "c", xlim: [12.0, 1050.0], show_ylabel: false, rng_seed: 20261216}

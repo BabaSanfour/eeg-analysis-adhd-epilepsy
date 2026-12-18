@@ -1,21 +1,11 @@
 # Shared human-readable labels, cohort group definitions, and series display strings.
 
 families: {bands: "Frequency-band power & ratios", parametric: "Aperiodic & alpha peak", complexity: "Signal complexity & dynamics"}
-subfamilies:
-  log_abs: "Band power (log)"
-  rel: "Relative band power"
-  abs: "Band power (linear)"
-  ratio: "Band power ratios"
-  aperiodic: "Aperiodic background"
-  peaks: "Alpha peak"
-  fit_quality: "Spectrum fit quality"
-  entropy: "Signal entropy"
-  fractal_complexity: "Fractal & sequence complexity"
-  signal_dynamics: "Waveform dynamics"
+subfamilies: {log_abs: "Band power (log)", rel: "Relative band power", abs: "Band power (linear)", ratio: "Band power ratios", aperiodic: "Aperiodic background", peaks: "Alpha peak", fit_quality: "Spectrum fit quality", entropy: "Signal entropy", fractal_complexity: "Fractal & sequence complexity", signal_dynamics: "Waveform dynamics"}
 scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both eye states"}
 table_scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both"}
-cleaning: {base: "all windows, 45 Hz", baserejected: "artefacts removed, 45 Hz", base_30hz: "all windows, 30 Hz", baserejected_30hz: "artefacts removed, 30 Hz"}
-cleaning_short: {base: "all, 45 Hz", baserejected: "artefacts removed, 45 Hz", base_30hz: "all, 30 Hz", baserejected_30hz: "artefacts removed, 30 Hz"}
+cleaning: {base: "all windows, 1\u201345 Hz", baserejected: "artefacts removed, 1\u201345 Hz", base_30hz: "all windows, 1\u201330 Hz", baserejected_30hz: "artefacts removed, 1\u201330 Hz"}
+cleaning_short: {base: "all, 1\u201345 Hz", baserejected: "artefacts removed, 1\u201345 Hz", base_30hz: "all, 1\u201330 Hz", baserejected_30hz: "artefacts removed, 1\u201330 Hz"}
 level: {epoch: "window", recording: "recording"}
 level_prefix: {epoch: "windows", recording: "recording"}
 kind: {flat: "all features", subfamily: "one feature group", sensor: "one electrode", descriptor: "one feature type"}
@@ -24,58 +14,16 @@ model_tex: {logreg: "logistic", random_forest: "random forest"}
 winning_name_overrides: {zero_crossings: "Zero-crossing rate"}
 
 cohort_groups:
-  all:
-    code: "01_all_subjects"
-    cohort: "pooled_01_all_subjects_total"
-    label: "All children"
-    hist_label: "All children"
-    tex_label: 'All\\children'
-    color: "all"
-  no_autism:
-    code: "03_no_autism"
-    cohort: "pooled_03_no_autism_total"
-    label: "Without autism"
-    hist_label: "Without autism"
-    tex_label: 'Without\\autism'
-    color: "no_autism"
-  with_epilepsy:
-    code: "07_epilepsy_only"
-    cohort: "pooled_07_epilepsy_only_total"
-    label: "With epilepsy"
-    hist_label: "With epilepsy"
-    tex_label: 'With\\epilepsy'
-    color: "with_epilepsy"
-  no_epilepsy:
-    code: "02_no_epilepsy"
-    cohort: "pooled_02_no_epilepsy_total"
-    label: "Without epilepsy"
-    hist_label: "Without epilepsy"
-    tex_label: 'Without\\epilepsy'
-    color: "no_epilepsy"
-  neither:
-    code: "04_no_comorbidities"
-    cohort: "pooled_04_no_comorbidities_total"
-    label: "Neither epilepsy nor autism"
-    hist_label: "Neither epilepsy\nnor autism"
-    tex_label: 'Neither\\epilepsy\\nor autism'
-    color: "neither"
+  all: {code: "01_all_subjects", cohort: "pooled_01_all_subjects_total", label: "All children", hist_label: "All children", tex_label: 'All\\children', color: "all"}
+  no_autism: {code: "03_no_autism", cohort: "pooled_03_no_autism_total", label: "Without autism", hist_label: "Without autism", tex_label: 'Without\\autism', color: "no_autism"}
+  with_epilepsy: {code: "07_epilepsy_only", cohort: "pooled_07_epilepsy_only_total", label: "With epilepsy", hist_label: "With epilepsy", tex_label: 'With\\epilepsy', color: "with_epilepsy"}
+  no_epilepsy: {code: "02_no_epilepsy", cohort: "pooled_02_no_epilepsy_total", label: "Without epilepsy", hist_label: "Without epilepsy", tex_label: 'Without\\epilepsy', color: "no_epilepsy"}
+  neither: {code: "04_no_comorbidities", cohort: "pooled_04_no_comorbidities_total", label: "Neither epilepsy nor autism", hist_label: "Neither epilepsy\nnor autism", tex_label: 'Neither\\epilepsy\\nor autism', color: "neither"}
 
 series:
-  matched_eeg:
-    figure_label: "EEG, matched"
-    table_label: "Matched"
-  unmatched_eeg:
-    figure_label: "EEG, not matched"
-    table_label: "Not matched"
-  matching_variables_only:
-    figure_label: "Matching variables only"
-    table_label: "Matching variables only"
+  matched_eeg: {figure_label: "EEG, matched", table_label: "Matched"}
+  unmatched_eeg: {figure_label: "EEG, not matched", table_label: "Not matched"}
+  matching_variables_only: {figure_label: "Matching variables only", table_label: "Matching variables only"}
 
-legend_labels:
-  not_above_chance: "Not above chance"
-  chance_95: "Chance (95%)"
-  fair_95: "5-part fair (95% CI)"
-
-histogram_matched:
-  matched: "matched"
-  unmatched: "not matched"
+legend_labels: {not_above_chance: "Not above chance", chance_95: "Chance (95%)", fair_95: "5-part fair (95% CI)"}
+histogram_matched: {matched: "matched", unmatched: "not matched"}

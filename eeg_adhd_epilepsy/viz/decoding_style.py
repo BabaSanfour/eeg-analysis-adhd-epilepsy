@@ -9,8 +9,6 @@ from typing import Any
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
-from eeg_adhd_epilepsy.utils.artifacts import require_key
-
 __all__ = [
     "COL_ADHD",
     "COL_BETWEEN_CURVES",
@@ -129,9 +127,7 @@ _ACTIVE_FONTS: dict[str, float] = dict(DEFAULT_FONTS)
 def resolve_color(name_or_hex: str) -> str:
     """Resolve a named palette key to its hex colour, leaving explicit ``#`` hex unchanged."""
     val = str(name_or_hex)
-    if val.startswith("#"):
-        return val
-    return str(require_key(_NAMED_COLORS, val, "named_colors"))
+    return val if val.startswith("#") else str(_NAMED_COLORS[val])
 
 
 def resolve_font_sizes(figure_cfg: Mapping[str, Any] | None = None) -> dict[str, float]:
@@ -165,7 +161,7 @@ def resolve_font_sizes(figure_cfg: Mapping[str, Any] | None = None) -> dict[str,
 
 def font_pt(role: str = "base") -> float:
     """Return the active font size in points for ``role``."""
-    return float(require_key(_ACTIVE_FONTS, role, "active_fonts"))
+    return float(_ACTIVE_FONTS[role])
 
 
 @contextmanager
@@ -194,36 +190,26 @@ def pub_style(figure_cfg: Mapping[str, Any] | None = None) -> Iterator[None]:
 
 def draw_bottom_legend(fig: Figure, legend_cfg: Mapping[str, Any], width_mm: float) -> float:
     """Draw a horizontal figure-wide dot legend from ``legend_cfg`` and return right edge (mm)."""
-    y_fig = float(require_key(legend_cfg, "y_fig", "bottom_legend"))
-    fs = float(require_key(legend_cfg, "fontsize", "bottom_legend"))
-    raw_title = legend_cfg.get("title")
-    title = "" if raw_title is None else str(raw_title)
-    items = [
-        (resolve_color(str(it["color"])), str(it["label"]))
-        for it in require_key(legend_cfg, "items", "bottom_legend")
-    ]
+    y_fig, fs = float(legend_cfg["y_fig"]), float(legend_cfg["fontsize"])
+    title = str(legend_cfg.get("title") or "")
+    items = [(resolve_color(str(it["color"])), str(it["label"])) for it in legend_cfg["items"]]
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0), frameon=False)
     ax.set(xlim=(0.0, width_mm), ylim=(0.0, 1.0), xticks=[], yticks=[])
     ax.patch.set_alpha(0.0)
     ax.set_zorder(10.0)
     ren, ppm = fig.canvas.get_renderer(), fig.dpi / MM_PER_INCH
     tk: dict[str, Any] = {"fontsize": fs, "color": INK, "va": "center", "ha": "left"}
-
-    def _w(text: str, wt: str = "normal") -> float:
+    ws_all = []
+    for text, wt in ([(title, "bold")] if title else []) + [(lbl, "normal") for _, lbl in items]:
         a = ax.text(0.0, y_fig, text, fontweight=wt, **tk)
-        w = float(a.get_window_extent(ren).width) / ppm
+        ws_all.append(float(a.get_window_extent(ren).width) / ppm)
         a.remove()
-        return w
-
-    lw = _w(title, "bold") if title else 0.0
-    ws = [_w(lbl) for _, lbl in items]
-    dd = float(require_key(legend_cfg, "dot_diameter_mm", "bottom_legend"))
-    dg = float(require_key(legend_cfg, "dot_gap_mm", "bottom_legend"))
-    lg = float(require_key(legend_cfg, "lead_gap_mm", "bottom_legend")) if title else 0.0
-    ig = float(require_key(legend_cfg, "inter_gap_mm", "bottom_legend"))
-    ms = float(require_key(legend_cfg, "dot_markersize", "bottom_legend"))
-    tot = lw + lg + sum(dd + dg + w for w in ws) + ig * max(0, len(items) - 1)
-    x = max(2.8, 0.5 * (width_mm - tot))
+    lw, ws = (ws_all[0], ws_all[1:]) if title else (0.0, ws_all)
+    dd, dg = float(legend_cfg["dot_diameter_mm"]), float(legend_cfg["dot_gap_mm"])
+    lg = float(legend_cfg["lead_gap_mm"]) if title else 0.0
+    ig, ms = float(legend_cfg["inter_gap_mm"]), float(legend_cfg["dot_markersize"])
+    total_w = lw + lg + sum(dd + dg + w for w in ws) + ig * max(0, len(items) - 1)
+    x = max(2.8, 0.5 * (width_mm - total_w))
     if title:
         ax.text(x, y_fig, title, fontweight="bold", **tk)
         x += lw + lg

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -77,20 +77,6 @@ def write_table(df: pd.DataFrame, path: str | Path) -> Path:
             pass
         raise
     return destination
-
-
-def require_columns(df: pd.DataFrame, columns: Sequence[str], source: str) -> None:
-    """Raise ``ValueError`` if ``df`` is missing any required columns in ``columns``."""
-    missing = [col for col in columns if col not in df.columns]
-    if missing:
-        raise ValueError(f"Missing required column(s) {missing} in {source}.")
-
-
-def require_key(mapping: Mapping[str, Any], key: str, source: str) -> Any:
-    """Return ``mapping[key]`` or raise ``KeyError`` naming ``source`` and ``key``."""
-    if key not in mapping:
-        raise KeyError(f"Missing required key {key!r} in {source}.")
-    return mapping[key]
 
 
 def freeze_config_used(

@@ -1,10 +1,12 @@
 # Configuration for the 46-descriptor catalog CSV and LaTeX table (eeg-decoding-table).
-# Build derived/descriptor_catalog.csv first using eeg-descriptor-catalog, or pass --path fits_parquet=...
+# Pass --path fits_parquet=... to derive levels directly from fits.parquet.
 
 table_type: "descriptor_catalog"
 window_seconds: 10
 ratio_first: [[theta, beta]]
 sample_entropy_default_r_sd: 0.2
+
+versions: {ver_mne: "1.13.2", ver_specparam: "2.0.0rc7", ver_antropy: "0.2.2", ver_neurokit2: "0.2.13", ver_scipy: "1.18.1", ver_numpy: "2.3.5", ver_coco_pipe: "0.0.3"}
 
 paths:
   labels: "decoding_labels.yaml"

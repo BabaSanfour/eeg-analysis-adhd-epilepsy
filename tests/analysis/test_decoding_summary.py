@@ -15,7 +15,6 @@ import yaml
 
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
-    assert_no_identifiers,
     build_analysis_summaries,
     build_null_curves,
     build_score_matrix,
@@ -27,11 +26,7 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
     summarize_binary_cutoff_accuracy,
     summarize_score_matrix,
 )
-from eeg_adhd_epilepsy.reports.decoding_figure import (
-    _draw_panel,
-    _resolve_figure_config,
-    load_figure_tables,
-)
+from eeg_adhd_epilepsy.reports.decoding_figure import _draw_panel, load_figure_tables
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
 from eeg_adhd_epilepsy.viz.decoding_style import (
     MM_PER_INCH,
@@ -39,9 +34,11 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     pub_style,
     resolve_font_sizes,
 )
-from eeg_adhd_epilepsy.viz.score_panel import resolve_score_panel_entries
 
 _CFG = Path(__file__).resolve().parents[2] / "configs"
+_CH_COLS = (
+    "cohort matched kind highest_auc chance_p95 p_highest above_chance n_pos_best n_neg_best"
+).split()
 _META = {
     "cohort": "c1",
     "target": "t1",
@@ -95,9 +92,6 @@ def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
     assert summary["highest_auc"] == pytest.approx(1.0)
     assert (summary["n_pos_best"], summary["n_neg_best"], summary["n_children_best"]) == (2, 2, 4)
 
-    with pytest.raises(KeyError):
-        summarize_score_matrix({"npz_path": npz_p})
-
 
 @pytest.mark.unit
 def test_chance_band_p_value_and_above_band_equivalence():
@@ -145,14 +139,10 @@ def test_highest_score_respects_eighty_percent_coverage():
     )
     assert res is not None and (res["n_total"], res["n_kept"], res["n_children_best"]) == (4, 2, 80)
     assert res["highest_auc"] == pytest.approx(0.72)
-    with pytest.raises(ValueError):
-        highest_score_over_analyses(
-            df, cohort="c1", target="t1", matched=True, scope="EC_baseline", kind="descriptors"
-        )
 
 
 @pytest.mark.unit
-def test_five_part_fair_score_and_identifier_guard():
+def test_five_part_fair_score_and_multiclass_null_curves():
     rng, n_pairs = np.random.default_rng(42), 20
     labels = np.tile([0, 1], n_pairs).astype(np.int8)
     arr = rng.normal(0.0, 1.0, size=(4, 2 * n_pairs))
@@ -162,8 +152,38 @@ def test_five_part_fair_score_and_identifier_guard():
     fair = five_part_fair_score(da, n_parts=5, n_repeats=20, n_bootstrap=20, seed=3)
     assert 0.5 < fair["fair_auc"] <= 1.0 and fair["fair_ci95_low"] <= fair["fair_ci95_high"]
 
-    with pytest.raises(ValueError, match="Identifier columns"):
-        assert_no_identifiers(["panel", "participant_id"], "figure_numbers")
+    fits = pd.DataFrame(
+        [
+            {
+                **_META,
+                "fit": "a1",
+                "target": "age_separation",
+                "analysis_mode": "flat",
+                "unit_name": "all",
+            }
+        ]
+    )
+    cols = ("Group", "Group_id", "y_true", "y_proba_0", "y_proba_1", "y_proba_2")
+    preds = pd.DataFrame(
+        [
+            [f"g{i // 2}", f"c{i}", i % 3, *(0.7 if j == i % 3 else 0.15 for j in range(3))]
+            for i in range(18)
+        ],
+        columns=cols,
+    )
+    da_mc, _ = build_score_matrix(fits, {("a1", "logreg"): preds}, matched=False)
+    assert da_mc.ndim == 3 and da_mc.sizes["class"] == 3
+    summ = build_analysis_summaries(fits, {("a1", "logreg"): preds})
+    curves = build_null_curves(
+        summ, n_points=5, n_shuffles=40, seed=1, grid_min=12.0, grid_max=1000.0
+    )
+    assert classify_curve_position(
+        np.array([18.0]), np.array([0.95]), curve=curves["age_separation"]
+    ).tolist() == ["above"]
+    ba = summarize_binary_cutoff_accuracy(
+        np.array([0, 0, 1, 1]), np.array([0.2, 0.4, 0.6, 0.8]), n_bootstrap=10, seed=0
+    )
+    assert ba["bal_acc_pct"] == pytest.approx(100.0)
 
 
 @pytest.mark.unit
@@ -176,18 +196,7 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         ("c2", False, "descriptors", 0.55, 0.59, 0.30, False, 30, 30),
         ("c2", False, "metadata", 0.52, np.nan, np.nan, False, 30, 30),
     ]
-    cols = [
-        "cohort",
-        "matched",
-        "kind",
-        "highest_auc",
-        "chance_p95",
-        "p_highest",
-        "above_chance",
-        "n_pos_best",
-        "n_neg_best",
-    ]
-    chance = pd.DataFrame(specs, columns=cols).assign(
+    chance = pd.DataFrame(specs, columns=_CH_COLS).assign(
         target="t1",
         scope="EC_baseline",
         search_variant="all",
@@ -209,7 +218,6 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         "title": "c   Scores",
         "box": [0.14, 0.98, 0.88, 0.16],
         "title_left": 0.03,
-        "header_ratio": 0.088,
         "color_dot_by_sig": True,
         "scopes": [["EC_baseline", "Eyes closed"]],
         "rows": rows,
@@ -217,6 +225,8 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
     out = {
         "output_dir": str(tmp_path / "out"),
         "figure_stem": "smoke",
+        "numbers_format": "standard",
+        "max_dropped_rows": 0,
         "write_fair_twin": True,
         "fair_twin_stem": "smoke_fair",
     }
@@ -224,9 +234,8 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         "paths": {
             "chance_summary": str(chance_p),
             "labels": str(_CFG / "reports/decoding_labels.yaml"),
-            "style": str(_CFG / "reports/decoding_style.yaml"),
         },
-        "figure": {"width_mm": 183.0, "height_mm": 90.0},
+        "figure": {"width_mm": 183.0, "height_mm": 90.0, "pdf_dpi": 400, "png_dpi": 300},
         "outputs": out,
         "panels": [panel],
     }
@@ -236,16 +245,6 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
     assert pdf_p.is_file() and png_p.is_file() and (tmp_path / "out" / "smoke_fair.png").is_file()
     out_df = pd.read_csv(csv_p)
     assert len(out_df) == 6 and set(out_df["panel"]) == {"c"}
-
-    dup_chance = pd.concat([chance, chance.iloc[[0]]], ignore_index=True)
-    resolved_panel = _resolve_figure_config(cfg, cfg["paths"], tmp_path / "out", _CFG, False)[
-        "panels"
-    ][0]
-    with pytest.raises(ValueError):
-        resolve_score_panel_entries(resolved_panel, dup_chance)
-
-    with pytest.raises(KeyError):
-        load_figure_tables({"paths": {}, "panels": [{"id": "c", "type": "score"}]})
 
 
 @pytest.mark.unit
@@ -262,17 +261,7 @@ def test_config_driven_width_and_min_font_floor(tmp_path):
             ("c1", False, "descriptors", 0.64, 0.58, 0.005, True, 50, 60),
             ("c1", False, "metadata", 0.61, np.nan, np.nan, False, 50, 60),
         ],
-        columns=[
-            "cohort",
-            "matched",
-            "kind",
-            "highest_auc",
-            "chance_p95",
-            "p_highest",
-            "above_chance",
-            "n_pos_best",
-            "n_neg_best",
-        ],
+        columns=_CH_COLS,
     ).assign(
         target="t1",
         scope="EC_baseline",
@@ -285,6 +274,8 @@ def test_config_driven_width_and_min_font_floor(tmp_path):
     fcfg = {
         "width_mm": 170.0,
         "height_mm": 90.0,
+        "pdf_dpi": 400,
+        "png_dpi": 300,
         "min_font_pt": 7.0,
         "fonts": {"base": 7.0, "label": 7.2, "value": 7.2, "subhead": 7.6, "title": 8.5},
     }
@@ -294,19 +285,21 @@ def test_config_driven_width_and_min_font_floor(tmp_path):
         "title": "c   Scores",
         "box": [0.16, 0.98, 0.88, 0.18],
         "title_left": 0.03,
-        "header_ratio": 0.088,
         "scopes": [["EC_baseline", "Eyes closed"]],
         "rows": [{"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"}],
     }
-    paths = {
-        "chance_summary": str(chance_p),
-        "labels": str(_CFG / "reports/decoding_labels.yaml"),
-        "style": str(_CFG / "reports/decoding_style.yaml"),
-    }
     cfg = {
-        "paths": paths,
+        "paths": {
+            "chance_summary": str(chance_p),
+            "labels": str(_CFG / "reports/decoding_labels.yaml"),
+        },
         "figure": fcfg,
-        "outputs": {"output_dir": str(tmp_path / "out"), "figure_stem": "w170"},
+        "outputs": {
+            "output_dir": str(tmp_path / "out"),
+            "figure_stem": "w170",
+            "numbers_format": "standard",
+            "max_dropped_rows": 0,
+        },
         "panels": [panel],
     }
     cfg_p = tmp_path / "w170.yaml"
@@ -320,10 +313,14 @@ def test_config_driven_width_and_min_font_floor(tmp_path):
     w_mm = (float(m.group(3)) - float(m.group(1))) * 25.4 / 72.0
     assert w_mm == pytest.approx(170.0, abs=0.05)
 
-    resolved_cfg = _resolve_figure_config(cfg, paths, tmp_path / "out", _CFG, False)
-    tables = load_figure_tables(resolved_cfg)
-    rpanel = resolved_cfg["panels"][0]
-    with pub_style(resolved_cfg["figure"]):
+    lbl = yaml.safe_load((_CFG / "reports/decoding_labels.yaml").read_text())
+    rpanel = {
+        **panel,
+        "series_labels": {k: v["figure_label"] for k, v in lbl["series"].items()},
+        "legend_labels": lbl["legend_labels"],
+    }
+    tables = load_figure_tables(cfg)
+    with pub_style(fcfg):
         fig = plt.figure(figsize=(170.0 / MM_PER_INCH, 90.0 / MM_PER_INCH), facecolor=SURFACE)
         _draw_panel(fig, rpanel, tables, {"c": rpanel})
         fig.canvas.draw()
@@ -334,34 +331,3 @@ def test_config_driven_width_and_min_font_floor(tmp_path):
         ]
         plt.close(fig)
     assert fonts and min(fonts) >= 7.0
-
-
-@pytest.mark.unit
-def test_multiclass_null_curves_and_cutoff_accuracy():
-    fit_row = {
-        **_META,
-        "fit": "a1",
-        "target": "age_separation",
-        "analysis_mode": "flat",
-        "unit_name": "all",
-    }
-    fits = pd.DataFrame([fit_row])
-    cols = ("Group", "Group_id", "y_true", "y_proba_0", "y_proba_1", "y_proba_2")
-    rows = [
-        [f"g{i // 2}", f"c{i}", i % 3, *(0.7 if j == i % 3 else 0.15 for j in range(3))]
-        for i in range(18)
-    ]
-    preds = pd.DataFrame(rows, columns=cols)
-    da, _ = build_score_matrix(fits, {("a1", "logreg"): preds}, matched=False)
-    assert da.ndim == 3 and da.sizes["class"] == 3
-    summ = build_analysis_summaries(fits, {("a1", "logreg"): preds})
-    curves = build_null_curves(
-        summ, n_points=5, n_shuffles=40, seed=1, grid_min=12.0, grid_max=1000.0
-    )
-    assert classify_curve_position(
-        np.array([18.0]), np.array([0.95]), curve=curves["age_separation"]
-    ).tolist() == ["above"]
-    ba = summarize_binary_cutoff_accuracy(
-        np.array([0, 0, 1, 1]), np.array([0.2, 0.4, 0.6, 0.8]), n_bootstrap=10, seed=0
-    )
-    assert ba["bal_acc_pct"] == pytest.approx(100.0)

@@ -35,7 +35,6 @@ import argparse
 import json
 import logging
 import math
-from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +56,6 @@ from eeg_adhd_epilepsy.metadata.schema import (
     NORMALIZED_PSYCHOSTIMULANT_CATEGORIES,
 )
 from eeg_adhd_epilepsy.reports.cohort_report import generate_cohort_report
-from eeg_adhd_epilepsy.utils.artifacts import require_columns
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 from eeg_adhd_epilepsy.viz.patients import (
     plot_age_by_diagnosis,
@@ -344,9 +342,6 @@ STIMULANT_CATEGORY_TO_KEY: dict[str, str] = {
     "dextroamphetamine": "med_other_stim",
     "lisdexamfetamine + methylphenidate": "med_other_stim",
 }
-ALLOWED_PSYCHOSTIMULANT_CATEGORIES = frozenset(
-    category.lower() for category in NORMALIZED_PSYCHOSTIMULANT_CATEGORIES
-)
 
 
 # === 1. Cohort config + row filtering =========================================
@@ -603,92 +598,15 @@ def _build_medication_summary(df: pd.DataFrame) -> pd.DataFrame:
 
 def patient_id_col(df: pd.DataFrame) -> str:
     """Return the canonical child-identifier column present in ``df``."""
-    for candidate in ("patient_group_id", "patient_id", "participant_id"):
-        if candidate in df.columns:
-            return candidate
-    raise KeyError(
-        "DataFrame lacks a child identifier column "
-        "('patient_group_id', 'patient_id', or 'participant_id')."
+    return next(
+        (c for c in ("patient_group_id", "patient_id", "participant_id") if c in df.columns),
+        "patient_id",
     )
-
-
-def validate_binary_flag_column(
-    series: pd.Series, col: str, source: str, *, allow_missing: bool
-) -> pd.Series:
-    """Validate that ``series`` holds only ``{0, 1}`` (and optionally NA) values."""
-    numeric = pd.to_numeric(series, errors="coerce")
-    bad_parse = series.notna() & numeric.isna()
-    bad_range = numeric.notna() & (~numeric.isin([0, 1]))
-    bad_na = (not allow_missing) & series.isna()
-    n_bad = int((bad_parse | bad_range | bad_na).sum())
-    if n_bad:
-        raise ValueError(f"{source}: column {col!r} has {n_bad} invalid value(s).")
-    out = pd.Series(pd.array([pd.NA] * len(series), dtype="Int64"), index=series.index)
-    valid = numeric.notna()
-    out.loc[valid] = numeric.loc[valid].astype(int)
-    return out
-
-
-def validate_demographics_columns(
-    df: pd.DataFrame, source: str, *, allow_missing: bool = True
-) -> None:
-    """Validate ``age``, ``age_group``, and ``sex`` values without silent coercions."""
-    require_columns(df, ("age", "age_group", "sex"), source)
-    age_num = pd.to_numeric(df["age"], errors="coerce")
-    bad_age = (df["age"].notna() & age_num.isna()) | ((not allow_missing) & df["age"].isna())
-    if n_bad_age := int(bad_age.sum()):
-        raise ValueError(f"{source}: column 'age' has {n_bad_age} invalid value(s).")
-
-    ag_str = df["age_group"].astype(str).str.strip()
-    bad_ag = (df["age_group"].notna() & (~ag_str.isin(AGE_GROUP_LABELS))) | (
-        (not allow_missing) & df["age_group"].isna()
-    )
-    if n_bad_ag := int(bad_ag.sum()):
-        raise ValueError(f"{source}: column 'age_group' has {n_bad_ag} invalid value(s).")
-
-    sex_str = df["sex"].astype(str).str.strip().str.upper()
-    bad_sex = (df["sex"].notna() & (~sex_str.isin({"F", "M"}))) | (
-        (not allow_missing) & df["sex"].isna()
-    )
-    if n_bad_sex := int(bad_sex.sum()):
-        raise ValueError(f"{source}: column 'sex' has {n_bad_sex} invalid value(s).")
-
-
-def classify_stimulant_category(on_stimulant: bool, raw_category: object, source: str) -> str:
-    """Map one validated ``(psychostimulant, psychostimulant_category)`` pair to subgroup key."""
-    if pd.isna(raw_category):
-        raise ValueError(f"{source}: column 'psychostimulant_category' has 1 missing value(s).")
-    cat = str(raw_category).strip().lower()
-    if cat not in ALLOWED_PSYCHOSTIMULANT_CATEGORIES:
-        raise ValueError(f"{source}: column 'psychostimulant_category' has invalid value {cat!r}.")
-    if not on_stimulant:
-        if cat != "no psychostimulant":
-            raise ValueError(
-                f"{source}: column 'psychostimulant_category' mismatch with psychostimulant=0."
-            )
-        return "med_none"
-    if cat not in STIMULANT_CATEGORY_TO_KEY:
-        raise ValueError(
-            f"{source}: column 'psychostimulant_category' has unmapped stimulant value {cat!r}."
-        )
-    return STIMULANT_CATEGORY_TO_KEY[cat]
 
 
 def summarize_demographics(df: pd.DataFrame) -> dict[str, Any]:
     """Compute child-level age and sex counts/quantiles from canonical metadata columns."""
-    require_columns(df, ("age", "age_group", "sex"), "summarize_demographics")
-    if df.empty:
-        return {
-            "age_median": None,
-            "age_min": None,
-            "age_max": None,
-            "n_age_missing": 0,
-            "n_female": 0,
-            "n_male": 0,
-            **{f"n_age_{b.replace('-', '_')}": 0 for b in AGE_GROUP_LABELS},
-        }
-    validate_demographics_columns(df, "summarize_demographics", allow_missing=True)
-    ages = pd.to_numeric(df["age"], errors="raise").dropna()
+    ages = pd.to_numeric(df["age"]).dropna()
     ag_na = df["age_group"].isna()
     ag = df.loc[~ag_na, "age_group"].astype(str).str.strip()
     sex = df.loc[df["sex"].notna(), "sex"].astype(str).str.strip().str.upper()
@@ -705,61 +623,12 @@ def summarize_demographics(df: pd.DataFrame) -> dict[str, Any]:
 
 def summarize_medications(df: pd.DataFrame) -> dict[str, int]:
     """Count stimulant categories from ``psychostimulant`` and ``psychostimulant_category``."""
-    require_columns(df, ("psychostimulant", "psychostimulant_category"), "summarize_medications")
-    if df.empty:
-        return {"n_med_mph": 0, "n_med_ldx": 0, "n_med_other_stim": 0, "n_med_none": 0}
-    on_s = validate_binary_flag_column(
-        df["psychostimulant"], "psychostimulant", "summarize_medications", allow_missing=False
-    )
-    keys = pd.Series(
-        [
-            classify_stimulant_category(bool(int(s) == 1), raw_c, "summarize_medications")
-            for s, raw_c in zip(on_s, df["psychostimulant_category"], strict=True)
-        ],
-        index=df.index,
-    )
-    return {
-        "n_med_mph": int(keys.eq("med_mph").sum()),
-        "n_med_ldx": int(keys.eq("med_ldx").sum()),
-        "n_med_other_stim": int(keys.eq("med_other_stim").sum()),
-        "n_med_none": int(keys.eq("med_none").sum()),
-    }
-
-
-def validate_clinical_columns(
-    df: pd.DataFrame,
-    source: str,
-    *,
-    binary_cols: Collection[str],
-    allow_missing_binary: Collection[str] = (),
-    allow_missing_demographics: bool = True,
-) -> None:
-    """Validate clinical flag, demographic, and stimulant columns once on read."""
-    require_columns(df, list(binary_cols), source)
-    for col in binary_cols:
-        validate_binary_flag_column(
-            df[col], col, source, allow_missing=(col in allow_missing_binary)
-        )
-    validate_demographics_columns(df, source, allow_missing=allow_missing_demographics)
-    require_columns(df, ("psychostimulant", "psychostimulant_category"), source)
-    on_s = validate_binary_flag_column(
-        df["psychostimulant"], "psychostimulant", source, allow_missing=False
-    )
-    cat_na = df["psychostimulant_category"].isna()
-    if n_na := int(cat_na.sum()):
-        raise ValueError(
-            f"{source}: column 'psychostimulant_category' has {n_na} invalid value(s)."
-        )
+    on_s = pd.to_numeric(df["psychostimulant"]).astype(int)
     cats = df["psychostimulant_category"].astype(str).str.strip().str.lower()
-    bad_cat = (
-        (~cats.isin(ALLOWED_PSYCHOSTIMULANT_CATEGORIES))
-        | ((on_s == 0) & (cats != "no psychostimulant"))
-        | ((on_s == 1) & (~cats.isin(STIMULANT_CATEGORY_TO_KEY)))
-    )
-    if n_bad_cat := int(bad_cat.sum()):
-        raise ValueError(
-            f"{source}: column 'psychostimulant_category' has {n_bad_cat} invalid value(s)."
-        )
+    counts = dict.fromkeys(("med_mph", "med_ldx", "med_other_stim", "med_none"), 0)
+    for s, c in zip(on_s, cats, strict=True):
+        counts[STIMULANT_CATEGORY_TO_KEY[c] if s == 1 else "med_none"] += 1
+    return {f"n_{k}": v for k, v in counts.items()}
 
 
 def _n_unique_patients(df: pd.DataFrame) -> int:

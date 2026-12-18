@@ -1,9 +1,8 @@
 # Configuration for the cohort and comorbidity decoding figure (eeg-decoding-figure).
-# Replace the relative paths below (or pass --derived-dir) to point to your derived tables.
+# Replace the relative paths below with paths to your local or cluster derived tables.
 
 paths:
   labels: "decoding_labels.yaml"
-  style: "decoding_style.yaml"
   analysis_summaries: "derived/analysis_summaries.parquet"
   chance_summary: "derived/chance_summary.parquet"
   cohort_counts: "derived/cohort_counts.json"
@@ -13,11 +12,23 @@ paths:
 figure:
   width_mm: 170.0
   height_mm: 214.0
+  pdf_dpi: 400
+  png_dpi: 300
+  min_font_pt: 7.0
+  fonts:
+    base: 7.0
+    label: 7.2
+    value: 7.2
+    subhead: 7.6
+    title: 8.5
+  bottom_legend: {y_fig: 0.011, fontsize: 7.0, title: "Legend:", dot_diameter_mm: 1.15, dot_gap_mm: 0.65, lead_gap_mm: 1.50, inter_gap_mm: 1.70, dot_markersize: 3.7, items: [{color: "all", label: "All children"}, {color: "no_autism", label: "Without autism"}, {color: "with_epilepsy", label: "With epilepsy"}, {color: "no_epilepsy", label: "Without epilepsy"}, {color: "neither", label: "Neither epilepsy nor autism"}, {color: "mid_grey", label: "Other"}, {color: "between_curves", label: "Between 95% curves"}]}
 
 outputs:
   output_dir: "figures"
   figure_stem: "decoding_cohort_summary"
   numbers_csv: "figures/decoding_cohort_summary_numbers.csv"
+  numbers_format: "standard"
+  max_dropped_rows: 0
   write_fair_twin: false
   fair_twin_stem: "decoding_cohort_fair"
 
@@ -66,8 +77,13 @@ panels:
     header_ratio: 0.080
     header_hspace: 0.18
     chance_y_offset: -15.5
-    target: "med_adhd_vs_ctrl"
-    group_keys: ["all", "no_autism", "with_epilepsy", "no_epilepsy", "neither"]
+    scopes: ["EC_baseline", "EO_baseline", "pooled"]
+    rows:
+      - {label: "All children", cohort: "pooled_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "all", group_key: "all"}
+      - {label: "Without autism", cohort: "pooled_03_no_autism_total", target: "med_adhd_vs_ctrl", color: "no_autism", group_key: "no_autism"}
+      - {label: "With epilepsy", cohort: "pooled_07_epilepsy_only_total", target: "med_adhd_vs_ctrl", color: "with_epilepsy", group_key: "with_epilepsy"}
+      - {label: "Without epilepsy", cohort: "pooled_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", color: "no_epilepsy", group_key: "no_epilepsy"}
+      - {label: "Neither epilepsy\nnor autism", cohort: "pooled_04_no_comorbidities_total", target: "med_adhd_vs_ctrl", color: "neither", group_key: "neither"}
 
   - id: "d"
     type: "histograms"
@@ -79,8 +95,12 @@ panels:
     last_col_scale: 1.18
     col_wspace: 0.16
     n_bins: 12
-    target: "med_adhd_vs_ctrl"
-    group_keys: ["all", "no_autism", "with_epilepsy", "no_epilepsy", "neither"]
+    groups:
+      - {group_key: "all", label: "All children", cohort: "pooled_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "all"}
+      - {group_key: "no_autism", label: "Without autism", cohort: "pooled_03_no_autism_total", target: "med_adhd_vs_ctrl", color: "no_autism"}
+      - {group_key: "with_epilepsy", label: "With epilepsy", cohort: "pooled_07_epilepsy_only_total", target: "med_adhd_vs_ctrl", color: "with_epilepsy"}
+      - {group_key: "no_epilepsy", label: "Without epilepsy", cohort: "pooled_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", color: "no_epilepsy"}
+      - {group_key: "neither", label: "Neither epilepsy\nnor autism", cohort: "pooled_04_no_comorbidities_total", target: "med_adhd_vs_ctrl", color: "neither"}
 
   - id: "e"
     type: "cloud"
@@ -89,5 +109,13 @@ panels:
     title_left: 0.668
     title_pad: 7.5
     target: "med_adhd_vs_ctrl"
+    kind: "descriptors"
     peaks_from_panel: "c"
     xticks: [20, 50, 100, 300, 900]
+    max_dropped_rows: 0
+    cohort_groups:
+      "01_all_subjects": {key: "all", label: "All children", color: "all"}
+      "03_no_autism": {key: "no_autism", label: "Without autism", color: "no_autism"}
+      "07_epilepsy_only": {key: "with_epilepsy", label: "With epilepsy", color: "with_epilepsy"}
+      "02_no_epilepsy": {key: "no_epilepsy", label: "Without epilepsy", color: "no_epilepsy"}
+      "04_no_comorbidities": {key: "neither", label: "Neither epilepsy nor autism", color: "neither"}
