@@ -17,7 +17,10 @@ from scipy.stats import rankdata
 from sklearn.metrics import roc_auc_score
 
 from eeg_adhd_epilepsy.analysis.cohort_summary import (
+    _annotate_bids_rest_availability,
+    _classify_bids_child_pool,
     select_bids_cohort_ids,
+    select_representative_row,
     usable_subjects_from_features,
 )
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL, descriptor_feature_columns
@@ -28,7 +31,7 @@ from eeg_adhd_epilepsy.analysis.utils.ensemble import (
 )
 from eeg_adhd_epilepsy.io.bids import read_participants
 from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
-from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
+from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP, AGE_GROUP_LABELS
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
@@ -646,12 +649,33 @@ def build_cohort_counts(
     raw_total: int,
     analysed_ids: Sequence[str],
     cohort_ids: Sequence[str],
+    ec_subjects: Sequence[str] | set[str] | None = None,
+    eo_subjects: Sequence[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Build anonymous cohort exclusion counts, covariates, and UpSet overlap counts."""
     id_col = patient_id_col(participants_df)
-    dedup = participants_df.drop_duplicates(subset=[id_col]).copy()
-    dedup[id_col] = dedup[id_col].astype(str)
-    sub = dedup.loc[dedup[id_col].isin(set(map(str, cohort_ids)))].copy()
+    frame = (
+        _annotate_bids_rest_availability(participants_df, ec_subjects or (), eo_subjects or ())
+        if (ec_subjects is not None or eo_subjects is not None)
+        else participants_df
+    )
+    ids_s = frame[id_col].astype(str)
+    coh_set, ana_set = set(map(str, cohort_ids)), set(map(str, analysed_ids))
+    reps = []
+    for _, rows in frame.loc[ids_s.isin(coh_set)].groupby(
+        ids_s.loc[ids_s.isin(coh_set)], sort=True
+    ):
+        if "has_rest" in rows.columns:
+            _, pool, _, _ = _classify_bids_child_pool(rows)
+        else:
+            age_ok = rows["age_group"].astype(str).str.strip() != AGE_EXCLUDED_GROUP
+            elig = rows.loc[age_ok] if age_ok.any() else rows
+            is_stim = pd.to_numeric(elig["adhd"]).astype(int).eq(1) & pd.to_numeric(
+                elig["psychostimulant"]
+            ).astype(int).eq(1)
+            pool = elig.loc[is_stim] if is_stim.any() else elig
+        reps.append(select_representative_row(pool))
+    sub = pd.DataFrame(reps).reset_index(drop=True)
     for col in ("adhd", "epilepsy", "autism", "asm_resistant"):
         sub[col] = pd.to_numeric(sub[col]).astype(int)
     if "adhd_med" in sub.columns:
@@ -681,7 +705,7 @@ def build_cohort_counts(
         .sort_values(by=["count", *grp_cols], ascending=[False, False, True, True, True])
         .reset_index(drop=True)
     )
-    analysed = int(dedup[id_col].isin(set(map(str, analysed_ids))).sum())
+    analysed = int(ids_s.drop_duplicates().isin(ana_set).sum())
     return {
         "raw_total": int(raw_total),
         "analysed_total": analysed,
@@ -776,6 +800,8 @@ def build_decoding_figure_inputs(
     n_recording_features: int,
     summary_cfg: Mapping[str, Any],
     split_variants_cohorts: Sequence[str] = (),
+    ec_subjects: Sequence[str] | set[str] | None = None,
+    eo_subjects: Sequence[str] | set[str] | None = None,
 ) -> dict[str, Path]:
     """Build all derived figure inputs directly from repo decoding outputs and write them."""
     mat_dir = output_dir / "matrices"
@@ -839,6 +865,8 @@ def build_decoding_figure_inputs(
         raw_total=raw_total,
         analysed_ids=analysed_ids,
         cohort_ids=cohort_ids,
+        ec_subjects=ec_subjects,
+        eo_subjects=eo_subjects,
     )
     schematic = build_schematic_counts(
         fits_df,
@@ -879,10 +907,12 @@ def main(argv: Sequence[str] | None = None) -> Path:
     pf = sub.add_parser("figure-inputs")
     fig_flags = (
         "config fits-parquet predictions-parquet participants-tsv classical-config "
-        "figure-config cohort-aggregates window-features recording-features output-dir"
+        "figure-config cohort-aggregates recording-features output-dir"
     )
     for f in fig_flags.split():
         pf.add_argument(f"--{f}", type=Path, required=True)
+    for f in ("--window-features", "--cohort-config"):
+        pf.add_argument(f, type=Path, action="extend", nargs="+", required=True)
     pf.add_argument("--split-variants-cohorts", nargs="*", default=())
 
     a = p.parse_args(argv)
@@ -926,15 +956,19 @@ def main(argv: Sequence[str] | None = None) -> Path:
     )
     p_tsv = Path(a.participants_tsv).expanduser()
     cls_cfg = load_yaml_config(Path(a.classical_config).expanduser().resolve())
+    coh_cfgs = [load_yaml_config(Path(cp).expanduser().resolve()) for cp in a.cohort_config]
     ec_s, eo_s = usable_subjects_from_features(
-        a.recording_features, participants_tsv=p_tsv, classical_config=cls_cfg
+        a.window_features,
+        participants_tsv=p_tsv,
+        classical_config=cls_cfg,
+        cohort_configs=coh_cfgs,
     )
     ana_ids, coh_ids = select_bids_cohort_ids(
         read_participants(p_tsv), ec_subjects=ec_s, eo_subjects=eo_s
     )
     w_n, r_n = (
         len(descriptor_feature_columns(read_table(fp, drop_all_empty=False).columns))
-        for fp in (a.window_features, a.recording_features)
+        for fp in (a.window_features[0], a.recording_features)
     )
     p_kw = {
         k: Path(getattr(a, k)).expanduser().resolve()
@@ -951,6 +985,8 @@ def main(argv: Sequence[str] | None = None) -> Path:
         n_recording_features=r_n,
         summary_cfg=cfg,
         split_variants_cohorts=list(a.split_variants_cohorts),
+        ec_subjects=ec_s,
+        eo_subjects=eo_s,
     )["chance_summary"]
 
 

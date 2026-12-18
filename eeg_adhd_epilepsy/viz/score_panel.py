@@ -37,22 +37,17 @@ _MARKERS: dict[str, dict[str, Any]] = {
     "matching_variables_only": {"marker": "s", "ls": "None", "ms": 3.5, "mew": 0.35},
 }
 _CTR: dict[str, Any] = {"ha": "center", "va": "center"}
-_CHANCE_KW: dict[str, Any] = {
-    "xycoords": ("data", "axes fraction"),
-    "textcoords": "offset points",
-    "color": INK_SEC,
-    "ha": "center",
-    "va": "top",
-    "annotation_clip": False,
-}
-_HDR: dict[str, Any] = {
-    "fontweight": "bold",
-    "color": INK_SEC,
-    "ha": "center",
-    "va": "bottom",
-    "linespacing": 0.95,
-    "clip_on": False,
-}
+_CHANCE_KW: dict[str, Any] = dict(
+    xycoords=("data", "axes fraction"),
+    textcoords="offset points",
+    color=INK_SEC,
+    ha="center",
+    va="top",
+    annotation_clip=False,
+)
+_HDR: dict[str, Any] = dict(
+    fontweight="bold", color=INK_SEC, ha="center", va="bottom", linespacing=0.95
+)
 _DMD: dict[str, Any] = {"marker": "D", "ls": "None", "ms": 3.0, "mfc": SURFACE, "mec": INK}
 _ILEG: dict[str, Any] = (
     dict(loc="upper left", bbox_to_anchor=(0.0, 1.0), ncol=1, frameon=False, handlelength=1.05)
@@ -70,13 +65,20 @@ def _blank_ax(fig: Figure, spec: SubplotSpec, ylim: tuple[float, float] = (0.0, 
 
 
 def _col_header(ax: Axes, text: str, *, dy: float = 4.0) -> None:
-    kw = {k: v for k, v in _HDR.items() if k != "clip_on"} | {"fontsize": font_pt("base")}
-    ak = {"xy": (0.50, 1.0), "xycoords": "axes fraction", "textcoords": "offset points"}
-    ax.annotate(text, xytext=(0.0, dy), annotation_clip=False, **ak, **kw)
+    ak = dict(
+        xy=(0.50, 1.0), xycoords="axes fraction", xytext=(0.0, dy), textcoords="offset points"
+    )
+    ax.annotate(text, annotation_clip=False, fontsize=font_pt("base"), **ak, **_HDR)
 
 
 def _style_axis(
-    ax: Axes, ticks: Sequence[float], labels: Sequence[str], ref_x: float, spans: Sequence[Any] = ()
+    ax: Axes,
+    ticks: Sequence[float],
+    labels: Sequence[str],
+    ref_x: float,
+    *,
+    spans: Sequence[Any] = (),
+    x_pad: float = 1.6,
 ) -> None:
     for s0, s1 in spans:
         ax.plot([ref_x, ref_x], [s0, s1], color=COL_SLATE, ls="--", lw=0.65, zorder=1.0)
@@ -84,16 +86,16 @@ def _style_axis(
         ax.axvline(ref_x, color=COL_SLATE, ls="--", lw=0.65, zorder=1.0)
     ax.set_xticks(list(ticks))
     ax.set_xticklabels(list(labels), fontsize=font_pt("tick"), color=INK)
-    ax.tick_params(axis="x", pad=1.5, colors=INK)
+    ax.tick_params(axis="x", pad=x_pad, colors=INK)
     ax.spines["left"].set_visible(False)
 
 
+def _is_top_inline(panel_cfg: Mapping[str, Any]) -> bool:
+    return str(panel_cfg["block_style"]) == "top_inline"
+
+
 def _style(
-    series: str,
-    color: str,
-    *,
-    ms: float | None = None,
-    mew: float | None = None,
+    series: str, color: str, *, ms: float | None = None, mew: float | None = None
 ) -> dict[str, Any]:
     st = {
         **_MARKERS[series],
@@ -102,76 +104,69 @@ def _style(
     }
     is_meta = series == "matching_variables_only"
     face = color if series == "matched_eeg" else (COL_GREY if is_meta else SURFACE)
-    edge = SURFACE if (series == "matched_eeg" or is_meta) else color
-    return {**st, "mfc": face, "mec": edge}
-
-
-def _is_top_inline(panel_cfg: Mapping[str, Any]) -> bool:
-    return str(panel_cfg["block_style"]) == "top_inline"
+    return {**st, "mfc": face, "mec": SURFACE if (series == "matched_eeg" or is_meta) else color}
 
 
 def resolve_score_panel_entries(
     panel_cfg: Mapping[str, Any], chance_df: pd.DataFrame
 ) -> tuple[list[tuple[str, str]], dict[tuple[int, str], list[tuple[Any, ...]]]]:
     """Resolve panel cells from ``chance_df`` keyed by cohort, target, scope, and search_variant."""
-    rows = list(panel_cfg["rows"])
-    scopes = [tuple(s) for s in panel_cfg["scopes"]]
+    rows, scopes = list(panel_cfg["rows"]), [tuple(s) for s in panel_cfg["scopes"]]
     dy = 0.325 if _is_top_inline(panel_cfg) else 0.24
     s_all = (
         (+dy, True, "descriptors", "matched_eeg"),
         (0.00, False, "descriptors", "unmatched_eeg"),
         (-dy, False, "metadata", "matching_variables_only"),
     )
-    series_defs = s_all if bool(panel_cfg["include_metadata"]) else s_all[:2]
+    series_defs = s_all if panel_cfg["include_metadata"] else s_all[:2]
     g_cols = ["cohort", "target", "matched", "scope", "kind", "search_variant"]
     ch = chance_df.assign(
         matched=chance_df["matched"].astype(bool),
         search_variant=chance_df["search_variant"].astype(str),
     )
     grouped = {key: grp for key, grp in ch.groupby(g_cols, sort=False)}
-
     cells: dict[tuple[int, str], list[tuple[Any, ...]]] = {}
+    p_var = panel_cfg["variant"]
     for r_i, spec in enumerate(rows):
-        coh, tgt = str(spec["cohort"]), str(spec["target"])
-        target_sv = str(spec["variant"]) if "variant" in spec else "all"
+        coh, tgt = spec["cohort"], str(spec["target"])
+        target_sv = str(spec["variant"]) if p_var is None else str(p_var)
         for sc, _ in scopes:
             found: list[tuple[Any, ...]] = []
-            for dy, is_mat, kind, s_name in series_defs:
-                key = (coh, tgt, is_mat, sc, kind, target_sv)
-                sub = grouped[key]
-                if len(sub) != 1:
-                    raise ValueError(f"Expected 1 chance_summary row for {key}, found {len(sub)}.")
-                found.append((dy, s_name, is_mat, kind, sub.iloc[0]))
+            if coh is not None:
+                for dy, is_mat, kind, s_name in series_defs:
+                    key = (str(coh), tgt, is_mat, sc, kind, target_sv)
+                    sub = grouped[key]
+                    if len(sub) != 1:
+                        raise ValueError(
+                            f"Expected 1 chance_summary row for {key}, found {len(sub)}."
+                        )
+                    found.append((dy, s_name, is_mat, kind, sub.iloc[0]))
             cells[(r_i, sc)] = found
     return scopes, cells
 
 
 def _draw_header(
-    fig: Figure,
-    subspec: SubplotSpec,
-    panel_cfg: Mapping[str, Any],
-    title_x: float,
+    fig: Figure, subspec: SubplotSpec, panel_cfg: Mapping[str, Any], title_x: float
 ) -> None:
-    ax = _blank_ax(fig, subspec)
-    if panel_cfg["title"]:
-        pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
-        ax.set_title(str(panel_cfg["title"]), x=title_x, **pad_kw)
-    if not bool(panel_cfg["show_legend"]):
+    ax = fig.add_subplot(subspec)
+    ax.axis("off")
+    ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
+    ax.set_title(str(panel_cfg["title"]), x=title_x, pad=float(panel_cfg["title_pad"]))
+    if not panel_cfg["show_legend"]:
         return
-
     s_lbls, l_lbls = panel_cfg["series_labels"], panel_cfg["legend_labels"]
     col = resolve_color(str(panel_cfg["legend_marker_color"]))
     ms = float(panel_cfg["legend_marker_size"])
     mew_m, mew_u = float(panel_cfg["legend_matched_mew"]), float(panel_cfg["legend_unmatched_mew"])
-    specs: list[tuple[dict[str, Any], str]] = [
+    specs = [
         (_style("matched_eeg", col, ms=ms, mew=mew_m), str(s_lbls["matched_eeg"])),
         (_style("unmatched_eeg", col, ms=ms, mew=mew_u), str(s_lbls["unmatched_eeg"])),
     ]
-    if bool(panel_cfg["legend_not_above_chance"]):
+    if panel_cfg["legend_not_above_chance"]:
         specs.append(
             (_style("matched_eeg", INK_SEC, ms=ms, mew=mew_m), str(l_lbls["not_above_chance"]))
         )
-    if bool(panel_cfg["include_metadata"]):
+    if panel_cfg["include_metadata"]:
         specs.append(
             (
                 _style("matching_variables_only", COL_GREY, ms=ms),
@@ -182,19 +177,17 @@ def _draw_header(
     handles.append(
         mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=str(l_lbls["chance_95"]))
     )
-    ax.legend(
-        handles=handles,
+    leg_kw = {
+        k: float(panel_cfg[f"legend_{k}"])
+        for k in ("handlelength", "handletextpad", "columnspacing")
+    }
+    leg_kw |= dict(
         loc="upper left",
         bbox_to_anchor=(title_x, float(panel_cfg["legend_bbox_y"])),
         ncol=int(panel_cfg["legend_ncol"]),
-        handlelength=float(panel_cfg["legend_handlelength"]),
-        handletextpad=float(panel_cfg["legend_handletextpad"]),
-        columnspacing=float(panel_cfg["legend_columnspacing"]),
         labelspacing=0.20,
-        borderpad=0.0,
-        borderaxespad=0.0,
-        labelcolor=INK_SEC,
     )
+    ax.legend(handles=handles, borderpad=0.0, borderaxespad=0.0, labelcolor=INK_SEC, **leg_kw)
     for row_spec in panel_cfg["legend_group_rows"]:
         y_r = float(row_spec["y"])
         dot_kw = {"marker": "o", "ms": 3.5, "mec": "none", "ls": "None", "clip_on": False}
@@ -212,6 +205,7 @@ def _draw_point(
     color: str,
     *,
     color_dot_by_sig: bool,
+    bar_height: float,
     clamp_below_x: float | None,
     scope_short_map: Mapping[str, str] | None,
 ) -> None:
@@ -221,16 +215,8 @@ def _draw_point(
     p95 = float(row["chance_p95"]) if kind == "descriptors" else float("nan")
     above = bool(row["above_chance"]) if kind == "descriptors" else False
     if kind == "descriptors" and np.isfinite(p95) and p95 > 0.50:
-        ax_p.barh(
-            y,
-            p95 - 0.50,
-            left=0.50,
-            height=0.155,
-            color=COL_PALE_GREY,
-            edgecolor=COL_LIGHT_GREY,
-            lw=0.35,
-            zorder=1.6,
-        )
+        bkw = dict(left=0.50, height=bar_height, color=COL_PALE_GREY, edgecolor=COL_LIGHT_GREY)
+        ax_p.barh(y, p95 - 0.50, lw=0.35, zorder=1.6, **bkw)
     dot_col = color if (kind == "metadata" or not color_dot_by_sig or above) else INK_SEC
     z = 4.2 if kind == "metadata" else (4.6 if is_mat else 4.4)
     if clamp_below_x is not None and hi < clamp_below_x - 1e-12:
@@ -239,13 +225,10 @@ def _draw_point(
         ax_p.plot(clamp_below_x, y, zorder=z, **ck)
     else:
         ax_p.plot(hi, y, **_style(s_name, dot_col), zorder=z)
-    is_hi = kind == "descriptors" and above
-    val_pt = font_pt("value")
-    akw = {
-        "fontsize": val_pt,
-        "fontweight": "bold" if is_hi else "normal",
-        "color": color if is_hi else INK_SEC,
-    }
+    is_hi, val_pt = kind == "descriptors" and above, font_pt("value")
+    akw = dict(
+        fontsize=val_pt, fontweight="bold" if is_hi else "normal", color=color if is_hi else INK_SEC
+    )
     if scope_short_map is not None:
         short = str(scope_short_map[str(row["best_scope"])])
         ax_a.text(0.50, y, f"{hi:.3f}", ha="right", va="center", **akw)
@@ -271,18 +254,14 @@ def _draw_scope(
     x_lo, x_hi, xticks, xticklabels = x_cfg
     rows, blocks = panel_cfg["rows"], panel_cfg["blocks"]
     include_meta, top_inline = bool(panel_cfg["include_metadata"]), _is_top_inline(panel_cfg)
-    y_pos, y_lim, inline_hdrs, divider_shift, block_spans = layout
     dot_by_sig = bool(panel_cfg["color_dot_by_sig"])
     clamp_x = panel_cfg["clamp_below_x"]
     clamp_val = None if clamp_x is None else float(clamp_x)
     sc_short = panel_cfg["scope_short"] if bool(panel_cfg["show_scope_short"]) else None
-    sub_c = gridspec.GridSpecFromSubplotSpec(
-        1,
-        3,
-        subplot_spec=subspec,
-        width_ratios=list(panel_cfg["col_width_ratios"]),
-        wspace=float(panel_cfg["col_wspace"]),
-    )
+    y_pos, y_lim, inline_hdrs, divider_shift, block_spans = layout
+    block_ends = {int(b["end"]) for b in blocks}
+    wr, cw = list(panel_cfg["col_width_ratios"]), float(panel_cfg["col_wspace"])
+    sub_c = gridspec.GridSpecFromSubplotSpec(1, 3, subplot_spec=subspec, width_ratios=wr, wspace=cw)
     ax_p = fig.add_subplot(sub_c[0, 0])
     ax_a, ax_n = _blank_ax(fig, sub_c[0, 1], y_lim), _blank_ax(fig, sub_c[0, 2], y_lim)
     hdr_kw = {**_HDR, "fontsize": font_pt("base")}
@@ -291,30 +270,40 @@ def _draw_scope(
         _col_header(ax_n, str(panel_cfg["count_header"]))
     for y_h, _blk_lbl, auc_h, cnt_h in inline_hdrs:
         if auc_h:
-            ax_a.text(0.50, y_h, auc_h, **hdr_kw)
+            ax_a.text(0.50, y_h, auc_h, clip_on=False, **hdr_kw)
         if cnt_h:
-            ax_n.text(0.50, y_h, cnt_h, **hdr_kw)
+            ax_n.text(0.50, y_h, cnt_h, clip_on=False, **hdr_kw)
     ax_p.set(xlim=(x_lo, x_hi), ylim=y_lim)
-    _style_axis(ax_p, xticks, xticklabels, 0.50, spans=block_spans)
+    _style_axis(
+        ax_p, xticks, xticklabels, 0.50, spans=block_spans, x_pad=1.5 if top_inline else 1.6
+    )
     if scope_lbl:
         ax_p.set_title(scope_lbl, fontsize=font_pt("subhead"), pad=4.0)
+    bar_h = 0.155 if top_inline else 0.145
     for r_i, spec in enumerate(rows):
         y_b = y_pos[r_i]
         if r_i < len(rows) - 1:
-            is_blk = "block_after" in spec and bool(spec["block_after"])
+            is_blk = r_i in block_ends
             if not (top_inline and is_blk):
                 y_d = (y_b - 0.50 if is_blk else 0.5 * (y_b + y_pos[r_i + 1])) + divider_shift
                 dc, dlw = (COL_LIGHT_GREY, 0.75) if is_blk else (COL_DIVIDER, 0.45)
                 for ax_i in (ax_p, ax_a, ax_n):
                     ax_i.axhline(y_d, color=dc, lw=dlw, zorder=0.5)
+        entries = cells[(r_i, scope)]
+        if not entries:
+            ax_p.text(0.5 * (x_lo + x_hi), y_b, "not run", color=INK_SEC, style="italic", **_CTR)
+            for ax_i in (ax_a, ax_n):
+                ax_i.text(0.50, y_b, "\u2014", color=INK_SEC, **_CTR)
+            continue
         col = resolve_color(str(spec["color"]))
-        for entry in cells[(r_i, scope)]:
+        for entry in entries:
             _draw_point(
                 (ax_p, ax_a, ax_n),
                 y_b + float(entry[0]),
                 entry,
                 col,
                 color_dot_by_sig=dot_by_sig,
+                bar_height=bar_h,
                 clamp_below_x=clamp_val,
                 scope_short_map=sc_short,
             )
@@ -326,9 +315,10 @@ def _draw_scope(
             yt = [y + (0.12 if not include_meta and not blocks else 0.0) for y in y_pos]
             yl = [str(r["label"]) for r in rows]
         ax_p.set_yticks(yt)
-        ax_p.set_yticklabels(yl, fontsize=font_pt("label"), color=INK, linespacing=0.98)
+        yt_kw = {"linespacing": 0.98} if top_inline else {}
+        ax_p.set_yticklabels(yl, fontsize=font_pt("label"), color=INK, **yt_kw)
         ax_p.tick_params(axis="y", length=0.0, pad=3.5)
-        if not bool(panel_cfg["drop_chance_label"]):
+        if panel_cfg["chance_label"]:
             ax_p.annotate(
                 str(panel_cfg["chance_label"]),
                 xy=(0.50, 0.0),
@@ -353,8 +343,8 @@ def _top_inline_layout(n_rows: int, blocks: Sequence[Mapping[str, Any]]) -> _Lay
         if b_idx > 0:
             y_cur -= 0.56
         y_h = y_cur - 0.14
-        auc_h = str(blk["auc_header"]) if "auc_header" in blk else None
-        cnt_h = str(blk["count_header"]) if "count_header" in blk else None
+        auc_h = str(blk["auc_header"]) if blk.get("auc_header") is not None else None
+        cnt_h = str(blk["count_header"]) if blk.get("count_header") is not None else None
         inline_hdrs.append((y_h, str(blk["label"]), auc_h, cnt_h))
         y_cur -= 0.68
         i0, i1 = int(blk["start"]), int(blk["end"])
@@ -368,35 +358,6 @@ def _top_inline_layout(n_rows: int, blocks: Sequence[Mapping[str, Any]]) -> _Lay
     return y_pos, (y_cur - 0.05, inline_hdrs[0][0] + 0.60), inline_hdrs, 0.0, block_spans
 
 
-def _compute_layout(
-    panel_cfg: Mapping[str, Any],
-    rows: Sequence[Mapping[str, Any]],
-    blocks: Sequence[Mapping[str, Any]],
-    cells: Mapping[tuple[int, str], list[tuple[Any, ...]]],
-) -> tuple[_Layout, tuple[float, float, list[float], list[str]]]:
-    if _is_top_inline(panel_cfg) and blocks:
-        layout = _top_inline_layout(len(rows), blocks)
-        return layout, _compute_x_cfg(panel_cfg, cells)
-    include_meta = bool(panel_cfg["include_metadata"])
-    hdrs = {
-        int(b["start"]): str(b["count_header"])
-        for b in blocks
-        if int(b["start"]) > 0 and "count_header" in b
-    }
-    offsets, acc = [], 0.0
-    for idx in range(len(rows)):
-        acc += 0.78 if idx in hdrs else 0.0
-        offsets.append(acc)
-    top = float(len(rows) - 1) + acc
-    y_pos = [top - float(idx) - offsets[idx] for idx in range(len(rows))]
-    if not include_meta and not blocks:
-        y_lim, divider_shift = (-0.18, 0.42) if len(rows) == 1 else (-0.32, top + 0.56), 0.12
-    else:
-        y_lim, divider_shift = (-0.55, top + 0.55), 0.0
-    ih = [(y_pos[s] + 0.56, "", None, h) for s, h in sorted(hdrs.items())]
-    return (y_pos, y_lim, ih, divider_shift, []), _compute_x_cfg(panel_cfg, cells)
-
-
 def _compute_x_cfg(
     panel_cfg: Mapping[str, Any], cells: Mapping[tuple[int, str], list[tuple[Any, ...]]]
 ) -> tuple[float, float, list[float], list[str]]:
@@ -407,13 +368,12 @@ def _compute_x_cfg(
             if kind == "descriptors" and np.isfinite(p95 := float(row["chance_p95"])):
                 vals.append(p95)
     vmin, vmax = min(vals), max(vals)
-    xlim_cfg = panel_cfg["xlim"]
+    xlim_cfg, xt_cfg, xtl_cfg = panel_cfg["xlim"], panel_cfg["xticks"], panel_cfg["xticklabels"]
     x_lo, x_hi = (
         (float(xlim_cfg[0]), float(xlim_cfg[1]))
         if xlim_cfg is not None
         else (round(min(vmin, 0.485) - 0.016, 3), round(max(vmax, 0.705) + 0.016, 3))
     )
-    xt_cfg, xtl_cfg = panel_cfg["xticks"], panel_cfg["xticklabels"]
     ticks = (
         [float(t) for t in xt_cfg]
         if xt_cfg is not None
@@ -429,6 +389,34 @@ def _compute_x_cfg(
     return x_lo, x_hi, ticks, tick_labels
 
 
+def _compute_layout(
+    panel_cfg: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    blocks: Sequence[Mapping[str, Any]],
+    cells: Mapping[tuple[int, str], list[tuple[Any, ...]]],
+) -> tuple[_Layout, tuple[float, float, list[float], list[str]]]:
+    if _is_top_inline(panel_cfg) and blocks:
+        return _top_inline_layout(len(rows), blocks), _compute_x_cfg(panel_cfg, cells)
+    include_meta = bool(panel_cfg["include_metadata"])
+    hdrs = {
+        int(b["start"]): str(b["count_header"])
+        for b in blocks
+        if int(b["start"]) > 0 and b.get("count_header") is not None
+    }
+    offsets, acc = [], 0.0
+    for idx in range(len(rows)):
+        acc += 0.78 if idx in hdrs else 0.0
+        offsets.append(acc)
+    top = float(len(rows) - 1) + acc
+    y_pos = [top - float(idx) - offsets[idx] for idx in range(len(rows))]
+    if not include_meta and not blocks:
+        y_lim, divider_shift = (-0.18, 0.42) if len(rows) == 1 else (-0.32, top + 0.56), 0.12
+    else:
+        y_lim, divider_shift = (-0.55, top + 0.55), 0.0
+    ih = [(y_pos[s] + 0.56, "", None, h) for s, h in sorted(hdrs.items())]
+    return (y_pos, y_lim, ih, divider_shift, []), _compute_x_cfg(panel_cfg, cells)
+
+
 def _draw_block_labels(
     fig: Figure,
     first_ax: Axes,
@@ -438,8 +426,8 @@ def _draw_block_labels(
     *,
     top_inline: bool,
 ) -> None:
-    trans = blended_transform_factory(fig.transFigure, first_ax.transData)
-    base = {"transform": trans, "fontweight": "bold", "color": INK, "ha": "left", "clip_on": False}
+    tr = blended_transform_factory(fig.transFigure, first_ax.transData)
+    base = dict(transform=tr, fontweight="bold", color=INK, ha="left", clip_on=False)
     if top_inline:
         kw = {**base, "fontsize": font_pt("subhead"), "va": "bottom", "linespacing": 0.94}
         for y_h, blk_lbl, _, _ in layout[2]:
@@ -475,16 +463,14 @@ def draw_score_panel(
     gs_cols = gridspec.GridSpecFromSubplotSpec(
         1, len(scopes), subplot_spec=outer[1, 0], wspace=float(panel_cfg["scope_wspace"])
     )
-    first_ax = None
-    for c_idx, sc_pair in enumerate(scopes):
-        ax_p = _draw_scope(
-            fig, gs_cols[0, c_idx], c_idx, sc_pair, panel_cfg, cells, x_cfg, layout, len(scopes)
-        )
-        first_ax = ax_p if c_idx == 0 else first_ax
-    if blocks and first_ax is not None:
+    axes = [
+        _draw_scope(fig, gs_cols[0, i], i, sc, panel_cfg, cells, x_cfg, layout, len(scopes))
+        for i, sc in enumerate(scopes)
+    ]
+    if blocks and axes:
         _draw_block_labels(
             fig,
-            first_ax,
+            axes[0],
             blocks,
             layout,
             float(panel_cfg["block_label_x"]),
@@ -601,7 +587,7 @@ def draw_interval_panel(
 
     ref_x = float(panel_cfg["ref_x"])
     xt, xtl = [float(v) for v in panel_cfg["xticks"]], [str(v) for v in panel_cfg["xticklabels"]]
-    _style_axis(ax_p, xt, xtl, ref_x)
+    _style_axis(ax_p, xt, xtl, ref_x, x_pad=1.5)
     ax_p.set_yticks([])
     if (ch := panel_cfg["chance_label"]) is not None:
         cy = float(panel_cfg["chance_y_offset"])

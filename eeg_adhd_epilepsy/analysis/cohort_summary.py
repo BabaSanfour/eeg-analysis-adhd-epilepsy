@@ -9,10 +9,12 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from coco_pipe.io import read_json, read_table, write_json
 
+from eeg_adhd_epilepsy.analysis.dataset import build_dataset
 from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
-from eeg_adhd_epilepsy.analysis.utils.decoding import load_condition_scope
+from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args, load_condition_scope
 from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
 from eeg_adhd_epilepsy.metadata.cohort import (
     DROP_REASON_TO_EXCLUSION_GROUP,
@@ -26,7 +28,8 @@ from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = (
     "ALL_GROUPS ANALYSED_GROUPS EXCLUDED_GROUPS STIMULANT_SUBGROUPS build_cohort_aggregates "
-    "main normalize_cohort_aggregates select_bids_cohort_ids usable_subjects_from_features"
+    "main normalize_cohort_aggregates select_bids_cohort_ids select_representative_row "
+    "usable_subjects_from_features"
 ).split()
 
 STIMULANT_SUBGROUPS = ("med_mph", "med_ldx", "med_other_stim")
@@ -48,47 +51,115 @@ _TOTAL_KEYS = (
     "pre_cleaning_excluded_children post_cleaning_excluded_children analysed_children "
     "excluded_children"
 ).split()
+_G_KEYS = (
+    "n_children n_raw_recordings_total raw_recordings_per_child_median "
+    "raw_recordings_per_child_min raw_recordings_per_child_max n_adhd_yes n_adhd_no "
+    "n_adhd_uncertain_missing n_epilepsy_yes n_asm_resistant n_autism_yes n_with_ec n_with_eo"
+).split()
+
+
+def _parquet_rep(fp: Path, cls_cfg: Mapping[str, Any]) -> str:
+    return "epoch" if "epoch" in pq.read_schema(fp).names else str(cls_cfg["representation"])
+
+
+def _add_qc_subjects(container: Any, cfg: Mapping[str, Any], out: set[str]) -> None:
+    if container.X.shape[0] > 0:
+        kept, _ = apply_unit_qc(container, container, cfg)
+        out.update(bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str))
+
+
+def _base_qc_cfg(cls_cfg: Mapping[str, Any], p_path: Path) -> dict[str, Any]:
+    return {
+        **cls_cfg,
+        "input_mode": "descriptors",
+        "metadata": str(p_path),
+        "bids_root": str(p_path.parent),
+        "session_col": str(cls_cfg["session_col"]),
+    }
+
+
+def _collect_qc_ec_eo(
+    pqs: Sequence[Path], cls_cfg: Mapping[str, Any], loader_fn: Any
+) -> tuple[set[str], set[str]]:
+    ec_s, eo_s = set(), set()
+    for fp in pqs:
+        rep = _parquet_rep(fp, cls_cfg)
+        for cond, tgt in (("EC_baseline", ec_s), ("EO_baseline", eo_s)):
+            for container, cfg in loader_fn(fp, rep, cond):
+                _add_qc_subjects(container, cfg, tgt)
+    return ec_s, eo_s
 
 
 def usable_subjects_from_features(
-    features_parquet: Path,
+    features_parquets: Sequence[Path],
     *,
     participants_tsv: Path,
     classical_config: Mapping[str, Any],
+    cohort_configs: Sequence[Mapping[str, Any]],
 ) -> tuple[set[str], set[str]]:
-    """Return bare BIDS subject IDs surviving ``load_condition_scope`` and ``apply_unit_qc``."""
-    if (
-        not isinstance(classical_config, Mapping)
-        or not isinstance(classical_config.get("qc"), Mapping)
-        or not classical_config["qc"]
-    ):
-        raise ValueError("classical_config must provide a non-empty analysis 'qc' mapping.")
+    """Return bare BIDS subject IDs surviving cohort-scoped QC in EC and EO."""
+    pqs = [Path(p).expanduser() for p in features_parquets]
+    if not pqs or not cohort_configs:
+        raise ValueError("features_parquets and cohort_configs must be non-empty.")
+    _ = classical_config["qc"]["outlier"]["group_by"]
     p_path = Path(participants_tsv).expanduser()
-    group_col = patient_id_col(read_participants(p_path))
-    cfg: dict[str, Any] = {
-        **dict(classical_config),
-        "input_mode": "descriptors",
-        "descriptor_table_path": str(Path(features_parquet).expanduser()),
-        "metadata": str(p_path),
-        "bids_root": str(p_path.parent),
-        "dataset_name": "cohort_summary",
-        "subject_col": "subject",
-        "session_col": "session",
-        "group_col": group_col,
-        "representation": "recording",
+    base = _base_qc_cfg(classical_config, p_path) | {
+        "group_col": patient_id_col(read_participants(p_path))
     }
-    eval_spec = {
-        "name": "usable_rest",
-        "target_col": "adhd",
-        "group_col": group_col,
-        "positive_class": "1",
+
+    def _iter(fp: Path, rep: str, cond: str) -> Any:
+        for c_cfg in cohort_configs:
+            _ = c_cfg["group_filters"]
+            extra = {
+                "descriptor_table_path": str(fp),
+                "subject_col": str(c_cfg["subject_col"]),
+                "representation": rep,
+            }
+            cfg = base | dict(c_cfg) | extra
+            yield load_condition_scope(cfg, cond, dict(c_cfg["evals"][0]))[0], cfg
+
+    return _collect_qc_ec_eo(pqs, classical_config, _iter)
+
+
+def _age_excluded_usable_subjects(
+    pqs: Sequence[Path],
+    *,
+    bids_df: pd.DataFrame,
+    participants_tsv: Path,
+    classical_config: Mapping[str, Any],
+) -> tuple[set[str], set[str]]:
+    if (
+        "age_group" not in bids_df.columns
+        or not bids_df["age_group"].astype(str).str.strip().eq(AGE_EXCLUDED_GROUP).any()
+    ):
+        return set(), set()
+    extra = {
+        "subject_col": str(classical_config["subject_col"]),
+        "filter_col": ["age_group"],
+        "filter_val": [[AGE_EXCLUDED_GROUP]],
     }
-    res: list[set[str]] = []
-    for cond in ("EC_baseline", "EO_baseline"):
-        container, _, _ = load_condition_scope(cfg, cond, eval_spec)
-        kept, _ = apply_unit_qc(container, container, cfg)
-        res.append({bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str)})
-    return res[0], res[1]
+    base = _base_qc_cfg(classical_config, participants_tsv) | extra
+
+    def _iter(fp: Path, rep: str, cond: str) -> Any:
+        cfg = base | {"descriptor_table_path": str(fp), "representation": rep}
+        la = build_loader_args(cfg, input_mode="descriptors", layout_mode="flat")
+        yield build_dataset(la, bids_df, cond, target_col=None), cfg
+
+    return _collect_qc_ec_eo(pqs, classical_config, _iter)
+
+
+def select_representative_row(pool: pd.DataFrame) -> pd.Series:
+    """Pick the child's youngest visit (tie-broken by subject/participant ID), matching decoding."""
+    if len(pool) == 1:
+        return pool.iloc[0]
+    cols = {"_a": pd.to_numeric(pool["age"], errors="coerce")} if "age" in pool.columns else {}
+    if id_col := next((c for c in ("subject", "participant_id") if c in pool.columns), None):
+        cols["_s"] = pool[id_col].astype(str)
+    return (
+        pool.loc[pool.assign(**cols).sort_values(list(cols), na_position="last").index[0]]
+        if cols
+        else pool.iloc[0]
+    )
 
 
 def _classify_bids_child_pool(bids_rows: pd.DataFrame) -> tuple[str, pd.DataFrame, bool, bool]:
@@ -103,19 +174,20 @@ def _classify_bids_child_pool(bids_rows: pd.DataFrame) -> tuple[str, pd.DataFram
             gk = "adhd_no_medication"
         else:
             gk, pool = "non_adhd", elig
-        return gk, pool, bool(pool["has_ec"].any()), bool(pool["has_eo"].any())
-    under5, older = bool((~age_ok).all()), bids_rows.loc[age_ok]
-    gk = "excl_age_0_4" if under5 else "excl_no_usable_rest"
-    pool = bids_rows if (under5 or older.empty) else older
-    return gk, pool, bool(bids_rows["has_ec"].any()), bool(bids_rows["has_eo"].any())
+    else:
+        under5, older = bool((~age_ok).all()), bids_rows.loc[age_ok]
+        gk, pool = (
+            ("excl_age_0_4" if under5 else "excl_no_usable_rest"),
+            (bids_rows if (under5 or older.empty) else older),
+        )
+    return gk, pool, bool(pool["has_ec"].any()), bool(pool["has_eo"].any())
 
 
 def _annotate_bids_rest_availability(
     participants_df: pd.DataFrame, ec: Sequence[str] | set[str], eo: Sequence[str] | set[str]
 ) -> pd.DataFrame:
-    ec_s, eo_s = {bids_subject(s) for s in ec}, {bids_subject(s) for s in eo}
     sub = participants_df["subject"].map(bids_subject)
-    h_ec, h_eo = sub.isin(ec_s), sub.isin(eo_s)
+    h_ec, h_eo = sub.isin({bids_subject(s) for s in ec}), sub.isin({bids_subject(s) for s in eo})
     return participants_df.assign(has_ec=h_ec, has_eo=h_eo, has_rest=h_ec | h_eo)
 
 
@@ -126,16 +198,14 @@ def select_bids_cohort_ids(
     eo_subjects: Sequence[str] | set[str],
 ) -> tuple[list[str], list[str]]:
     """Return unique analysed IDs and main-comparison cohort IDs using the canonical BIDS rules."""
-    id_col = patient_id_col(participants_df)
     ann = _annotate_bids_rest_availability(participants_df, ec_subjects, eo_subjects)
-    ana_ids, coh_ids = [], []
-    for cid, rows in ann.groupby(ann[id_col].astype(str), sort=True):
-        gk = _classify_bids_child_pool(rows)[0]
-        if gk in ANALYSED_GROUPS:
-            ana_ids.append(str(cid))
-        if gk in ("adhd_stimulant", "non_adhd"):
-            coh_ids.append(str(cid))
-    return ana_ids, coh_ids
+    gks = [
+        (str(cid), _classify_bids_child_pool(rows)[0])
+        for cid, rows in ann.groupby(ann[patient_id_col(participants_df)].astype(str), sort=True)
+    ]
+    return [c for c, g in gks if g in ANALYSED_GROUPS], [
+        c for c, g in gks if g in ("adhd_stimulant", "non_adhd")
+    ]
 
 
 def normalize_cohort_aggregates(
@@ -155,8 +225,9 @@ def build_cohort_aggregates(
     *,
     patients_metadata_csv: Path,
     removed_json: Path,
-    recording_features_parquet: Path,
+    features_parquets: Sequence[Path],
     classical_config_yaml: Path,
+    cohort_config_yamls: Sequence[Path],
     participants_tsv: Path | None = None,
     bids_root: Path | None = None,
 ) -> dict[str, Any]:
@@ -166,14 +237,16 @@ def build_cohort_aggregates(
     if participants_tsv is None and bids_root is None:
         raise ValueError("One of participants_tsv or bids_root is required.")
     p_path = Path(participants_tsv) if participants_tsv else Path(bids_root) / "participants.tsv"  # type: ignore[arg-type]
-    bids_df = read_participants(p_path)
+    bids_df, pqs = read_participants(p_path), [Path(p).expanduser() for p in features_parquets]
     cls_cfg = load_yaml_config(Path(classical_config_yaml).expanduser().resolve())
+    coh_cfgs = [load_yaml_config(Path(cp).expanduser().resolve()) for cp in cohort_config_yamls]
     ec_s, eo_s = usable_subjects_from_features(
-        Path(recording_features_parquet),
-        participants_tsv=p_path,
-        classical_config=cls_cfg,
+        pqs, participants_tsv=p_path, classical_config=cls_cfg, cohort_configs=coh_cfgs
     )
-    bids_df = _annotate_bids_rest_availability(bids_df, ec_s, eo_s)
+    ec_04, eo_04 = _age_excluded_usable_subjects(
+        pqs, bids_df=bids_df, participants_tsv=p_path, classical_config=cls_cfg
+    )
+    bids_df = _annotate_bids_rest_availability(bids_df, ec_s | ec_04, eo_s | eo_04)
     r_id, b_id = patient_id_col(raw_df), patient_id_col(bids_df)
     raw_by = {int(g): grp for g, grp in raw_df.groupby(raw_df[r_id].astype(int))}
     bids_by = {int(g): grp for g, grp in bids_df.groupby(bids_df[b_id].astype(int))}
@@ -181,53 +254,40 @@ def build_cohort_aggregates(
         int(g): set(grp["drop_reason"].astype(str))
         for g, grp in ([] if rem_df.empty else rem_df.groupby(rem_df[r_id].astype(int)))
     }
-
     rec_cols = [
         *_REP_COLS,
-        *(
-            "group stim_subgroup is_analysed n_raw_rows has_ec has_eo "
-            "adhd_child epilepsy_yes asm_res autism_yes"
-        ).split(),
+        *"group stim_subgroup is_analysed n_raw_rows has_ec has_eo adhd_child epi asm aut".split(),
     ]
     records: list[tuple[Any, ...]] = []
     for gid, raw_rows in sorted(raw_by.items()):
         b_rows, reasons = bids_by.get(gid), rem_by.get(gid, set())
-        adhd_v = set(raw_rows["adhd"].dropna().astype(int))
-        stim_sub, h_ec, h_eo = None, False, False
         if b_rows is None or b_rows.empty:
             reason = next((r for r in DROP_REASON_TO_EXCLUSION_GROUP if r in reasons), "")
-            gk, pool = DROP_REASON_TO_EXCLUSION_GROUP[reason], raw_rows
+            gk, pool, h_ec, h_eo = DROP_REASON_TO_EXCLUSION_GROUP[reason], raw_rows, False, False
         else:
             gk, pool, h_ec, h_eo = _classify_bids_child_pool(b_rows)
-        if len(pool) == 1:
-            rep = pool.iloc[0]
-        else:
-            wk = pool.assign(_f=pd.to_numeric(pool["first_eeg"]), _a=pd.to_numeric(pool["age"]))
-            wk = wk.sort_values(["_f", "_a"], ascending=[False, True], na_position="last")
-            top = wk.iloc[0]
-            same_a = wk["_a"].isna() if pd.isna(top["_a"]) else (wk["_a"] == top["_a"])
-            tied = wk.loc[(wk["_f"] == top["_f"]) & same_a]
-            if len(tied) > 1:
-                raise ValueError(f"Ambiguous tie ({len(tied)} rows) on first_eeg/age.")
-            rep = pool.loc[tied.index[0]]
-        if gk == "adhd_stimulant":
-            stim_sub = STIMULANT_CATEGORY_TO_KEY[
-                str(rep["psychostimulant_category"]).strip().lower()
-            ]
+        rep = select_representative_row(pool)
+        stim = (
+            STIMULANT_CATEGORY_TO_KEY[str(rep["psychostimulant_category"]).strip().lower()]
+            if gk == "adhd_stimulant"
+            else None
+        )
+        adhd_v = set(pool["adhd"].dropna().astype(int))
         adhd_c = "yes" if adhd_v == {1} else ("no" if adhd_v == {0} else "unc")
-        epi_y = int(raw_rows["epilepsy"].dropna().astype(int).eq(1).any())
-        asm_r = int(raw_rows["asm_resistant"].dropna().astype(int).eq(1).any())
-        aut_y = int(pd.notna(rep["autism"]) and int(rep["autism"]) == 1)
-        head = (gk, stim_sub, gk in ANALYSED_GROUPS, len(raw_rows), h_ec, h_eo)
-        records.append((*(rep[c] for c in _REP_COLS), *head, adhd_c, epi_y, asm_r, aut_y))
+        epi, asm = (
+            int(pool[c].dropna().astype(int).eq(1).any()) for c in ("epilepsy", "asm_resistant")
+        )
+        aut = int(pd.notna(rep["autism"]) and int(rep["autism"]) == 1)
+        h = (gk, stim, gk in ANALYSED_GROUPS, len(raw_rows), h_ec, h_eo)
+        records.append((*(rep[c] for c in _REP_COLS), *h, adhd_c, epi, asm, aut))
 
     cdf = pd.DataFrame(records, columns=rec_cols)
     subsets = [
-        *((mk, cdf["stim_subgroup"] == mk, True) for mk in STIMULANT_SUBGROUPS),
-        *((ak, cdf["group"] == ak, True) for ak in ANALYSED_GROUPS),
+        *((k, cdf["stim_subgroup"] == k, True) for k in STIMULANT_SUBGROUPS),
+        *((k, cdf["group"] == k, True) for k in ANALYSED_GROUPS),
         ("analysed", cdf["is_analysed"], True),
-        *((pk, cdf["group"] == pk, False) for pk in _PRE_EXCL),
-        *((sk, cdf["group"] == sk, True) for sk in _POST_EXCL),
+        *((k, cdf["group"] == k, False) for k in _PRE_EXCL),
+        *((k, cdf["group"] == k, True) for k in _POST_EXCL),
         ("excluded", ~cdf["is_analysed"], False),
         ("all", pd.Series(True, index=cdf.index), False),
     ]
@@ -235,23 +295,17 @@ def build_cohort_aggregates(
     for key, mask, inc in subsets:
         r = cdf.loc[mask]
         rc = np.array([], int) if r.empty else r["n_raw_rows"].to_numpy(int)
-        med = float(np.median(rc)) if len(rc) else 0.0
-        lo, hi = (int(rc.min()), int(rc.max())) if len(rc) else (0, 0)
         ac = r["adhd_child"]
         ec_n, eo_n = (int(r["has_ec"].sum()), int(r["has_eo"].sum())) if inc else (None, None)
-        g = {"n_children": len(r), "n_raw_recordings_total": int(rc.sum())}
-        g |= {"raw_recordings_per_child_median": med, "raw_recordings_per_child_min": lo}
-        g |= {"raw_recordings_per_child_max": hi, "n_adhd_yes": int((ac == "yes").sum())}
-        g |= {
-            "n_adhd_no": int((ac == "no").sum()),
-            "n_adhd_uncertain_missing": int((ac == "unc").sum()),
-        }
-        g |= {
-            "n_epilepsy_yes": int(r["epilepsy_yes"].sum()),
-            "n_asm_resistant": int(r["asm_res"].sum()),
-        }
-        g |= {"n_autism_yes": int(r["autism_yes"].sum()), "n_with_ec": ec_n, "n_with_eo": eo_n}
-        groups[key] = g | summarize_demographics(r) | summarize_medications(r)
+        s0 = (len(r), int(rc.sum()), float(np.median(rc)) if len(rc) else 0.0)
+        s1 = (int(rc.min()) if len(rc) else 0, int(rc.max()) if len(rc) else 0)
+        s2 = tuple(int((ac == v).sum()) for v in ("yes", "no", "unc"))
+        s3 = (int(r["epi"].sum()), int(r["asm"].sum()), int(r["aut"].sum()), ec_n, eo_n)
+        groups[key] = (
+            dict(zip(_G_KEYS, (*s0, *s1, *s2, *s3), strict=True))
+            | summarize_demographics(r)
+            | summarize_medications(r)
+        )
     na, nb, nr = int(cdf["is_analysed"].sum()), len(bids_by), len(raw_by)
     totals = (len(raw_df), nr, len(bids_df), nb, nr - nb, nb - na, na, nr - na)
     return normalize_cohort_aggregates(
@@ -262,14 +316,10 @@ def build_cohort_aggregates(
 def main(argv: Sequence[str] | None = None) -> Path:
     """CLI entry point registered as ``eeg-cohort-summary``."""
     p = argparse.ArgumentParser(description="Build zero-ID cohort characteristics JSON.")
-    for f in (
-        "--patients-metadata",
-        "--removed-json",
-        "--recording-features",
-        "--classical-config",
-        "--output",
-    ):
+    for f in ("--patients-metadata", "--removed-json", "--classical-config", "--output"):
         p.add_argument(f, type=Path, required=True)
+    for f in ("--features-parquet", "--cohort-config"):
+        p.add_argument(f, type=Path, action="extend", nargs="+", required=True)
     for f in ("--participants-tsv", "--bids-root"):
         p.add_argument(f, type=Path, default=None)
     a = p.parse_args(argv)
@@ -280,8 +330,9 @@ def main(argv: Sequence[str] | None = None) -> Path:
         removed_json=a.removed_json,
         participants_tsv=a.participants_tsv,
         bids_root=a.bids_root,
-        recording_features_parquet=a.recording_features,
+        features_parquets=a.features_parquet,
         classical_config_yaml=a.classical_config,
+        cohort_config_yamls=a.cohort_config,
     )
     return write_json(Path(a.output).expanduser().resolve(), res)
 

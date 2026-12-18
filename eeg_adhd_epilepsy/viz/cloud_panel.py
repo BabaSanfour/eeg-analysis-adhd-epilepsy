@@ -45,20 +45,12 @@ def _draw_peaks(
             & (p_df["target"] == str(spec["target"]))
             & p_df["scope"].isin(scopes)
         )
-        sub_m = p_df.loc[m & p_df["matched"].astype(bool)]
-        if not sub_m.empty:
+        if not (sub_m := p_df.loc[m & p_df["matched"].astype(bool)]).empty:
             kw = {**_PEAK_KW, "lw": 0.75, "zorder": 5.4} if inc_unm else _PEAK_KW
             ax.scatter(sub_m["n_children_best"], sub_m["highest_auc"], fc=col, **kw)
         if inc_unm and not (sub_u := p_df.loc[m & (~p_df["matched"].astype(bool))]).empty:
-            ax.scatter(
-                sub_u["n_children_best"],
-                sub_u["highest_auc"],
-                s=22.0,
-                fc=SURFACE,
-                ec=col,
-                lw=1.15,
-                zorder=5.1,
-            )
+            ukw = dict(s=22.0, fc=SURFACE, ec=col, lw=1.15, zorder=5.1)
+            ax.scatter(sub_u["n_children_best"], sub_u["highest_auc"], **ukw)
 
 
 def draw_cloud_panel(
@@ -82,8 +74,7 @@ def draw_cloud_panel(
     )
     raw = summaries.loc[mask, cols]
     valid = raw[["cohort", "n_children", "child_auc"]].notna().all(axis=1)
-    n_drop, max_drop = int((~valid).sum()), int(panel_cfg["max_dropped_rows"])
-    if n_drop > max_drop:
+    if (n_drop := int((~valid).sum())) > (max_drop := int(panel_cfg["max_dropped_rows"])):
         raise ValueError(f"Cloud panel ({targets}, {kind}) dropped {n_drop} rows (max {max_drop}).")
     desc = raw.loc[valid]
     if (min_ch := panel_cfg["min_children"]) is not None:
@@ -91,10 +82,11 @@ def draw_cloud_panel(
     ck = panel_cfg["null_curve_key"]
     curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
     if curve is not None or "guessing_position" not in desc.columns:
-        pos = classify_curve_position(
-            desc["n_children"].to_numpy(float), desc["child_auc"].to_numpy(float), curve=curve
+        desc = desc.assign(
+            guessing_position=classify_curve_position(
+                desc["n_children"].to_numpy(float), desc["child_auc"].to_numpy(float), curve=curve
+            )
         )
-        desc = desc.assign(guessing_position=pos)
 
     cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg["marker_size"]), "clip_on": True}
     inside = desc.loc[desc["guessing_position"] == "inside"]
@@ -113,7 +105,7 @@ def draw_cloud_panel(
     if not outside.empty:
         cg: Mapping[str, Mapping[str, str]] = panel_cfg["cohort_groups"]
         strict = bool(panel_cfg["strict_cohort_groups"])
-        out_cols: list[str] = []
+        c_list: list[str] = []
         for c_val in outside["cohort"]:
             cs = str(c_val)
             matched_col = next(
@@ -128,11 +120,11 @@ def draw_cloud_panel(
                 if strict:
                     raise ValueError(f"Unclassified cohort in cloud panel: {cs!r}.")
                 matched_col = COL_MID_GREY
-            out_cols.append(matched_col)
+            c_list.append(matched_col)
         ax.scatter(
             outside["n_children"],
             outside["child_auc"],
-            c=out_cols,
+            c=c_list,
             alpha=0.35,
             zorder=2.3,
             **cloud_kw,
@@ -149,20 +141,15 @@ def draw_cloud_panel(
         if curve is not None
         else guessing_bounds_auc(x_grid)
     )
-    ax.plot(x_grid, g_hi, color=COL_GUESS_CURVE, lw=0.75, ls="--", clip_on=True, zorder=3.2)
-    ax.plot(x_grid, g_lo, color=COL_GUESS_CURVE, lw=0.75, ls="--", clip_on=True, zorder=3.2)
+    for g in (g_hi, g_lo):
+        ax.plot(x_grid, g, color=COL_GUESS_CURVE, lw=0.75, ls="--", clip_on=True, zorder=3.2)
     ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", clip_on=True, zorder=3.0)
     if chance_df is not None and peaks_cfg:
         inc_unm = bool(panel_cfg["include_unmatched_peaks"])
         for p_spec in peaks_cfg:
             _draw_peaks(ax, chance_df, p_spec, kind=kind, inc_unm=inc_unm)
 
-    xt = panel_cfg["xticks"]
-    ticks_x = (
-        [int(t) if float(t).is_integer() else float(t) for t in xt]
-        if xt is not None
-        else [t for t in (20, 50, 100, 200, 500, 900) if n_min * 0.95 <= t <= n_max * 1.05]
-    )
+    ticks_x = [int(t) if float(t).is_integer() else float(t) for t in panel_cfg["xticks"]]
     ylim, yticks = panel_cfg["ylim"], [float(y) for y in panel_cfg["yticks"]]
     ax.set(
         xscale="log",
@@ -174,12 +161,11 @@ def draw_cloud_panel(
     ax.set_xticklabels([str(t) for t in ticks_x], fontsize=font_pt("tick"), color=INK)
     ax.minorticks_off()
     lbl_pt = font_pt(str(panel_cfg["axis_label_role"]))
-    if bool(panel_cfg["show_ylabel"]):
+    if panel_cfg["show_ylabel"]:
         ax.set_yticklabels([f"{v:.2f}" for v in yticks], fontsize=font_pt("tick"), color=INK)
         ax.set_ylabel(str(panel_cfg["ylabel"]), fontsize=lbl_pt, color=INK, labelpad=2.2)
     else:
         ax.set_yticklabels([])
         ax.tick_params(axis="y", length=2.0, width=0.55, colors=INK)
     ax.set_xlabel(str(panel_cfg["xlabel"]), fontsize=lbl_pt, color=INK, labelpad=2.2)
-    pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
-    ax.set_title(str(panel_cfg["title"]), loc="left", x=title_x, **pad_kw)
+    ax.set_title(str(panel_cfg["title"]), loc="left", x=title_x, pad=float(panel_cfg["title_pad"]))

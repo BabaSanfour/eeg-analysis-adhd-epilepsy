@@ -1,5 +1,5 @@
 # Configuration for the all-children cohort characteristics CSV and LaTeX table (eeg-decoding-table).
-# Build derived/cohort_aggregates.json first using eeg-cohort-summary --classical-config ..., or pass --derived-dir.
+# Build derived/cohort_aggregates.json first using eeg-cohort-summary --features-parquet ... --classical-config ... --cohort-config ..., or pass --derived-dir.
 
 table_type: "cohort_characteristics"
 

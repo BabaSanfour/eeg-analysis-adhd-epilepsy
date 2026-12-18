@@ -3,8 +3,8 @@
 
 paths:
   labels: "decoding_labels.yaml"
-  analysis_summaries: "derived/analysis_summaries.parquet"
-  chance_summary: "derived/chance_summary.parquet"
+  analysis_summaries: ["derived/analysis_summaries.parquet"]
+  chance_summary: ["derived/chance_summary.parquet"]
   cohort_counts: "derived/cohort_counts.json"
   histogram_data: "derived/histogram_data.json"
   schematic_counts: "derived/schematic_counts.json"
@@ -29,6 +29,10 @@ outputs:
   numbers_csv: "figures/decoding_cohort_summary_numbers.csv"
   numbers_format: "standard"
   max_dropped_rows: 0
+  reference_clouds: []
+
+_score_opts: &score_opts {title_pad: 4.5, block_style: "side", block_label_x: 0.025, show_scope_short: false, clamp_below_x: null, col_wspace: 0.05, include_metadata: true, show_legend: true, legend_marker_color: "#0B0B0B", legend_not_above_chance: false, legend_ncol: 4, legend_handlelength: 1.0, legend_handletextpad: 0.32, legend_columnspacing: 1.0, legend_group_rows: [], color_dot_by_sig: false, blocks: [], row_mark_labels: null, xlim: null, xticks: null, xticklabels: null, variant: "all"}
+_cloud_opts: &cloud_opts {cohort_prefixes: [], min_children: null, null_curve_key: null, strict_cohort_groups: false, include_unmatched_peaks: false, marker_size: 2.2, rng_seed: 20261214, curve_points: 260, xlim: null, ylim: [0.15, 0.98], yticks: [0.20, 0.35, 0.50, 0.65, 0.80, 0.95], axis_label_role: "label", show_ylabel: true, ylabel: "AUC per child", xlabel: "Number of children (log scale)"}
 
 panels:
   - id: "a"
@@ -64,7 +68,33 @@ panels:
     wrap_labels: true
     compact: true
 
-  - {id: "c", type: "score", title: "c   Medicated ADHD against non-ADHD children, by comorbidity", box: [0.142, 0.988, 0.703103, 0.336093], title_left: 0.022, block_style: "side", blocks: [], block_label_x: 0.025, include_metadata: true, show_scope_short: false, clamp_below_x: null, color_dot_by_sig: false, show_legend: true, legend_not_above_chance: false, legend_marker_color: "#0B0B0B", legend_marker_size: 3.8, legend_matched_mew: 0.40, legend_unmatched_mew: 0.90, legend_ncol: 4, legend_bbox_y: 0.34, legend_handlelength: 1.0, legend_handletextpad: 0.32, legend_columnspacing: 1.0, legend_group_rows: [], count_header: "ADHD /\nnon-ADHD", col_width_ratios: [1.52, 0.56, 0.92], col_wspace: 0.05, scope_wspace: 0.13, header_ratio: 0.080, header_hspace: 0.18, drop_chance_label: false, chance_label: "chance", chance_y_offset: -15.5, xlabel: "Highest AUC across analyses", xlabel_role: "label", xlabel_pad: 4.0, xlim: null, xticks: null, xticklabels: null, row_mark_labels: null, scopes: ["EC_baseline", "EO_baseline", "pooled"], rows: [{label: "All children", cohort: "pooled_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "all", group_key: "all"}, {label: "Without autism", cohort: "pooled_03_no_autism_total", target: "med_adhd_vs_ctrl", color: "no_autism", group_key: "no_autism"}, {label: "With epilepsy", cohort: "pooled_07_epilepsy_only_total", target: "med_adhd_vs_ctrl", color: "with_epilepsy", group_key: "with_epilepsy"}, {label: "Without epilepsy", cohort: "pooled_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", color: "no_epilepsy", group_key: "no_epilepsy"}, {label: "Neither epilepsy\nnor autism", cohort: "pooled_04_no_comorbidities_total", target: "med_adhd_vs_ctrl", color: "neither", group_key: "neither"}]}
+  - <<: *score_opts
+    id: "c"
+    type: "score"
+    title: "c   Medicated ADHD against non-ADHD children, by comorbidity"
+    box: [0.142, 0.988, 0.703103, 0.336093]
+    title_left: 0.022
+    count_header: "ADHD /\nnon-ADHD"
+    col_width_ratios: [1.52, 0.56, 0.92]
+    scope_wspace: 0.13
+    header_ratio: 0.080
+    header_hspace: 0.18
+    legend_bbox_y: 1.02
+    legend_marker_size: 3.2
+    legend_matched_mew: 0.35
+    legend_unmatched_mew: 0.85
+    chance_label: "Chance"
+    chance_y_offset: -15.5
+    xlabel: "AUC per child"
+    xlabel_role: "base"
+    xlabel_pad: 2.2
+    scopes: ["EC_baseline", "EO_baseline", "pooled"]
+    rows:
+      - {label: "All children", cohort: "pooled_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "all", group_key: "all"}
+      - {label: "Without autism", cohort: "pooled_03_no_autism_total", target: "med_adhd_vs_ctrl", color: "no_autism", group_key: "no_autism"}
+      - {label: "With epilepsy", cohort: "pooled_07_epilepsy_only_total", target: "med_adhd_vs_ctrl", color: "with_epilepsy", group_key: "with_epilepsy"}
+      - {label: "Without epilepsy", cohort: "pooled_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", color: "no_epilepsy", group_key: "no_epilepsy"}
+      - {label: "Neither epilepsy\nnor autism", cohort: "pooled_04_no_comorbidities_total", target: "med_adhd_vs_ctrl", color: "neither", group_key: "neither"}
 
   - id: "d"
     type: "histograms"
@@ -83,4 +113,21 @@ panels:
       - {group_key: "no_epilepsy", label: "Without epilepsy", cohort: "pooled_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", color: "no_epilepsy"}
       - {group_key: "neither", label: "Neither epilepsy\nnor autism", cohort: "pooled_04_no_comorbidities_total", target: "med_adhd_vs_ctrl", color: "neither"}
 
-  - {id: "e", type: "cloud", title: "e   All analyses: medicated ADHD", box: [0.718, 0.988, 0.272589, 0.065729], title_left: 0.668, title_pad: 7.5, targets: ["med_adhd_vs_ctrl"], cohort_prefixes: [], kind: "descriptors", min_children: null, null_curve_key: null, peaks_from_panel: ["c"], include_unmatched_peaks: false, strict_cohort_groups: false, marker_size: 2.2, curve_points: 260, xlim: null, xticks: [20, 50, 100, 300, 900], ylim: [0.15, 0.98], yticks: [0.20, 0.35, 0.50, 0.65, 0.80, 0.95], axis_label_role: "label", show_ylabel: true, ylabel: "AUC per child", xlabel: "Number of children (log scale)", rng_seed: 20261214, max_dropped_rows: 0, cohort_groups: {"01_all_subjects": {key: "all", label: "All children", color: "all"}, "03_no_autism": {key: "no_autism", label: "Without autism", color: "no_autism"}, "07_epilepsy_only": {key: "with_epilepsy", label: "With epilepsy", color: "with_epilepsy"}, "02_no_epilepsy": {key: "no_epilepsy", label: "Without epilepsy", color: "no_epilepsy"}, "04_no_comorbidities": {key: "neither", label: "Neither epilepsy nor autism", color: "neither"}}}
+  - <<: *cloud_opts
+    id: "e"
+    type: "cloud"
+    title: "e   All analyses: medicated ADHD"
+    box: [0.718, 0.988, 0.272589, 0.065729]
+    title_left: 0.668
+    title_pad: 7.5
+    targets: ["med_adhd_vs_ctrl"]
+    kind: "descriptors"
+    peaks_from_panel: ["c"]
+    xticks: [20, 50, 100, 300, 900]
+    max_dropped_rows: 0
+    cohort_groups:
+      "01_all_subjects": {key: "all", label: "All children", color: "all"}
+      "03_no_autism": {key: "no_autism", label: "Without autism", color: "no_autism"}
+      "07_epilepsy_only": {key: "with_epilepsy", label: "With epilepsy", color: "with_epilepsy"}
+      "02_no_epilepsy": {key: "no_epilepsy", label: "Without epilepsy", color: "no_epilepsy"}
+      "04_no_comorbidities": {key: "neither", label: "Neither epilepsy nor autism", color: "neither"}
