@@ -32,7 +32,8 @@ tex_template: |
   \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
   \toprule
   \addlinespace[1.5pt]
-  \multicolumn{3}{@{}l}{\textbf{Medicated and unmedicated ADHD: model trained on medicated children, tested on unmedicated children} \textit{(49 per ADHD group, 98 non-ADHD)}} \\
+  \multicolumn{3}{@{}l}{\textbf{Medicated and unmedicated ADHD: model trained on medicated children, tested on unmedicated children}} \\
+  \multicolumn{3}{@{}l}{\textit{(98 medicated and 98 non-ADHD trained; 49 unmedicated scored per draw)}} \\
   \addlinespace[1.5pt]
   \midrule
    & \textbf{Medicated model on unmedicated} & \textbf{Medicated model on new medicated} \\
