@@ -64,11 +64,14 @@ def _blank_ax(fig: Figure, spec: SubplotSpec, ylim: tuple[float, float] = (0.0, 
     return ax
 
 
-def _col_header(ax: Axes, text: str, *, dy: float = 4.0) -> None:
+def _col_header(ax: Axes, text: str, *, dy: float = 4.0, linespacing: float | None = 0.95) -> None:
     ak = dict(
         xy=(0.50, 1.0), xycoords="axes fraction", xytext=(0.0, dy), textcoords="offset points"
     )
-    ax.annotate(text, annotation_clip=False, fontsize=font_pt("base"), **ak, **_HDR)
+    kw = {k: v for k, v in _HDR.items() if k != "linespacing"} | (
+        {"linespacing": linespacing} if linespacing is not None else {}
+    )
+    ax.annotate(text, annotation_clip=False, fontsize=font_pt("base"), **ak, **kw)
 
 
 def _style_axis(
@@ -111,7 +114,9 @@ def resolve_score_panel_entries(
     panel_cfg: Mapping[str, Any], chance_df: pd.DataFrame
 ) -> tuple[list[tuple[str, str]], dict[tuple[int, str], list[tuple[Any, ...]]]]:
     """Resolve panel cells from ``chance_df`` keyed by cohort, target, scope, and search_variant."""
-    rows, scopes = list(panel_cfg["rows"]), [tuple(s) for s in panel_cfg["scopes"]]
+    rows = list(panel_cfg["rows"])
+    sc_lbls = panel_cfg["scope_labels"]
+    scopes = [(str(s), str(sc_lbls[str(s)])) for s in panel_cfg["scopes"]]
     dy = 0.325 if _is_top_inline(panel_cfg) else 0.24
     s_all = (
         (+dy, True, "descriptors", "matched_eeg"),
@@ -343,8 +348,8 @@ def _top_inline_layout(n_rows: int, blocks: Sequence[Mapping[str, Any]]) -> _Lay
         if b_idx > 0:
             y_cur -= 0.56
         y_h = y_cur - 0.14
-        auc_h = str(blk["auc_header"]) if blk.get("auc_header") is not None else None
-        cnt_h = str(blk["count_header"]) if blk.get("count_header") is not None else None
+        auc_h = str(v) if (v := blk["auc_header"]) is not None else None
+        cnt_h = str(v) if (v := blk["count_header"]) is not None else None
         inline_hdrs.append((y_h, str(blk["label"]), auc_h, cnt_h))
         y_cur -= 0.68
         i0, i1 = int(blk["start"]), int(blk["end"])
@@ -401,7 +406,7 @@ def _compute_layout(
     hdrs = {
         int(b["start"]): str(b["count_header"])
         for b in blocks
-        if int(b["start"]) > 0 and b.get("count_header") is not None
+        if int(b["start"]) > 0 and b["count_header"] is not None
     }
     offsets, acc = [], 0.0
     for idx in range(len(rows)):
@@ -495,11 +500,9 @@ def draw_interval_panel(
     )
     ax_t = _blank_ax(fig, outer[0, 0])
     t_kw = {"ha": "left", "va": "top", "clip_on": False, "fontsize": font_pt("title")}
-    t_kw |= {
-        "fontweight": "bold",
-        "color": INK,
-        "linespacing": float(panel_cfg["title_linespacing"]),
-    }
+    t_kw |= {"fontweight": "bold", "color": INK}
+    if (tl := panel_cfg["title_linespacing"]) is not None:
+        t_kw["linespacing"] = float(tl)
     ax_t.text(0.0, float(panel_cfg["title_y"]), str(panel_cfg["title"]), **t_kw)
     if (sub := panel_cfg["subtitle"]) is not None:
         skw = {
@@ -543,7 +546,7 @@ def draw_interval_panel(
     ax_lbl, ax_p = _blank_ax(fig, gs_b[0, 0], ylim), fig.add_subplot(gs_b[0, 1])
     val_axes = [_blank_ax(fig, gs_b[0, 2 + k], ylim) for k in range(len(val_hdrs))]
     for ax_v, hdr in zip(val_axes, val_hdrs, strict=True):
-        _col_header(ax_v, str(hdr), dy=2.2)
+        _col_header(ax_v, str(hdr), dy=2.2, linespacing=None)
 
     ax_p.set(facecolor=SURFACE, xlim=tuple(float(v) for v in panel_cfg["xlim"]), ylim=ylim)
     is_tr = str(panel_cfg["interval_mode"]) == "transfer"

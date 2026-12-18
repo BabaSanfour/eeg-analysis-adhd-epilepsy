@@ -2,7 +2,7 @@
 
 families: {bands: "Frequency-band power & ratios", parametric: "Aperiodic & alpha peak", complexity: "Signal complexity & dynamics"}
 subfamilies: {log_abs: "Band power (log)", rel: "Relative band power", abs: "Band power (linear)", ratio: "Band power ratios", aperiodic: "Aperiodic background", peaks: "Alpha peak", fit_quality: "Spectrum fit quality", entropy: "Signal entropy", fractal_complexity: "Fractal & sequence complexity", signal_dynamics: "Waveform dynamics"}
-scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both eye states"}
+scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both eye states", best: ""}
 scope_short: {EC_baseline: "EC", EO_baseline: "EO", pooled: "both"}
 table_scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both"}
 cleaning: {base: "all windows, 1\u201345 Hz", baserejected: "artefacts removed, 1\u201345 Hz", base_30hz: "all windows, 1\u201330 Hz", baserejected_30hz: "artefacts removed, 1\u201330 Hz"}

@@ -5,6 +5,7 @@ n_shuffles: 1000
 ba_n_bootstrap: 1000
 window_seconds: 10
 max_dropped_rows: 0
+max_dropped_pairs: null
 
 # Matched-pair targets whose within-pair labels need not balance to {0, 1}.
 unbalanced_pair_targets:

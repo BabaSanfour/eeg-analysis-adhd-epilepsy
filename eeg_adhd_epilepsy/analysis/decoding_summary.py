@@ -394,7 +394,7 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
 
     matched = MATCH_PAIR_COL in scores_k.coords
     if matched:
-        max_dp = task.get("max_dropped_pairs")
+        max_dp = task["max_dropped_pairs"]
         data = drop_incomplete_pairs(
             scores_k,
             require_balanced_labels=bool(task["require_balanced_labels"]),
@@ -443,8 +443,6 @@ def summarize_cross_scope_chance(
     seed: int = 0,
 ) -> dict[str, Any]:
     """Cross-eye-state max AUC, synchronized permutation chance ceiling, and winning cutoff BA."""
-    if missing := [sc for sc in required_scopes if sc not in matrices_by_scope]:
-        raise ValueError(f"Missing required scope(s) for cross-scope summary: {missing}.")
     per_scope: dict[str, tuple[xr.DataArray, pd.DataFrame, np.ndarray, int, float]] = {}
     ids_seen: set[tuple[str, str, str, bool]] = set()
     for sc in required_scopes:
@@ -819,6 +817,7 @@ def build_decoding_figure_inputs(
     unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
     base_task = {
         **{k: int(summary_cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
+        "max_dropped_pairs": summary_cfg["max_dropped_pairs"],
         "coverage_fraction": cov,
     }
 
@@ -921,6 +920,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         unbal = {str(t) for t in cfg["unbalanced_pair_targets"]}
         base = {
             **{k: int(cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
+            "max_dropped_pairs": cfg["max_dropped_pairs"],
             "n_shuffles": int(cfg["n_shuffles"] if a.n_shuffles is None else a.n_shuffles),
             "coverage_fraction": float(
                 cfg["coverage_fraction"] if a.coverage_fraction is None else a.coverage_fraction

@@ -2,6 +2,8 @@
 # Replace the relative paths below (or pass --derived-dir) to point to your derived tables.
 table_type: "decoding_winners"
 parbox_width_mm: 11.5
+show_section_headers: false
+tabular_env: "tabular"
 
 paths:
   labels: "decoding_labels.yaml"
@@ -28,7 +30,7 @@ tex_header: |-
   \midrule
 
 sections:
-  - {title: null, count_groups: null, target: "med_adhd_vs_ctrl", scopes: ["EC_baseline", "EO_baseline", "pooled"], group_keys: ["all", "no_autism", "with_epilepsy", "no_epilepsy", "neither"]}
+  - {title: "Medicated ADHD against non-ADHD children", count_groups: "ADHD / non-ADHD", target: "med_adhd_vs_ctrl", scopes: ["EC_baseline", "EO_baseline", "pooled"], groups: [{label: "All children", tex_label: 'All\\children', cohort: "pooled_01_all_subjects_total"}, {label: "Without autism", tex_label: 'Without\\autism', cohort: "pooled_03_no_autism_total"}, {label: "With epilepsy", tex_label: 'With\\epilepsy', cohort: "pooled_07_epilepsy_only_total"}, {label: "Without epilepsy", tex_label: 'Without\\epilepsy', cohort: "pooled_02_no_epilepsy_total"}, {label: "Neither epilepsy nor autism", tex_label: 'Neither\\epilepsy\\nor autism', cohort: "pooled_04_no_comorbidities_total"}]}
 analyses:
   - {series: "matched_eeg", matched: true, kind: "descriptors"}
   - {series: "unmatched_eeg", matched: false, kind: "descriptors"}

@@ -35,21 +35,16 @@ _WIN_KEYS = (
 ).split()
 _EMPTY_WIN = {**dict.fromkeys(_WIN_KEYS, "\u2013"), "winning_model_tex": "\u2013"}
 _WIN_COLS = [
-    *"group_label group_key cohort eye_state scope analysis_label series matched".split(),
-    *"n_adhd n_non_adhd n_children highest_auc chance_p95 p_highest above_chance".split(),
+    *"section_order section_title count_groups group_label cohort target".split(),
+    *"eye_state scope analysis_label series series_label matched".split(),
+    *"n_group1 n_group2 n_children highest_auc chance_p95 p_value above_chance".split(),
     *BALANCED_ACCURACY_COLS[:-2],
-    "adhd_correct_pct",
-    "non_adhd_correct_pct",
+    "group1_correct_pct",
+    "group2_correct_pct",
     *_WIN_KEYS,
+    "winning_model_short",
     "winning_analysis_code",
 ]
-_SEC_WIN_COLS = (
-    "section_order section_title count_groups row_label cohort target eye_state scope "
-    "analysis_label series_label matched n_group1 n_group2 n_children highest_auc chance_p95 "
-    "p_value above_chance bal_acc_pct bal_acc_ci95_lo bal_acc_ci95_hi group1_correct_pct "
-    "group2_correct_pct winning_descriptors_kind winning_level_cleaning winning_model_short "
-    "winning_analysis_code"
-).split()
 
 
 def build_cohort_characteristics_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
@@ -168,13 +163,13 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
     """Build comparison winners CSV DataFrame and 12-column LaTeX tabular body."""
     paths = config["paths"]
     labels = load_yaml_config(Path(paths["labels"]))
-    cg, t_sc, ser_cfg = labels["cohort_groups"], labels["table_scopes"], labels["series"]
+    t_sc, ser_cfg = labels["table_scopes"], labels["series"]
     anas = [
         (
             str(a["series"]),
             bool(a["matched"]),
             str(a["kind"]),
-            str(a.get("label") or ser_cfg[str(a["series"])]["table_label"]),
+            str(ser_cfg[str(a["series"])]["table_label"]),
         )
         for a in config["analyses"]
     ]
@@ -201,23 +196,19 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
     )
 
     tex_header, pb_w, n_ana = str(config["tex_header"]), float(config["parbox_width_mm"]), len(anas)
-    tabular_env = "tabular*" if r"\begin{tabular*}" in tex_header else "tabular"
+    show_sec_hdrs, tabular_env = bool(config["show_section_headers"]), str(config["tabular_env"])
     win_tex_keys = ("winning_descriptors_kind", "winning_level_cleaning", "winning_model_tex")
     sections, rows, lines = list(config["sections"]), [], [tex_header]
 
     for sec_idx, sec in enumerate(sections, start=1):
-        sec_title, tgt, scopes = sec["title"], str(sec["target"]), [str(s) for s in sec["scopes"]]
-        sec_groups = (
-            [{"key": str(k), **cg[str(k)]} for k in sec["group_keys"]]
-            if "group_keys" in sec
-            else list(sec["groups"])
-        )
-        if sec_title is not None:
+        sec_title, cnt_grps = str(sec["title"]), str(sec["count_groups"])
+        tgt, scopes, sec_groups = str(sec["target"]), [str(s) for s in sec["scopes"]], sec["groups"]
+        if show_sec_hdrs:
             hdr = (
                 r"\multicolumn{12}{@{}l}{\textbf{"
                 + _tex_escape(sec_title)
                 + r"} \textit{(Group 1 / 2: "
-                + _tex_escape(sec["count_groups"])
+                + _tex_escape(cnt_grps)
                 + r")}} \\"
             )
             lines.extend([r"\addlinespace[1.4pt]", hdr, r"\addlinespace[1.1pt]"])
@@ -248,31 +239,20 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                     raw_sc = str(row["best_scope"]) if sc == "best" else sc
                     sc_lbl, (ba, blo, bhi, g1_c, g2_c) = str(t_sc[raw_sc]), ba_v
                     n1, n2 = int(round(row["n_pos_best"])), int(round(row["n_neg_best"]))
-                    n_ch = (
-                        int(round(row["n_children_best"])) if "n_children_best" in row else n1 + n2
-                    )
+                    n_ch = int(round(row["n_children_best"]))
                     auc = float(row["highest_auc"])
-                    if sec_title is None:
-                        head = (gs["label"], gs["key"], coh, sc_lbl, sc, a_lbl, ser, is_m)
-                        wv = (*(win[k] for k in _WIN_KEYS), wc)
-                        rows.append((*head, n1, n2, n_ch, auc, c95, pv, abv, *ba_v, *wv))
-                    else:
-                        s_lbl = str(ser_cfg[ser]["figure_label"])
-                        meta_t = (
-                            sec_idx,
-                            str(sec_title),
-                            str(sec["count_groups"]),
-                            str(gs["label"]),
-                        )
-                        id_t = (coh, tgt, sc_lbl, raw_sc, a_lbl, s_lbl, is_m, n1, n2, n1 + n2)
-                        sc_t = (auc, c95, pv, abv, *ba_v, *(win[k] for k in win_tex_keys), wc)
-                        rows.append((*meta_t, *id_t, *sc_t))
+                    s_lbl = str(ser_cfg[ser]["figure_label"])
+                    meta_t = (sec_idx, sec_title, cnt_grps, str(gs["label"]), coh, tgt)
+                    id_t = (sc_lbl, raw_sc, a_lbl, ser, s_lbl, is_m, n1, n2, n_ch)
+                    wv = (*(win[k] for k in _WIN_KEYS), win["winning_model_tex"], wc)
+                    rows.append((*meta_t, *id_t, auc, c95, pv, abv, *ba_v, *wv))
                     sub_cell = ""
                     if i == 0:
+                        tex_lbl = gs["tex_label"]
                         sub_cell = (
                             f"\\multirow[t]{{{n_pg}}}{{*}}[0pt]{{\\parbox[t]{{{pb_w:g}mm}}"
-                            f"{{\\raggedright {gs['tex_label']}}}}}"
-                            if "tex_label" in gs
+                            f"{{\\raggedright {tex_lbl}}}}}"
+                            if tex_lbl is not None
                             else _tex_escape(gs["label"])
                         )
                     ec = _tex_escape(sc_lbl) if (sc == "best" or i % n_ana == 0) else ""
@@ -290,8 +270,7 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
         if sec_idx < len(sections):
             lines.extend([r"\addlinespace[0.7pt]", r"\midrule"])
     lines.extend([r"\bottomrule", rf"\end{{{tabular_env}}}", r"\endgroup", ""])
-    cols = _SEC_WIN_COLS if sections[0]["title"] is not None else _WIN_COLS
-    return pd.DataFrame(rows, columns=cols), "\n".join(lines)
+    return pd.DataFrame(rows, columns=_WIN_COLS), "\n".join(lines)
 
 
 def _fmt_iv(r: Mapping[str, Any], pfx: str = "auc", *, signed: bool = False) -> str:
@@ -310,7 +289,7 @@ def build_medication_contrast_table(config: Mapping[str, Any]) -> tuple[pd.DataF
     paths = config["paths"]
     labels = load_yaml_config(Path(paths["labels"]))
     ms, tb = labels["matching_schemes"], labels["transfer_blocks"]
-    grid = load_medication_contrast_grid(Path(paths["medication_contrast"]), valid_schemes=ms)
+    grid = load_medication_contrast_grid(Path(paths["medication_contrast"]))
     tex, csv_frames = str(config["tex_template"]), []
 
     for blk in config["blocks"]:
@@ -386,10 +365,12 @@ def build_decoding_table(config: Mapping[str, Any]) -> tuple[Path, Path]:
 def main(argv: Sequence[str] | None = None) -> tuple[Path, Path]:
     """CLI entry point registered as ``eeg-decoding-table``."""
     raw, _, paths, out_dir, _ = parse_report_cli(argv, "Render a CSV/LaTeX table.")
-    out_raw, stem = raw["outputs"], str(raw["outputs"]["table_stem"])
-    csv_p = out_dir / str(out_raw.get("csv_name") or f"{stem}.csv")
-    tex_p = out_dir / str(out_raw.get("tex_name") or f"{stem}.tex")
-    out = {"output_dir": out_dir, "csv_path": csv_p, "tex_path": tex_p}
+    stem = str(raw["outputs"]["table_stem"])
+    out = {
+        "output_dir": out_dir,
+        "csv_path": out_dir / f"{stem}.csv",
+        "tex_path": out_dir / f"{stem}.tex",
+    }
     return build_decoding_table({**raw, "paths": paths, "outputs": out})
 
 

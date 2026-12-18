@@ -62,7 +62,12 @@ def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
     meta.to_parquet(tmp_path / "m_meta.parquet", index=False)
     np.savez_compressed(npz_p, S=scores.to_numpy(), y=labels, **{MATCH_PAIR_COL: pairs})
     task = {"npz_path": npz_p, "n_shuffles": 50, "ba_n_bootstrap": 5, "coverage_fraction": 0.8}
-    task |= {"max_dropped_rows": 0, "require_balanced_labels": True, "seed": 0}
+    task |= {
+        "max_dropped_rows": 0,
+        "max_dropped_pairs": None,
+        "require_balanced_labels": True,
+        "seed": 0,
+    }
     task["search_variant"] = "all"
     summary = summarize_score_matrix(task)
     assert summary["highest_auc"] == pytest.approx(1.0)
@@ -166,8 +171,8 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
     chance_p = tmp_path / "c.parquet"
     chance.to_parquet(chance_p, index=False)
     rows = [
-        {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"},
-        {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism"},
+        {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all", "group_key": ""},
+        {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism", "group_key": ""},
     ]
     cfg_dir = request.config.rootpath / "configs/reports"
     base_panel = yaml.safe_load((cfg_dir / "decoding_cohort_figure.yaml").read_text())["panels"][2]
@@ -177,12 +182,24 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
         "box": [0.14, 0.98, 0.88, 0.16],
         "title_left": 0.03,
         "color_dot_by_sig": True,
-        "scopes": [["EC_baseline", "Eyes closed"]],
+        "scopes": ["EC_baseline"],
         "rows": rows,
     }
     lbl_p = str(cfg_dir / "decoding_labels.yaml")
-    out = {"output_dir": str(tmp_path / "out"), "figure_stem": "smoke", "max_dropped_rows": 0}
-    fig_cfg = {"width_mm": 183.0, "height_mm": 90.0, "pdf_dpi": 400, "png_dpi": 300}
+    out = {
+        "output_dir": str(tmp_path / "out"),
+        "figure_stem": "smoke",
+        "numbers_csv": None,
+        "max_dropped_rows": 0,
+    }
+    fig_cfg = {
+        "width_mm": 183.0,
+        "height_mm": 90.0,
+        "pdf_dpi": 400,
+        "png_dpi": 300,
+        "bottom_legend": None,
+        "cloud_legend": None,
+    }
     cfg = {
         "paths": {"chance_summary": [str(chance_p)], "labels": lbl_p},
         "figure": fig_cfg | {"min_font_pt": None, "fonts": {}},
@@ -220,5 +237,5 @@ def test_cross_scope_chance_and_guards():
     assert not summarize_cross_scope_chance(unm_c, n_shuffles=80, ba_n_bootstrap=5)["matched"]
     with pytest.raises(KeyError):
         summarize_cross_scope_chance(unm, n_shuffles=10, ba_n_bootstrap=5)
-    with pytest.raises(ValueError, match="Missing required scope"):
+    with pytest.raises(KeyError):
         summarize_cross_scope_chance({"EC_baseline": mats["EC_baseline"]})

@@ -80,13 +80,10 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
     panels, paths = config["panels"], config["paths"]
     needed = {n for p in panels for n in _PANEL_TABLES[str(p["type"])]}
     refs = config["outputs"]["reference_clouds"]
-    if any(i.get("null_curve_key") for i in (*panels, *refs)) or "null_curves" in paths:
+    cloud_items = [*(p for p in panels if p["type"] == "cloud"), *refs]
+    if any(i["null_curve_key"] is not None for i in cloud_items):
         needed.add("null_curves")
-    labels = config.get("labels") or (
-        load_yaml_config(Path(paths["labels"]))
-        if ({"histogram_data", "medication_contrast"} & needed)
-        else None
-    )
+    labels = config["labels"]
     tables: dict[str, Any] = {}
     for name in sorted(needed):
         raw_path = paths[name]
@@ -103,8 +100,7 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
                 df["matched"] = df["matched"].astype(bool)
             tables[name] = df
         elif name == "medication_contrast":
-            valid = None if labels is None else labels["matching_schemes"]
-            tables[name] = load_medication_contrast_grid(Path(raw_path), valid_schemes=valid)
+            tables[name] = load_medication_contrast_grid(Path(raw_path))
         elif name in ("cohort_counts", "schematic_counts", "null_curves"):
             p, raw = Path(raw_path), read_json(Path(raw_path))
             extra = (
@@ -136,7 +132,7 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
 def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) -> pd.DataFrame:
     paths, outputs = config["paths"], config["outputs"]
     num_fmt, max_dropped = str(outputs["numbers_format"]), int(outputs["max_dropped_rows"])
-    null_curves, labels = tables.get("null_curves"), config.get("labels")
+    labels = config["labels"]
     rows: list[dict[str, Any]] = []
     cloud_specs: list[tuple[str, list[str], str, Any, tuple[str, ...], Any]] = []
 
@@ -161,15 +157,11 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
             )
         elif ptype == "score":
             src = "; ".join(map(str, paths["chance_summary"]))
-            s_lbls = (
-                {k: str(v["figure_label"]) for k, v in labels["series"].items()}
-                if labels is not None
-                else {k: str(v) for k, v in pcfg["series_labels"].items()}
-            )
+            s_lbls = {k: str(v["figure_label"]) for k, v in labels["series"].items()}
             scopes, cells = resolve_score_panel_entries(pcfg, tables["chance_summary"])
             rt = {"row_type": "score"} if num_fmt == "cloud_summary" else {}
             for r_i, spec in enumerate(pcfg["rows"]):
-                gk = "" if spec.get("group_key") is None else str(spec["group_key"])
+                gk = str(spec["group_key"])
                 for c_i, (sc, sc_lbl) in enumerate(scopes):
                     for _, s_name, is_mat, kind, hit in cells[(r_i, sc)]:
                         r = hit.to_dict()
@@ -240,7 +232,7 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
     if cloud_specs:
         df, src = tables["analysis_summaries"], "; ".join(map(str, paths["analysis_summaries"]))
         for pid, targets, kind, ck, pfxs, min_c in cloud_specs:
-            curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
+            curve = tables["null_curves"][str(ck)] if ck is not None else None
             mask = df["target"].astype(str).isin(targets) & (df["kind"] == kind)
             if pfxs:
                 mask &= df["cohort"].astype(str).str.startswith(pfxs)
@@ -285,31 +277,33 @@ def _draw_panel(
 ) -> None:
     l_x, r_x, t_y, b_y = (float(v) for v in pcfg["box"])
     gs = gridspec.GridSpec(1, 1, figure=fig, left=l_x, right=r_x, top=t_y, bottom=b_y)
-    tx = (float(pcfg["title_left"]) - l_x) / max(1e-6, r_x - l_x) if "title_left" in pcfg else 0.0
     ptype = str(pcfg["type"])
     if ptype == "cohort":
         draw_cohort_panel(fig, gs[0, 0], pcfg, tables["cohort_counts"])
     elif ptype == "workflow":
         draw_workflow_panel(fig.add_subplot(gs[0, 0]), pcfg, tables["schematic_counts"])
-    elif ptype == "score":
-        draw_score_panel(fig, gs[0, 0], pcfg, tables["chance_summary"], title_x=tx)
-    elif ptype == "histograms":
-        draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
-    elif ptype == "cloud":
-        peaks_arg = [by_id[str(k)] for k in pcfg["peaks_from_panel"]]
-        draw_cloud_panel(
-            fig.add_subplot(gs[0, 0]),
-            pcfg,
-            tables["analysis_summaries"],
-            tables.get("chance_summary"),
-            peaks_arg,
-            title_x=tx,
-            null_curves=tables.get("null_curves"),
-        )
     elif ptype == "interval":
         draw_interval_panel(
             fig, gs[0, 0], pcfg, _interval_frame(pcfg, tables["medication_contrast"])
         )
+    elif ptype in ("score", "histograms", "cloud"):
+        tx = (float(pcfg["title_left"]) - l_x) / max(1e-6, r_x - l_x)
+        if ptype == "score":
+            draw_score_panel(fig, gs[0, 0], pcfg, tables["chance_summary"], title_x=tx)
+        elif ptype == "histograms":
+            draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
+        else:
+            peaks_arg = [by_id[str(k)] for k in pcfg["peaks_from_panel"]]
+            nc = tables["null_curves"] if pcfg["null_curve_key"] is not None else None
+            draw_cloud_panel(
+                fig.add_subplot(gs[0, 0]),
+                pcfg,
+                tables["analysis_summaries"],
+                tables["chance_summary"],
+                peaks_arg,
+                title_x=tx,
+                null_curves=nc,
+            )
     else:
         raise ValueError(f"Unknown panel type: {ptype!r}")
 
@@ -325,9 +319,9 @@ def build_decoding_figure(
         fig = plt.figure(figsize=figsize, facecolor=SURFACE)
         for pcfg in config["panels"]:
             _draw_panel(fig, pcfg, tables, by_id)
-        if fcfg.get("bottom_legend") is not None:
+        if fcfg["bottom_legend"] is not None:
             draw_bottom_legend(fig, fcfg["bottom_legend"], float(fcfg["width_mm"]))
-        if fcfg.get("cloud_legend") is not None:
+        if fcfg["cloud_legend"] is not None:
             draw_cloud_legend(fig, fcfg["cloud_legend"])
         out_dir, stem = Path(out["output_dir"]), str(out["figure_stem"])
         pdf_p = save_fig(
@@ -338,11 +332,7 @@ def build_decoding_figure(
         )
     nums = _build_figure_numbers(config, tables)
     csv_p = Path(out["numbers_csv"])
-    cols = (
-        ["panel", *(c for c in nums.columns if c != "panel")]
-        if "panel" in nums
-        else list(nums.columns)
-    )
+    cols = ["panel", *(c for c in nums.columns if c != "panel")]
     write_table(nums[cols], csv_p)
     return pdf_p, png_p, csv_p
 
@@ -354,7 +344,7 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
     scope_labels = labels["scopes"]
     series_labels = {k: str(v["figure_label"]) for k, v in labels["series"].items()}
     out_raw = dict(raw["outputs"])
-    stem, raw_nums = str(out_raw["figure_stem"]), out_raw.get("numbers_csv")
+    stem, raw_nums = str(out_raw["figure_stem"]), out_raw["numbers_csv"]
     if not raw_nums:
         nums_p = out_dir / f"{stem}_numbers.csv"
     else:
@@ -366,13 +356,9 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
     panels, match_schemes = [], labels["matching_schemes"]
     for raw_p in raw["panels"]:
         p = dict(raw_p)
-        if "scopes" in p:
-            p["scopes"] = [
-                (str(s), str(scope_labels[str(s)])) if isinstance(s, str) else tuple(s)
-                for s in p["scopes"]
-            ]
         if p["type"] == "score":
             p |= {
+                "scope_labels": {**scope_labels, **p["scope_label_overrides"]},
                 "series_labels": series_labels,
                 "legend_labels": labels["legend_labels"],
                 "scope_short": labels["scope_short"],

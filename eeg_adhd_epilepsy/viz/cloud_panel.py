@@ -37,7 +37,7 @@ def _draw_peaks(
     p_df = chance_df.loc[
         (chance_df["kind"] == kind) & (chance_df["search_variant"].astype(str) == "all")
     ]
-    scopes = [s[0] if isinstance(s, (list, tuple)) else str(s) for s in peaks_cfg["scopes"]]
+    scopes = [str(s) for s in peaks_cfg["scopes"]]
     for spec in peaks_cfg["rows"]:
         col = resolve_color(str(spec["color"]))
         m = (

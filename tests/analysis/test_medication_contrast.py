@@ -430,7 +430,7 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
     lbls = yaml.safe_load(
         (request.config.rootpath / "configs/reports/decoding_labels.yaml").read_text()
     )
-    ms, tb = lbls["matching_schemes"], lbls["transfer_blocks"]
+    tb = lbls["transfer_blocks"]
     iv = lambda m: {"median": m, "95": [m - 0.05, m + 0.05]}  # noqa: E731
     ad = dict(n_draws=100, n_reference=49, n_controls=98, share_of_draws_reference_higher=0.35)
     ad |= dict(reference_auc=iv(0.62), drawn_auc=iv(0.64), difference=iv(-0.02))
@@ -446,19 +446,17 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
     grid = {"feature_names": ["band_abs_alpha_ch-Fz"], "schemes": {"none": sc, "all_five": part}}
     gp = tmp_path / "grid.json"
     gp.write_text(json.dumps(grid), encoding="utf-8")
-    loaded = load_medication_contrast_grid(gp, valid_schemes=ms)
+    loaded = load_medication_contrast_grid(gp)
     sp = [{"key": "none", "label": "No matching", "plot_label": "No matching"}]
     assert extract_normalisation_table(loaded, sp)["diff_unmed_minus_med_median"].iat[0] == -0.02
     df_cd = extract_transfer_table(loaded, block_spec=tb["cross_drug"], schemes=sp)
     assert len(df_cd) == 4 and "n_group2_per_draw" not in df_cd.columns
     assert len(extract_transfer_table(loaded, block_spec=tb["med_to_unmed"], schemes=sp)) == 2
-    for name, patch, msg in (
-        ("bad.json", {"feature_names": ["age_group"]}, "Non-EEG"),
-        ("unk.json", {"schemes": {"bogus": sc}}, "Unknown matching scheme"),
-    ):
-        p = tmp_path / name
-        p.write_text(json.dumps(grid | patch), encoding="utf-8")
-        with pytest.raises(ValueError, match=msg):
-            load_medication_contrast_grid(p, valid_schemes=ms)
+    bad_p = tmp_path / "bad.json"
+    bad_p.write_text(json.dumps(grid | {"feature_names": ["age_group"]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Non-EEG"):
+        load_medication_contrast_grid(bad_p)
+    with pytest.raises(KeyError):
+        extract_normalisation_table(loaded, [{"key": "bogus", "label": "B", "plot_label": "B"}])
     with pytest.raises(ValueError, match="not fully realised"):
         extract_normalisation_table(loaded, [{"key": "all_five", "label": "A", "plot_label": "A"}])

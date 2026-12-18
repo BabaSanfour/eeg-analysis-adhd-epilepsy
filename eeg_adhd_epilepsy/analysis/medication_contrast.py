@@ -870,9 +870,7 @@ _FORBIDDEN_MED_FEATURES = frozenset(
 )
 
 
-def load_medication_contrast_grid(
-    path: Path, *, valid_schemes: Collection[str] | None = None
-) -> dict[str, Any]:
+def load_medication_contrast_grid(path: Path) -> dict[str, Any]:
     """Load the multi-scheme medication-contrast JSON grid and guard against non-EEG features."""
     src = Path(path).expanduser()
     grid = dict(read_json(src))
@@ -883,8 +881,6 @@ def load_medication_contrast_grid(
     ]
     if bad:
         raise ValueError(f"Non-EEG feature(s) in medication contrast grid: {bad[:10]}.")
-    if valid_schemes is not None and (unknown := sorted(set(grid["schemes"]) - set(valid_schemes))):
-        raise ValueError(f"Unknown matching scheme(s) in medication contrast grid: {unknown}.")
     return {**grid, "source_file": str(src)}
 
 
