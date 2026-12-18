@@ -39,7 +39,14 @@ def test_usable_subjects_unit_qc_and_catalog_table(tmp_path, request):
     )
     fp = tmp_path / "f.parquet"
     save_descriptor_table(fdf, fp, feature_columns=fcols)
-    bids = pd.DataFrame({"participant_id": subs, "patient_group_id": n, "adhd": [i % 2 for i in n]})
+    bids = pd.DataFrame(
+        {
+            "participant_id": subs,
+            "patient_group_id": [1 if i == 2 else i for i in n],
+            "age": [6.0 if i == 1 else (7.0 if i == 2 else 10.0) for i in n],
+            "adhd": [i % 2 for i in n],
+        }
+    )
     p_tsv = write_table(bids, tmp_path / "p.tsv")
     with pytest.raises(TypeError):
         cs.usable_subjects_from_features(fp, participants_tsv=p_tsv)  # type: ignore[call-arg]
@@ -49,7 +56,7 @@ def test_usable_subjects_unit_qc_and_catalog_table(tmp_path, request):
         cs.build_cohort_aggregates(  # type: ignore[call-arg]
             patients_metadata_csv=p_tsv,
             removed_json=p_tsv,
-            recording_features_parquet=fp,
+            features_parquet=fp,
             participants_tsv=p_tsv,
         )
     with pytest.raises(SystemExit):
@@ -59,7 +66,7 @@ def test_usable_subjects_unit_qc_and_catalog_table(tmp_path, request):
                 str(p_tsv),
                 "--removed-json",
                 str(p_tsv),
-                "--recording-features",
+                "--features-parquet",
                 str(fp),
                 "--participants-tsv",
                 str(p_tsv),
@@ -72,4 +79,4 @@ def test_usable_subjects_unit_qc_and_catalog_table(tmp_path, request):
         participants_tsv=p_tsv,
         classical_config=load_yaml_config(cfg / "analyses/decoding/classical.yaml"),
     )
-    assert len(eo_s) == 12 and "0012" not in ec_s and len(ec_s) == 11
+    assert len(eo_s) == 12 and {"0001", "0002"} <= ec_s and "0012" not in ec_s and len(ec_s) == 11

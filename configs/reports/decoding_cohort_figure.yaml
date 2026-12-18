@@ -74,7 +74,15 @@ panels:
     scope_wspace: 0.13
     header_ratio: 0.080
     header_hspace: 0.18
+    legend_bbox_y: 1.02
+    legend_marker_size: 3.2
+    legend_matched_mew: 0.35
+    legend_unmatched_mew: 0.85
+    chance_label: "Chance"
     chance_y_offset: -15.5
+    xlabel: "AUC per child"
+    xlabel_role: "base"
+    xlabel_pad: 2.2
     scopes: ["EC_baseline", "EO_baseline", "pooled"]
     rows:
       - {label: "All children", cohort: "pooled_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "all", group_key: "all"}

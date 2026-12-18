@@ -11,8 +11,15 @@ import numpy as np
 import pandas as pd
 from coco_pipe.io import read_json, read_table, write_json
 
-from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
-from eeg_adhd_epilepsy.analysis.utils.decoding import load_condition_scope
+from eeg_adhd_epilepsy.analysis.dataset import (
+    GROUP_BY_COLUMN,
+    KNOWN_FAMILY_TOKENS,
+    attach_subject_metadata,
+    compute_grouped_qc_masks,
+    drop_children_with_few_windows,
+    load_descriptor_table,
+)
+from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc, qc_keys
 from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
 from eeg_adhd_epilepsy.metadata.cohort import (
     DROP_REASON_TO_EXCLUSION_GROUP,
@@ -26,7 +33,8 @@ from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = (
     "ALL_GROUPS ANALYSED_GROUPS EXCLUDED_GROUPS STIMULANT_SUBGROUPS build_cohort_aggregates "
-    "main normalize_cohort_aggregates select_bids_cohort_ids usable_subjects_from_features"
+    "main normalize_cohort_aggregates select_bids_cohort_ids select_representative_row "
+    "usable_subjects_from_features"
 ).split()
 
 STIMULANT_SUBGROUPS = ("med_mph", "med_ldx", "med_other_stim")
@@ -56,39 +64,74 @@ def usable_subjects_from_features(
     participants_tsv: Path,
     classical_config: Mapping[str, Any],
 ) -> tuple[set[str], set[str]]:
-    """Return bare BIDS subject IDs surviving ``load_condition_scope`` and ``apply_unit_qc``."""
+    """Return bare BIDS subject IDs surviving the analysis descriptor QC in EC and EO."""
     if (
         not isinstance(classical_config, Mapping)
         or not isinstance(classical_config.get("qc"), Mapping)
         or not classical_config["qc"]
     ):
         raise ValueError("classical_config must provide a non-empty analysis 'qc' mapping.")
-    p_path = Path(participants_tsv).expanduser()
-    group_col = patient_id_col(read_participants(p_path))
-    cfg: dict[str, Any] = {
-        **dict(classical_config),
-        "input_mode": "descriptors",
-        "descriptor_table_path": str(Path(features_parquet).expanduser()),
-        "metadata": str(p_path),
-        "bids_root": str(p_path.parent),
-        "dataset_name": "cohort_summary",
-        "subject_col": "subject",
-        "session_col": "session",
-        "group_col": group_col,
-        "representation": "recording",
-    }
-    eval_spec = {
-        "name": "usable_rest",
-        "target_col": "adhd",
-        "group_col": group_col,
-        "positive_class": "1",
-    }
+    qc_cfg = dict(classical_config["qc"])
+    outlier_cfg = qc_cfg.get("outlier") or {}
+    group_by = outlier_cfg.get("group_by")
+    if group_by not in GROUP_BY_COLUMN:
+        raise ValueError(
+            f"qc.outlier.group_by must be one of {sorted(GROUP_BY_COLUMN)}; got {group_by!r}."
+        )
+    col_prune = qc_cfg.get("column_prune") or {}
+    bids_df = read_participants(Path(participants_tsv).expanduser())
+    subjects = sorted({bids_subject(s) for s in bids_df["subject"].dropna().unique()})
+    min_win = int(classical_config.get("min_windows_per_child") or 0)
     res: list[set[str]] = []
     for cond in ("EC_baseline", "EO_baseline"):
-        container, _, _ = load_condition_scope(cfg, cond, eval_spec)
-        kept, _ = apply_unit_qc(container, container, cfg)
+        container = load_descriptor_table(
+            table_path=Path(features_parquet).expanduser(),
+            known_families=KNOWN_FAMILY_TOKENS,
+            condition=cond,
+            target_col=None,
+            subjects=subjects,
+            subject_col="subject",
+            descriptor_families=classical_config.get("descriptor_families"),
+            descriptor_max_abs_value=float(classical_config.get("descriptor_max_abs_value", 1e12)),
+            drop_degenerate_columns=bool(col_prune.get("enabled", False)),
+            max_missing_rate=float(col_prune.get("max_missing_rate", 0.20)),
+            drop_constant_columns=bool(col_prune.get("drop_constant", True)),
+            max_row_drop_rate=col_prune.get("max_row_drop_rate"),
+            location_statistic=classical_config.get("location_statistic"),
+        )
+        container = attach_subject_metadata(container, bids_df, "subject")
+        family_masks, _ = compute_grouped_qc_masks(
+            container, subject_col="subject", qc_config=qc_cfg
+        )
+        ids = qc_keys(container)
+        container.meta = {
+            **dict(container.meta),
+            "family_qc_bad_ids": {f: ids[~m].tolist() for f, m in family_masks.items()},
+            "family_qc_group_by": group_by,
+        }
+        kept, _ = apply_unit_qc(container, container, classical_config)
+        if "epoch" in kept.coords and min_win > 1:
+            kept = drop_children_with_few_windows(kept, min_win)
         res.append({bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str)})
     return res[0], res[1]
+
+
+def select_representative_row(pool: pd.DataFrame) -> pd.Series:
+    """Pick the child's youngest visit (tie-broken by subject/participant ID), matching decoding."""
+    if len(pool) == 1:
+        return pool.iloc[0]
+    sort_cols, work = [], pool.copy()
+    if "age" in pool.columns:
+        work["_a"] = pd.to_numeric(pool["age"], errors="coerce")
+        sort_cols.append("_a")
+    for id_name in ("subject", "participant_id"):
+        if id_name in pool.columns:
+            work["_s"] = pool[id_name].astype(str)
+            sort_cols.append("_s")
+            break
+    if sort_cols:
+        work = work.sort_values(sort_cols, ascending=True, na_position="last")
+    return pool.loc[work.index[0]]
 
 
 def _classify_bids_child_pool(bids_rows: pd.DataFrame) -> tuple[str, pd.DataFrame, bool, bool]:
@@ -155,7 +198,7 @@ def build_cohort_aggregates(
     *,
     patients_metadata_csv: Path,
     removed_json: Path,
-    recording_features_parquet: Path,
+    features_parquet: Path,
     classical_config_yaml: Path,
     participants_tsv: Path | None = None,
     bids_root: Path | None = None,
@@ -169,7 +212,7 @@ def build_cohort_aggregates(
     bids_df = read_participants(p_path)
     cls_cfg = load_yaml_config(Path(classical_config_yaml).expanduser().resolve())
     ec_s, eo_s = usable_subjects_from_features(
-        Path(recording_features_parquet),
+        Path(features_parquet),
         participants_tsv=p_path,
         classical_config=cls_cfg,
     )
@@ -192,31 +235,21 @@ def build_cohort_aggregates(
     records: list[tuple[Any, ...]] = []
     for gid, raw_rows in sorted(raw_by.items()):
         b_rows, reasons = bids_by.get(gid), rem_by.get(gid, set())
-        adhd_v = set(raw_rows["adhd"].dropna().astype(int))
         stim_sub, h_ec, h_eo = None, False, False
         if b_rows is None or b_rows.empty:
             reason = next((r for r in DROP_REASON_TO_EXCLUSION_GROUP if r in reasons), "")
             gk, pool = DROP_REASON_TO_EXCLUSION_GROUP[reason], raw_rows
         else:
             gk, pool, h_ec, h_eo = _classify_bids_child_pool(b_rows)
-        if len(pool) == 1:
-            rep = pool.iloc[0]
-        else:
-            wk = pool.assign(_f=pd.to_numeric(pool["first_eeg"]), _a=pd.to_numeric(pool["age"]))
-            wk = wk.sort_values(["_f", "_a"], ascending=[False, True], na_position="last")
-            top = wk.iloc[0]
-            same_a = wk["_a"].isna() if pd.isna(top["_a"]) else (wk["_a"] == top["_a"])
-            tied = wk.loc[(wk["_f"] == top["_f"]) & same_a]
-            if len(tied) > 1:
-                raise ValueError(f"Ambiguous tie ({len(tied)} rows) on first_eeg/age.")
-            rep = pool.loc[tied.index[0]]
+        rep = select_representative_row(pool)
         if gk == "adhd_stimulant":
             stim_sub = STIMULANT_CATEGORY_TO_KEY[
                 str(rep["psychostimulant_category"]).strip().lower()
             ]
+        adhd_v = set(pool["adhd"].dropna().astype(int))
         adhd_c = "yes" if adhd_v == {1} else ("no" if adhd_v == {0} else "unc")
-        epi_y = int(raw_rows["epilepsy"].dropna().astype(int).eq(1).any())
-        asm_r = int(raw_rows["asm_resistant"].dropna().astype(int).eq(1).any())
+        epi_y = int(pool["epilepsy"].dropna().astype(int).eq(1).any())
+        asm_r = int(pool["asm_resistant"].dropna().astype(int).eq(1).any())
         aut_y = int(pd.notna(rep["autism"]) and int(rep["autism"]) == 1)
         head = (gk, stim_sub, gk in ANALYSED_GROUPS, len(raw_rows), h_ec, h_eo)
         records.append((*(rep[c] for c in _REP_COLS), *head, adhd_c, epi_y, asm_r, aut_y))
@@ -265,7 +298,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
     for f in (
         "--patients-metadata",
         "--removed-json",
-        "--recording-features",
+        "--features-parquet",
         "--classical-config",
         "--output",
     ):
@@ -280,7 +313,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         removed_json=a.removed_json,
         participants_tsv=a.participants_tsv,
         bids_root=a.bids_root,
-        recording_features_parquet=a.recording_features,
+        features_parquet=a.features_parquet,
         classical_config_yaml=a.classical_config,
     )
     return write_json(Path(a.output).expanduser().resolve(), res)

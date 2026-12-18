@@ -28,7 +28,7 @@ dependencies = [
   "filelock>=3.20.4",
   "pybv>=0.7.3",
   "bids-validator-deno",
-  # coco-pipe pinned to feat/experiment-x-extra (PR #84, a4c92da + X_extra); re-pin after merge.
+  # coco-pipe pinned to main ac0c0490 (includes #84 X_extra and #89 proba_columns).
   "coco-pipe[decoding,descriptors,foundation,mil]",
   "mne-denoise @ git+https://github.com/mne-tools/mne-denoise.git@main",
   "torch",
@@ -158,4 +158,4 @@ explicit = true
 
 [tool.uv.sources]
 scikit-learn = { index = "scientific-python-nightly" }
-coco-pipe = { git = "https://github.com/BabaSanfour/coco-pipe.git", rev = "104ab5f3cdb02df4b3532ddc8040c62f21bc0f18" }
+coco-pipe = { git = "https://github.com/BabaSanfour/coco-pipe.git", rev = "ac0c04900cf1ac7bea87675175161274edffefe6" }
