@@ -54,13 +54,19 @@ def usable_subjects_from_features(
     features_parquet: Path,
     *,
     participants_tsv: Path,
-    classical_config: Mapping[str, Any] | None = None,
+    classical_config: Mapping[str, Any],
 ) -> tuple[set[str], set[str]]:
     """Return bare BIDS subject IDs surviving ``load_condition_scope`` and ``apply_unit_qc``."""
+    if (
+        not isinstance(classical_config, Mapping)
+        or not isinstance(classical_config.get("qc"), Mapping)
+        or not classical_config["qc"]
+    ):
+        raise ValueError("classical_config must provide a non-empty analysis 'qc' mapping.")
     p_path = Path(participants_tsv).expanduser()
     group_col = patient_id_col(read_participants(p_path))
     cfg: dict[str, Any] = {
-        **(dict(classical_config) if classical_config is not None else {}),
+        **dict(classical_config),
         "input_mode": "descriptors",
         "descriptor_table_path": str(Path(features_parquet).expanduser()),
         "metadata": str(p_path),
@@ -149,31 +155,23 @@ def build_cohort_aggregates(
     *,
     patients_metadata_csv: Path,
     removed_json: Path,
+    recording_features_parquet: Path,
+    classical_config_yaml: Path,
     participants_tsv: Path | None = None,
     bids_root: Path | None = None,
-    recording_features_parquet: Path | None = None,
-    classical_config_yaml: Path | None = None,
-    ec_subjects: Sequence[str] | None = None,
-    eo_subjects: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Compute mutually exclusive child-level cohort and exclusion aggregates (zero IDs)."""
     raw_df = read_table(Path(patients_metadata_csv).expanduser(), drop_all_empty=False)
     rem_df = pd.DataFrame(read_json(Path(removed_json).expanduser())["removed_rows"])
+    if participants_tsv is None and bids_root is None:
+        raise ValueError("One of participants_tsv or bids_root is required.")
     p_path = Path(participants_tsv) if participants_tsv else Path(bids_root) / "participants.tsv"  # type: ignore[arg-type]
     bids_df = read_participants(p_path)
-    cls_cfg = (
-        load_yaml_config(Path(classical_config_yaml).expanduser().resolve())
-        if classical_config_yaml is not None
-        else None
-    )
-    ec_s, eo_s = (
-        usable_subjects_from_features(
-            Path(recording_features_parquet),  # type: ignore[arg-type]
-            participants_tsv=p_path,
-            classical_config=cls_cfg,
-        )
-        if (ec_subjects is None or eo_subjects is None)
-        else ({bids_subject(s) for s in ec_subjects}, {bids_subject(s) for s in eo_subjects})
+    cls_cfg = load_yaml_config(Path(classical_config_yaml).expanduser().resolve())
+    ec_s, eo_s = usable_subjects_from_features(
+        Path(recording_features_parquet),
+        participants_tsv=p_path,
+        classical_config=cls_cfg,
     )
     bids_df = _annotate_bids_rest_availability(bids_df, ec_s, eo_s)
     r_id, b_id = patient_id_col(raw_df), patient_id_col(bids_df)
@@ -264,9 +262,15 @@ def build_cohort_aggregates(
 def main(argv: Sequence[str] | None = None) -> Path:
     """CLI entry point registered as ``eeg-cohort-summary``."""
     p = argparse.ArgumentParser(description="Build zero-ID cohort characteristics JSON.")
-    for f in ("--patients-metadata", "--removed-json", "--recording-features", "--output"):
+    for f in (
+        "--patients-metadata",
+        "--removed-json",
+        "--recording-features",
+        "--classical-config",
+        "--output",
+    ):
         p.add_argument(f, type=Path, required=True)
-    for f in ("--participants-tsv", "--bids-root", "--classical-config"):
+    for f in ("--participants-tsv", "--bids-root"):
         p.add_argument(f, type=Path, default=None)
     a = p.parse_args(argv)
     if a.participants_tsv is None and a.bids_root is None:

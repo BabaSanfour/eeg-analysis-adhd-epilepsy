@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from coco_pipe.descriptors import save_descriptor_table
 
-from eeg_adhd_epilepsy.analysis.cohort_summary import usable_subjects_from_features
+from eeg_adhd_epilepsy.analysis import cohort_summary as cs
 from eeg_adhd_epilepsy.reports.decoding_tables import build_descriptor_catalog_table
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -40,9 +40,36 @@ def test_usable_subjects_unit_qc_and_catalog_table(tmp_path, request):
     fp = tmp_path / "f.parquet"
     save_descriptor_table(fdf, fp, feature_columns=fcols)
     bids = pd.DataFrame({"participant_id": subs, "patient_group_id": n, "adhd": [i % 2 for i in n]})
-    ec_s, eo_s = usable_subjects_from_features(
+    p_tsv = write_table(bids, tmp_path / "p.tsv")
+    with pytest.raises(TypeError):
+        cs.usable_subjects_from_features(fp, participants_tsv=p_tsv)  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="qc"):
+        cs.usable_subjects_from_features(fp, participants_tsv=p_tsv, classical_config={})
+    with pytest.raises(TypeError):
+        cs.build_cohort_aggregates(  # type: ignore[call-arg]
+            patients_metadata_csv=p_tsv,
+            removed_json=p_tsv,
+            recording_features_parquet=fp,
+            participants_tsv=p_tsv,
+        )
+    with pytest.raises(SystemExit):
+        cs.main(
+            [
+                "--patients-metadata",
+                str(p_tsv),
+                "--removed-json",
+                str(p_tsv),
+                "--recording-features",
+                str(fp),
+                "--participants-tsv",
+                str(p_tsv),
+                "--output",
+                str(tmp_path / "out.json"),
+            ]
+        )
+    ec_s, eo_s = cs.usable_subjects_from_features(
         fp,
-        participants_tsv=write_table(bids, tmp_path / "p.tsv"),
+        participants_tsv=p_tsv,
         classical_config=load_yaml_config(cfg / "analyses/decoding/classical.yaml"),
     )
     assert len(eo_s) == 12 and "0012" not in ec_s and len(ec_s) == 11
