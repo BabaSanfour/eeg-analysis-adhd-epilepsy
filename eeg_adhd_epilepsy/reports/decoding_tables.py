@@ -274,10 +274,7 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
 
 
 def _fmt_iv(r: Mapping[str, Any], pfx: str = "auc", *, signed: bool = False) -> str:
-    lo_k, hi_k = (
-        (f"{pfx}_95_lo", f"{pfx}_95_hi") if pfx == "auc" else (f"{pfx}_lo95", f"{pfx}_hi95")
-    )
-    med, lo, hi = float(r[f"{pfx}_median"]), float(r[lo_k]), float(r[hi_k])
+    med, lo, hi = float(r[f"{pfx}_median"]), float(r[f"{pfx}_lo95"]), float(r[f"{pfx}_hi95"])
     if not signed:
         return f"{med:.3f} [{lo:.3f}--{hi:.3f}]"
     s = lambda v: f"$-${abs(v):.3f}" if v < 0 else (f"+{v:.3f}" if v > 0 else "0.000")  # noqa: E731
@@ -313,7 +310,7 @@ def build_medication_contrast_table(config: Mapping[str, Any]) -> tuple[pd.DataF
             idx = {(str(r["scheme_key"]), str(r["series_id"])): r for _, r in df_t.iterrows()}
             s_order, c_pfxs = list(blk["series_order"]), list(blk["csv_prefixes"])
             wrap_w, wrap_min, rows = blk["wrap_width_mm"], blk["wrap_min_len"], []
-            stat_k = (("median", "auc_median"), ("lo95", "auc_95_lo"), ("hi95", "auc_95_hi"))
+            stat_k = ("median", "lo95", "hi95")
             for ord_i, sp in enumerate(specs, start=1):
                 sid, slbl = str(sp["key"]), str(sp["label"])
                 hits = [idx[(sid, s)] for s in s_order]
@@ -335,9 +332,9 @@ def build_medication_contrast_table(config: Mapping[str, Any]) -> tuple[pd.DataF
                     "n_draws": int(h0["n_draws"]),
                 }
                 for pfx in blk["all_csv_prefixes"]:
-                    row |= {f"{pfx}_{k}": float("nan") for k, _ in stat_k}
+                    row |= {f"{pfx}_{k}": float("nan") for k in stat_k}
                 for pfx, h in zip(c_pfxs, hits, strict=True):
-                    row |= {f"{pfx}_{k}": float(h[jk]) for k, jk in stat_k}
+                    row |= {f"{pfx}_{k}": float(h[f"auc_{k}"]) for k in stat_k}
                 rows.append(row | {"source_file": str(h0["source_file"])})
             csv_frames.append(pd.DataFrame(rows))
         tex = tex.replace(str(blk["placeholder"]), "\n".join(b_lines))

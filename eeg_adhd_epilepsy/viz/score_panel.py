@@ -582,7 +582,7 @@ def draw_interval_panel(
             r_own = by_ser[(sid, str(tr["own_series"]))]
             tr_m, own_m = float(r_tr["auc_median"]), float(r_own["auc_median"])
             _draw_whisker(
-                ax_p, y_t, float(r_tr["auc_95_lo"]), float(r_tr["auc_95_hi"]), tr_m, col, col, 0.85
+                ax_p, y_t, float(r_tr["auc_lo95"]), float(r_tr["auc_hi95"]), tr_m, col, col, 0.85
             )
             ax_p.plot(own_m, y_t, mew=0.85, zorder=4.7, **_DMD)
             val_axes[0].text(0.50, y_t, f"{tr_m:.3f}", fontsize=v_fs, color=col, **_CTR)

@@ -925,8 +925,8 @@ def extract_transfer_table(
             rec |= dict(model_group=str(sdef["model_group"]), test_role=str(sdef["role"]))
             rec |= dict(
                 auc_median=float(st["median"]),
-                auc_95_lo=float(st["95"][0]),
-                auc_95_hi=float(st["95"][1]),
+                auc_lo95=float(st["95"][0]),
+                auc_hi95=float(st["95"][1]),
             )
             rows.append(base | rec)
     return pd.DataFrame(rows)
