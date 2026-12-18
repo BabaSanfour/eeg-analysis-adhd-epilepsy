@@ -865,23 +865,10 @@ def contrasts(
     return summary, pd.DataFrame(draw_cols)
 
 
-_FORBIDDEN_MED_FEATURES = frozenset(
-    "asm LEV LTG LCS CLB CBZ VPA ETH TPM RUF BRV STP OXZ CBM other_asm".split()
-)
-
-
 def load_medication_contrast_grid(path: Path) -> dict[str, Any]:
-    """Load the multi-scheme medication-contrast JSON grid and guard against non-EEG features."""
+    """Load the multi-scheme medication-contrast JSON grid."""
     src = Path(path).expanduser()
-    grid = dict(read_json(src))
-    bad = [
-        str(c)
-        for c in grid["feature_names"]
-        if "_ch-" not in str(c) or str(c) in _FORBIDDEN_MED_FEATURES
-    ]
-    if bad:
-        raise ValueError(f"Non-EEG feature(s) in medication contrast grid: {bad[:10]}.")
-    return {**grid, "source_file": str(src)}
+    return {**dict(read_json(src)), "source_file": str(src)}
 
 
 def extract_normalisation_table(

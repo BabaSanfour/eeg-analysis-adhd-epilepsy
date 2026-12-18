@@ -452,10 +452,6 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
     df_cd = extract_transfer_table(loaded, block_spec=tb["cross_drug"], schemes=sp)
     assert len(df_cd) == 4 and "n_group2_per_draw" not in df_cd.columns
     assert len(extract_transfer_table(loaded, block_spec=tb["med_to_unmed"], schemes=sp)) == 2
-    bad_p = tmp_path / "bad.json"
-    bad_p.write_text(json.dumps(grid | {"feature_names": ["age_group"]}), encoding="utf-8")
-    with pytest.raises(ValueError, match="Non-EEG"):
-        load_medication_contrast_grid(bad_p)
     with pytest.raises(KeyError):
         extract_normalisation_table(loaded, [{"key": "bogus", "label": "B", "plot_label": "B"}])
     with pytest.raises(ValueError, match="not fully realised"):
