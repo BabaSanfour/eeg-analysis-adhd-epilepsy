@@ -215,7 +215,12 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
 
 
 @pytest.mark.unit
-def test_cross_scope_chance_and_guards():
+def test_cross_scope_chance_and_guards(request):
+    s_cfg = yaml.safe_load(
+        (request.config.rootpath / "configs/analyses/decoding/summary.yaml").read_text()
+    )
+    scopes = ("EC_baseline", "EO_baseline", "pooled")
+    cov = float(s_cfg["coverage_fraction"])
     rng, n_p = np.random.default_rng(42), 18
     y = np.tile([0, 1], n_p).astype(np.int8)
     coords = {"y": ("child", y), MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_p), 2))}
@@ -228,14 +233,17 @@ def test_cross_scope_chance_and_guards():
             xr.DataArray(s, dims=("analysis", "child"), coords=coords),
             meta.assign(scope=sc),
         )
-    res = summarize_cross_scope_chance(mats, n_shuffles=200, ba_n_bootstrap=5, seed=5)
+    kw = dict(required_scopes=scopes, coverage_fraction=cov, ba_n_bootstrap=5, seed=5)
+    res = summarize_cross_scope_chance(mats, n_shuffles=200, **kw)
     assert res["best_scope"] == "EO_baseline" and res["above_chance"] and res["p_highest"] <= 0.05
     assert res["n_pos_best"] == res["n_neg_best"] == n_p and np.isfinite(res["bal_acc_pct"])
     cids = ("child", np.arange(2 * n_p))
     unm = {sc: (da.drop_vars(MATCH_PAIR_COL), df) for sc, (da, df) in mats.items()}
     unm_c = {sc: (da.assign_coords(child_id=cids), df) for sc, (da, df) in unm.items()}
-    assert not summarize_cross_scope_chance(unm_c, n_shuffles=80, ba_n_bootstrap=5)["matched"]
+    assert not summarize_cross_scope_chance(unm_c, n_shuffles=80, **kw)["matched"]
+    with pytest.raises(TypeError):
+        summarize_cross_scope_chance(mats)  # type: ignore[call-arg]
     with pytest.raises(KeyError):
-        summarize_cross_scope_chance(unm, n_shuffles=10, ba_n_bootstrap=5)
+        summarize_cross_scope_chance(unm, n_shuffles=10, **kw)
     with pytest.raises(KeyError):
-        summarize_cross_scope_chance({"EC_baseline": mats["EC_baseline"]})
+        summarize_cross_scope_chance({"EC_baseline": mats["EC_baseline"]}, n_shuffles=10, **kw)
