@@ -47,6 +47,7 @@ from coco_pipe.decoding import (
     safe_group_n_splits,
     write_run_status,
 )
+from coco_pipe.io import read_json, read_table
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -862,6 +863,259 @@ def contrasts(
     )
     summary["n_children"] = {name: len(index) for name, index in members.items()}
     return summary, pd.DataFrame(draw_cols)
+
+
+_FORBIDDEN_MED_FEATURES = frozenset(
+    {
+        "asm",
+        "LEV",
+        "LTG",
+        "LCS",
+        "CLB",
+        "CBZ",
+        "VPA",
+        "ETH",
+        "TPM",
+        "RUF",
+        "BRV",
+        "STP",
+        "OXZ",
+        "CBM",
+        "other_asm",
+    }
+)
+_MATCH_TO_SCHEME_ID = {
+    "": "none",
+    "none": "none",
+    "sex": "sex",
+    "age_group": "age_group",
+    "autism": "autism",
+    "age_group,sex": "age_sex",
+    "autism,age_group,sex": "autism_age_sex",
+    "epilepsy,asm_resistant": "epilepsy_asm",
+    "epilepsy,asm_resistant,age_group,sex": "epilepsy_asm_age_sex",
+    "epilepsy,asm_resistant,autism,age_group,sex": "all_five",
+}
+
+
+def load_medication_contrast_grid(
+    path: Path, *, cohort: str | None = None, variant: str = "base"
+) -> dict[str, Any]:
+    """Load a multi-scheme medication-contrast grid from JSON, parquet, or run directory."""
+    src = Path(path).expanduser()
+    if src.is_dir():
+        raw_schemes: dict[str, Any] = {}
+        for sub_json in sorted(src.rglob("summary.json")):
+            obj = read_json(sub_json)
+            mkey = ",".join(obj.get("matched_on") or ())
+            sid = _MATCH_TO_SCHEME_ID.get(mkey, mkey.replace(",", "_") or "none")
+            raw_schemes[sid] = {
+                "requested_match": mkey or "none",
+                **obj.get("by_source", {}).get("descriptors", obj),
+            }
+        grid: dict[str, Any] = {"schemes": raw_schemes, "source_file": str(src)}
+    elif src.suffix.lower() == ".json":
+        grid = dict(read_json(src))
+        grid["source_file"] = str(src)
+    else:
+        df = read_table(src, drop_all_empty=False)
+        if cohort is not None:
+            df = df.loc[df["cohort"].astype(str) == str(cohort)]
+        if "variant" in df.columns:
+            df = df.loc[df["variant"].astype(str) == str(variant)]
+        raw_schemes = {}
+        for _, row in df.iterrows():
+            mkey = str(row["matched_on"]).strip()
+            sid = _MATCH_TO_SCHEME_ID.get(mkey, mkey.replace(",", "_") or "none")
+            desc = row["descriptors"]
+            obj = json.loads(desc) if isinstance(desc, str) else dict(desc)
+            raw_schemes[sid] = {"requested_match": mkey or "none", **obj}
+        grid = {"schemes": raw_schemes, "source_file": str(src)}
+
+    feat_names = grid.get("feature_names")
+    if feat_names is not None:
+        bad = [
+            str(c) for c in feat_names if "_ch-" not in str(c) or str(c) in _FORBIDDEN_MED_FEATURES
+        ]
+        if bad:
+            raise ValueError(f"Non-EEG feature(s) in medication contrast grid: {bad[:10]}.")
+
+    schemes_norm: dict[str, dict[str, Any]] = {}
+    for sid, sobj in grid.get("schemes", {}).items():
+        entry = dict(sobj)
+        if "against_draws" not in entry and "unmedicated_vs_control" in entry:
+            entry["against_draws"] = entry["unmedicated_vs_control"]
+        req_raw = entry.get("requested_match", sid)
+        req_key = (
+            ",".join(map(str, req_raw))
+            if isinstance(req_raw, list)
+            else str(req_raw).replace("+", ",")
+        ) or "none"
+        if "fully_realised" not in entry:
+            fr: dict[str, bool] = {}
+            for bkey in ("against_draws", "transfer", "drug_transfer"):
+                blk = entry.get(bkey)
+                if isinstance(blk, Mapping) and isinstance(
+                    blk.get("realised_match_shares"), Mapping
+                ):
+                    sh = blk["realised_match_shares"]
+                    fr[bkey] = (
+                        float(sh.get("controls", {}).get(req_key, 0.0)) >= 1.0 - 1e-12
+                        and float(sh.get("drawn", {}).get(req_key, 0.0)) >= 1.0 - 1e-12
+                    )
+            entry["fully_realised"] = fr
+        schemes_norm[str(sid)] = entry
+    grid["schemes"] = schemes_norm
+    return grid
+
+
+def extract_normalisation_table(
+    grid: Mapping[str, Any], schemes: Sequence[Mapping[str, Any]]
+) -> pd.DataFrame:
+    """Extract fully realised unmedicated-vs-medicated AUC difference rows for Fig 2c & Table S6."""
+    src = str(grid.get("source_file", ""))
+    rows: list[dict[str, Any]] = []
+    for order, spec in enumerate(schemes, start=1):
+        sid = str(spec["key"])
+        if sid not in grid["schemes"]:
+            raise ValueError(f"Missing matching scheme {sid!r} in medication contrast grid.")
+        sc = grid["schemes"][sid]
+        if not bool(sc.get("fully_realised", {}).get("against_draws", False)):
+            raise ValueError(f"Scheme {sid!r} is not fully realised for 'against_draws'.")
+        ad = sc["against_draws"]
+        ref, drw, diff = ad["reference_auc"], ad["drawn_auc"], ad["difference"]
+        share = float(ad["share_of_draws_reference_higher"])
+        rows.append(
+            {
+                "section_order": order,
+                "scheme_key": sid,
+                "row_label": str(spec["label"]),
+                "plot_label": str(spec.get("plot_label", spec["label"])),
+                "n_draws": int(ad["n_draws"]),
+                "unmed_auc_median": float(ref["median"]),
+                "unmed_auc_lo95": float(ref["95"][0]),
+                "unmed_auc_hi95": float(ref["95"][1]),
+                "med_auc_median": float(drw["median"]),
+                "med_auc_lo95": float(drw["95"][0]),
+                "med_auc_hi95": float(drw["95"][1]),
+                "diff_unmed_minus_med_median": float(diff["median"]),
+                "diff_unmed_minus_med_lo95": float(diff["95"][0]),
+                "diff_unmed_minus_med_hi95": float(diff["95"][1]),
+                "share_unmed_higher": share,
+                "share_unmed_higher_pct": share * 100.0,
+                "source_file": src,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def extract_transfer_table(
+    grid: Mapping[str, Any], *, block: str, schemes: Sequence[Mapping[str, Any]]
+) -> pd.DataFrame:
+    """Extract fully realised transfer & own-test AUC rows for Fig 2d and Table S7."""
+    if block not in ("cross_drug", "med_to_unmed"):
+        raise ValueError(f"Unknown transfer block {block!r}; expected 'cross_drug'|'med_to_unmed'.")
+    src = str(grid.get("source_file", ""))
+    bkey = "drug_transfer" if block == "cross_drug" else "transfer"
+    rows: list[dict[str, Any]] = []
+    for order, spec in enumerate(schemes, start=1):
+        sid = str(spec["key"])
+        if sid not in grid["schemes"]:
+            raise ValueError(f"Missing matching scheme {sid!r} in medication contrast grid.")
+        sc = grid["schemes"][sid]
+        if not bool(sc.get("fully_realised", {}).get(bkey, False)):
+            raise ValueError(f"Scheme {sid!r} is not fully realised for {bkey!r}.")
+        obj = sc[bkey]
+        if block == "cross_drug":
+            mph_own_k = (
+                "methylphenidate_own_auc"
+                if "methylphenidate_own_auc" in obj
+                else "methylphenidate_vs_control_auc"
+            )
+            ldx_own_k = (
+                "lisdexamfetamine_own_auc"
+                if "lisdexamfetamine_own_auc" in obj
+                else "lisdexamfetamine_vs_control_auc"
+            )
+            series_defs = (
+                (
+                    "mph_on_ldx",
+                    "methylphenidate",
+                    "transfer",
+                    "MPH model on LDX against non-ADHD (transfer)",
+                    "methylphenidate_model_on_lisdexamfetamine_auc",
+                ),
+                (
+                    "mph_on_mph",
+                    "methylphenidate",
+                    "own_test",
+                    "MPH model on MPH against non-ADHD (own test)",
+                    mph_own_k,
+                ),
+                (
+                    "ldx_on_mph",
+                    "lisdexamfetamine",
+                    "transfer",
+                    "LDX model on MPH against non-ADHD (transfer)",
+                    "lisdexamfetamine_model_on_methylphenidate_auc",
+                ),
+                (
+                    "ldx_on_ldx",
+                    "lisdexamfetamine",
+                    "own_test",
+                    "LDX model on LDX against non-ADHD (own test)",
+                    ldx_own_k,
+                ),
+            )
+            n_ref = int(obj["n_reference"])
+            n_ctrl = int(obj["n_controls"])
+            n_drw = int(obj["n_draws"])
+        else:
+            ag = sc["against_draws"]
+            series_defs = (
+                (
+                    "med_on_unmed",
+                    "medicated",
+                    "transfer",
+                    "Medicated model on unmedicated ADHD against non-ADHD (transfer)",
+                    "unmedicated_vs_control_auc",
+                ),
+                (
+                    "med_on_med",
+                    "medicated",
+                    "own_test",
+                    "Medicated model on medicated ADHD against non-ADHD (own test)",
+                    "medicated_vs_control_auc",
+                ),
+            )
+            n_ref = int(ag["n_reference"])
+            n_ctrl = int(ag["n_controls"])
+            n_drw = int(ag["n_draws"])
+        for series_id, model_grp, role, slbl, jkey in series_defs:
+            if jkey not in obj:
+                raise ValueError(f"Missing required key {jkey!r} in {sid}/{bkey}.")
+            stat = obj[jkey]
+            rows.append(
+                {
+                    "scheme_order": order,
+                    "scheme_key": sid,
+                    "row_label": str(spec["label"]),
+                    "plot_label": str(spec.get("plot_label", spec["label"])),
+                    "series_id": series_id,
+                    "series_label": slbl,
+                    "model_group": model_grp,
+                    "test_role": role,
+                    "n_group1_per_draw": n_ref,
+                    "n_group2_per_draw": n_ref,
+                    "n_non_adhd_per_draw": n_ctrl,
+                    "n_draws": n_drw,
+                    "auc_median": float(stat["median"]),
+                    "auc_95_lo": float(stat["95"][0]),
+                    "auc_95_hi": float(stat["95"][1]),
+                    "source_file": src,
+                }
+            )
+    return pd.DataFrame(rows)
 
 
 def load_children(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -66,23 +66,34 @@ def draw_cloud_panel(
     panel_cfg: Mapping[str, Any],
     summaries: pd.DataFrame,
     chance_df: pd.DataFrame | None = None,
-    peaks_cfg: Mapping[str, Any] | None = None,
+    peaks_cfg: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     *,
     title_x: float = 0.0,
     null_curves: Mapping[str, Any] | None = None,
 ) -> None:
     """Draw precomputed decoding cloud points, guessing curves, and matched peaks."""
-    target, kind = str(panel_cfg["target"]), str(panel_cfg["kind"])
-    m_tgt, m_kind = summaries["target"] == target, summaries["kind"] == kind
-    cols = ["cohort", "n_children", "child_auc"] + (
+    targets = (
+        [str(t) for t in panel_cfg["targets"]]
+        if panel_cfg.get("targets") is not None
+        else [str(panel_cfg["target"])]
+    )
+    kind = str(panel_cfg["kind"])
+    mask = summaries["target"].astype(str).isin(targets) & (summaries["kind"] == kind)
+    prefixes = tuple(str(p) for p in (panel_cfg.get("cohort_prefixes") or ()))
+    if prefixes:
+        mask &= summaries["cohort"].astype(str).str.startswith(prefixes)
+    cols = ["cohort", "target", "n_children", "child_auc"] + (
         ["guessing_position"] if "guessing_position" in summaries.columns else []
     )
-    raw = summaries.loc[m_tgt & m_kind, cols]
+    raw = summaries.loc[mask, cols]
     valid = raw[["cohort", "n_children", "child_auc"]].notna().all(axis=1)
     n_drop, max_drop = int((~valid).sum()), int(panel_cfg["max_dropped_rows"])
     if n_drop > max_drop:
-        raise ValueError(f"Cloud panel ({target}, {kind}) dropped {n_drop} rows (max {max_drop}).")
+        raise ValueError(f"Cloud panel ({targets}, {kind}) dropped {n_drop} rows (max {max_drop}).")
     desc = raw.loc[valid]
+    min_ch = panel_cfg.get("min_children")
+    if min_ch is not None:
+        desc = desc.loc[desc["n_children"] >= float(min_ch)]
     ck = panel_cfg.get("null_curve_key")
     curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
     if curve is not None or "guessing_position" not in desc.columns:
@@ -91,14 +102,14 @@ def draw_cloud_panel(
         )
         desc = desc.assign(guessing_position=pos)
 
-    cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg.get("marker_size", 2.2))}
+    cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg.get("marker_size", 2.2)), "clip_on": True}
     inside = desc.loc[desc["guessing_position"] == "inside"]
     if not inside.empty:
         ax.scatter(
             inside["n_children"],
             inside["child_auc"],
             c=COL_CLOUD_INSIDE,
-            alpha=0.08,
+            alpha=float(panel_cfg.get("inside_alpha", 0.08)),
             zorder=1.8,
             **cloud_kw,
         )
@@ -106,14 +117,34 @@ def draw_cloud_panel(
     outside = desc.loc[desc["guessing_position"] != "inside"].sample(frac=1.0, random_state=seed)
     if not outside.empty:
         cg: Mapping[str, Mapping[str, str]] = panel_cfg["cohort_groups"]
-        cols = [
-            next(
-                (resolve_color(str(s["color"])) for f, s in cg.items() if f in str(c)), COL_MID_GREY
+        strict = bool(panel_cfg.get("strict_cohort_groups", False))
+        out_cols: list[str] = []
+        for c_val, t_val in zip(outside["cohort"], outside["target"], strict=True):
+            cs, ts = str(c_val), str(t_val)
+            matched_col = next(
+                (
+                    resolve_color(str(s["color"]))
+                    for f, s in cg.items()
+                    if (
+                        (cs.startswith(f) if prefixes else (f in cs))
+                        and (s.get("target") is None or str(s["target"]) == ts)
+                    )
+                ),
+                None,
             )
-            for c in outside["cohort"]
-        ]
+            if matched_col is None:
+                if strict:
+                    raise ValueError(f"Unclassified cohort/target in cloud panel: {(cs, ts)}.")
+                matched_col = COL_MID_GREY
+            out_cols.append(matched_col)
+        out_kw = {**cloud_kw, "s": float(panel_cfg.get("outside_marker_size", cloud_kw["s"]))}
         ax.scatter(
-            outside["n_children"], outside["child_auc"], c=cols, alpha=0.35, zorder=2.3, **cloud_kw
+            outside["n_children"],
+            outside["child_auc"],
+            c=out_cols,
+            alpha=float(panel_cfg.get("outside_alpha", 0.35)),
+            zorder=2.3,
+            **out_kw,
         )
 
     xlim = panel_cfg.get("xlim")
@@ -127,17 +158,19 @@ def draw_cloud_panel(
         if curve is not None
         else guessing_bounds_auc(x_grid)
     )
-    ax.plot(x_grid, g_hi, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
-    ax.plot(x_grid, g_lo, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
-    ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", zorder=3.0)
+    ax.plot(x_grid, g_hi, color=COL_GUESS_CURVE, lw=0.75, ls="--", clip_on=True, zorder=3.2)
+    ax.plot(x_grid, g_lo, color=COL_GUESS_CURVE, lw=0.75, ls="--", clip_on=True, zorder=3.2)
+    ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", clip_on=True, zorder=3.0)
     if chance_df is not None and peaks_cfg is not None:
-        _draw_peaks(
-            ax,
-            chance_df,
-            peaks_cfg,
-            kind=kind,
-            inc_unm=bool(panel_cfg.get("include_unmatched_peaks", False)),
-        )
+        p_list = [peaks_cfg] if isinstance(peaks_cfg, Mapping) else list(peaks_cfg)
+        for p_spec in p_list:
+            _draw_peaks(
+                ax,
+                chance_df,
+                p_spec,
+                kind=kind,
+                inc_unm=bool(panel_cfg.get("include_unmatched_peaks", False)),
+            )
 
     xt = panel_cfg.get("xticks")
     ticks_x = (

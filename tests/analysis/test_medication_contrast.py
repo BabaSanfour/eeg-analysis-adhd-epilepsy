@@ -15,6 +15,9 @@ from eeg_adhd_epilepsy.analysis.medication_contrast import (
     contrast_scores,
     contrasts,
     covariate_block,
+    extract_normalisation_table,
+    extract_transfer_table,
+    load_medication_contrast_grid,
     widen_group_filters,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_medication_contrast_plan
@@ -421,3 +424,56 @@ def test_descriptors_only_plan_allows_empty_embedding_models():
     cfg = _config(embedding_models=[], descriptor_table_path="descriptors.parquet")
     plan = build_medication_contrast_plan(cfg, require_embedding_models=False)
     assert plan.embedding_models == []
+
+
+def test_contrast_grid_loaders_and_guards(tmp_path):
+    pair = lambda m, lo, hi: {"median": m, "95": [lo, hi]}  # noqa: E731
+    grid_obj = {
+        "feature_names": ["band_abs_alpha_ch-Fz", "band_rel_beta_ch-Cz"],
+        "schemes": {
+            "none": {
+                "fully_realised": {"against_draws": True, "drug_transfer": True, "transfer": True},
+                "against_draws": {
+                    "n_draws": 100,
+                    "n_reference": 49,
+                    "n_controls": 98,
+                    "reference_auc": pair(0.62, 0.55, 0.70),
+                    "drawn_auc": pair(0.64, 0.58, 0.71),
+                    "difference": pair(-0.02, -0.10, 0.06),
+                    "share_of_draws_reference_higher": 0.35,
+                },
+                "drug_transfer": {
+                    "n_draws": 100,
+                    "n_reference": 112,
+                    "n_controls": 224,
+                    "methylphenidate_model_on_lisdexamfetamine_auc": pair(0.59, 0.54, 0.63),
+                    "methylphenidate_own_auc": pair(0.58, 0.52, 0.63),
+                    "lisdexamfetamine_model_on_methylphenidate_auc": pair(0.58, 0.53, 0.62),
+                    "lisdexamfetamine_own_auc": pair(0.57, 0.51, 0.62),
+                },
+                "transfer": {
+                    "unmedicated_vs_control_auc": pair(0.52, 0.45, 0.59),
+                    "medicated_vs_control_auc": pair(0.60, 0.54, 0.66),
+                },
+            },
+            "partial": {"fully_realised": {"against_draws": False, "drug_transfer": False}},
+        },
+    }
+    gp = tmp_path / "grid.json"
+    gp.write_text(json.dumps(grid_obj), encoding="utf-8")
+    loaded = load_medication_contrast_grid(gp)
+    sp = [{"key": "none", "label": "No matching", "plot_label": "No matching"}]
+    norm = extract_normalisation_table(loaded, sp)
+    assert len(norm) == 1 and norm["diff_unmed_minus_med_median"].iloc[0] == pytest.approx(-0.02)
+    tr_cd = extract_transfer_table(loaded, block="cross_drug", schemes=sp)
+    tr_mu = extract_transfer_table(loaded, block="med_to_unmed", schemes=sp)
+    assert len(tr_cd) == 4 and len(tr_mu) == 2
+
+    bad_gp = tmp_path / "bad.json"
+    bad_gp.write_text(json.dumps({**grid_obj, "feature_names": ["age_group"]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Non-EEG"):
+        load_medication_contrast_grid(bad_gp)
+    with pytest.raises(ValueError, match="not fully realised"):
+        extract_normalisation_table(loaded, [{"key": "partial", "label": "Partial"}])
+    with pytest.raises(ValueError, match="Unknown transfer block"):
+        extract_transfer_table(loaded, block="bad", schemes=sp)

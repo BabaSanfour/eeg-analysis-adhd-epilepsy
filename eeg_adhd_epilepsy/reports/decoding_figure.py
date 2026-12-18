@@ -17,6 +17,11 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
     classify_curve_position,
     classify_guessing_position,
 )
+from eeg_adhd_epilepsy.analysis.medication_contrast import (
+    extract_normalisation_table,
+    extract_transfer_table,
+    load_medication_contrast_grid,
+)
 from eeg_adhd_epilepsy.io.report_paths import parse_report_cli, resolve_report_path
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -30,6 +35,10 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     draw_cloud_legend,
     pub_style,
 )
+from eeg_adhd_epilepsy.viz.forest_panel import (
+    draw_difference_forest_panel,
+    draw_transfer_forest_panel,
+)
 from eeg_adhd_epilepsy.viz.score_panel import draw_score_panel, resolve_score_panel_entries
 from eeg_adhd_epilepsy.viz.utils import save_fig
 from eeg_adhd_epilepsy.viz.workflow_panel import draw_workflow_panel
@@ -42,6 +51,8 @@ _PANEL_TABLES = {
     "score": ("chance_summary",),
     "histograms": ("histogram_data",),
     "cloud": ("analysis_summaries", "chance_summary"),
+    "difference_forest": ("medication_contrast",),
+    "transfer_forest": ("medication_contrast",),
 }
 
 
@@ -71,6 +82,8 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
             elif name == "chance_summary":
                 df["matched"] = df["matched"].astype(bool)
             tables[name] = df
+        elif name == "medication_contrast":
+            tables[name] = load_medication_contrast_grid(Path(raw_path))
         elif name in ("cohort_counts", "schematic_counts", "null_curves"):
             p = Path(raw_path)
             raw = read_json(p)
@@ -106,7 +119,7 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
     num_fmt, max_dropped = str(outputs["numbers_format"]), int(outputs["max_dropped_rows"])
     null_curves, labels = tables.get("null_curves"), config.get("labels")
     rows: list[dict[str, Any]] = []
-    cloud_specs: list[tuple[str, str, str, Any]] = []
+    cloud_specs: list[dict[str, Any]] = []
 
     for pcfg in config["panels"]:
         pid, ptype = str(pcfg["id"]), str(pcfg["type"])
@@ -166,7 +179,26 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                             "counts_label": str(r["counts_label"]).strip().replace(" / ", "/"),
                             "source_file": src,
                         }
+                        if bool(pcfg.get("show_scope_short", False)):
+                            bs = str(r["best_scope"])
+                            r["best_scope_short"] = str(pcfg["scope_short"][bs])
+                        if pcfg.get("clamp_below_x") is not None:
+                            r["clamped_below_05"] = bool(
+                                float(r["highest_auc"]) < float(pcfg["clamp_below_x"]) - 1e-12
+                            )
                         rows.append(r)
+        elif ptype == "difference_forest":
+            norm_df = extract_normalisation_table(tables["medication_contrast"], pcfg["schemes"])
+            for _, nr in norm_df.iterrows():
+                rows.append({"panel": pid, **nr.to_dict()})
+        elif ptype == "transfer_forest":
+            tr_df = extract_transfer_table(
+                tables["medication_contrast"],
+                block=str(pcfg.get("transfer_block", "cross_drug")),
+                schemes=pcfg["schemes"],
+            )
+            for _, tr in tr_df.iterrows():
+                rows.append({"panel": pid, **tr.to_dict()})
         elif ptype == "histograms":
             h_map, src = tables["histogram_data"], str(paths["histogram_data"])
             for i, spec in enumerate(pcfg["groups"]):
@@ -179,12 +211,26 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                     {"panel": pid, "subpanel": f"{pid}{i + 1}", **clean, "source_file": src}
                 )
         elif ptype == "cloud":
-            target, kind = str(pcfg["target"]), str(pcfg["kind"])
+            targets = (
+                [str(t) for t in pcfg["targets"]]
+                if pcfg.get("targets") is not None
+                else [str(pcfg["target"])]
+            )
+            kind = str(pcfg["kind"])
             if num_fmt == "cloud_summary" or pcfg.get("numbers_format") == "cloud_summary":
-                cloud_specs.append((pid, target, kind, pcfg.get("null_curve_key")))
+                cloud_specs.append(
+                    {
+                        "id": pid,
+                        "targets": targets,
+                        "kind": kind,
+                        "null_curve_key": pcfg.get("null_curve_key"),
+                        "cohort_prefixes": tuple(pcfg.get("cohort_prefixes") or ()),
+                        "min_children": pcfg.get("min_children"),
+                    }
+                )
             else:
                 df, src = tables["analysis_summaries"], str(paths["analysis_summaries"])
-                sub = df.loc[(df["target"] == target) & (df["kind"] == kind)]
+                sub = df.loc[df["target"].astype(str).isin(targets) & (df["kind"] == kind)]
                 n_tot = len(sub)
                 for pos in ("inside", "above", "below"):
                     cnt = int((sub["guessing_position"] == pos).sum())
@@ -200,29 +246,58 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
 
     for ref in outputs.get("reference_clouds") or ():
         cloud_specs.append(
-            (str(ref["id"]), str(ref["target"]), str(ref["kind"]), ref.get("null_curve_key"))
+            {
+                "id": str(ref["id"]),
+                "targets": [str(ref["target"])],
+                "kind": str(ref["kind"]),
+                "null_curve_key": ref.get("null_curve_key"),
+                "cohort_prefixes": (),
+                "min_children": None,
+            }
         )
     if cloud_specs:
         df, raw_src = tables["analysis_summaries"], paths["analysis_summaries"]
         src = "; ".join(map(str, [raw_src] if isinstance(raw_src, (Path, str)) else raw_src))
-        for pid, target, kind, ck in cloud_specs:
+        for cs_spec in cloud_specs:
+            pid, targets, kind, ck = (
+                cs_spec["id"],
+                cs_spec["targets"],
+                cs_spec["kind"],
+                cs_spec["null_curve_key"],
+            )
             curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
-            subset = df.loc[(df["target"] == target) & (df["kind"] == kind)]
+            mask = df["target"].astype(str).isin(targets) & (df["kind"] == kind)
+            if cs_spec["cohort_prefixes"]:
+                mask &= df["cohort"].astype(str).str.startswith(cs_spec["cohort_prefixes"])
+            subset = df.loc[mask]
             valid = subset[["cohort", "n_children", "child_auc"]].notna().all(axis=1)
             if (n_drop := int((~valid).sum())) > max_dropped:
                 raise ValueError(
                     f"Cloud summary {pid!r} dropped {n_drop} rows (max {max_dropped})."
                 )
             sub = subset.loc[valid]
+            n_lt_min = 0
+            if cs_spec["min_children"] is not None:
+                min_c = float(cs_spec["min_children"])
+                n_lt_min = int((sub["n_children"] < min_c).sum())
+                sub = sub.loc[sub["n_children"] >= min_c]
             pos = classify_curve_position(
                 sub["n_children"].to_numpy(float), sub["child_auc"].to_numpy(float), curve=curve
             )
             n_tot = len(sub)
             n_a, n_b, n_i = (int(np.sum(pos == k)) for k in ("above", "below", "inside"))
             p_a, p_b, p_i = (round(100.0 * c / n_tot, 4) for c in (n_a, n_b, n_i))
-            cr = {"panel": pid, "row_type": "cloud_summary", "target": target, "kind": kind}
+            tgt_lbl = targets[0] if len(targets) == 1 else ",".join(targets)
+            cr: dict[str, Any] = {
+                "panel": pid,
+                "row_type": "cloud_summary",
+                "target": tgt_lbl,
+                "kind": kind,
+            }
             cr |= {"n_cohorts": int(sub["cohort"].nunique()), "n_analyses_kept": n_tot}
             cr |= {"n_dropped_rows": n_drop, "n_children_min": int(sub["n_children"].min())}
+            if cs_spec["min_children"] is not None:
+                cr["n_analyses_dropped_lt_min"] = n_lt_min
             cr |= {
                 "n_children_max": int(sub["n_children"].max()),
                 "highest_auc": float(sub["child_auc"].max()),
@@ -261,16 +336,32 @@ def _draw_panel(
     elif ptype == "histograms":
         draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
     elif ptype == "cloud":
+        pk_ids = pcfg.get("peaks_from_panels")
         pk_id = pcfg.get("peaks_from_panel")
+        peaks_arg: Any = (
+            [by_id[str(k)] for k in pk_ids]
+            if pk_ids is not None
+            else (by_id[str(pk_id)] if pk_id is not None else None)
+        )
         draw_cloud_panel(
             fig.add_subplot(gs[0, 0]),
             pcfg,
             tables["analysis_summaries"],
             tables.get("chance_summary"),
-            by_id[str(pk_id)] if pk_id is not None else None,
+            peaks_arg,
             title_x=tx,
             null_curves=tables.get("null_curves"),
         )
+    elif ptype == "difference_forest":
+        norm_df = extract_normalisation_table(tables["medication_contrast"], pcfg["schemes"])
+        draw_difference_forest_panel(fig, gs[0, 0], pcfg, norm_df)
+    elif ptype == "transfer_forest":
+        tr_df = extract_transfer_table(
+            tables["medication_contrast"],
+            block=str(pcfg.get("transfer_block", "cross_drug")),
+            schemes=pcfg["schemes"],
+        )
+        draw_transfer_forest_panel(fig, gs[0, 0], pcfg, tr_df)
     else:
         raise ValueError(f"Unknown panel type: {ptype!r}")
 
@@ -336,6 +427,7 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
         )
     )
     panels = []
+    match_schemes = labels.get("matching_schemes") or {}
     for raw_p in raw["panels"]:
         p = dict(raw_p)
         if "scopes" in p:
@@ -344,7 +436,13 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
                 for s in p["scopes"]
             ]
         if p["type"] == "score":
-            p |= {"series_labels": series_labels, "legend_labels": labels["legend_labels"]}
+            p |= {
+                "series_labels": series_labels,
+                "legend_labels": labels["legend_labels"],
+                "scope_short": labels.get("scope_short", {}),
+            }
+        elif p["type"] in ("difference_forest", "transfer_forest") and "scheme_keys" in p:
+            p["schemes"] = [{"key": str(k), **match_schemes[str(k)]} for k in p["scheme_keys"]]
         panels.append(p)
     outputs = out_raw | {
         "output_dir": out_dir,
