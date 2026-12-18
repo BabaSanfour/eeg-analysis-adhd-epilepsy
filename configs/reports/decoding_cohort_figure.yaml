@@ -29,8 +29,6 @@ outputs:
   numbers_csv: "figures/decoding_cohort_summary_numbers.csv"
   numbers_format: "standard"
   max_dropped_rows: 0
-  write_fair_twin: false
-  fair_twin_stem: "decoding_cohort_fair"
 
 panels:
   - id: "a"

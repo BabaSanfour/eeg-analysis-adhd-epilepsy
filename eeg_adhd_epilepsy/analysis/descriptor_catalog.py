@@ -149,8 +149,6 @@ def load_descriptor_label_maps(
     df = build_descriptor_catalog(descriptors_yaml, catalog_cfg=catalog_cfg, labels=labels)
     if df["code_name"].duplicated().any():
         raise ValueError("Duplicate descriptor key(s) in 'code_name'.")
-    if df.groupby("subfamily_code")["subfamily_label"].nunique().gt(1).any():
-        raise ValueError("Inconsistent subfamily_label for subfamily_code.")
     return (
         dict(zip(df["code_name"].astype(str), df["winning_plain_name"].astype(str), strict=True)),
         dict(zip(df["subfamily_code"].astype(str), df["subfamily_label"].astype(str), strict=True)),

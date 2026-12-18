@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pandas as pd
 import pytest
+from coco_pipe.descriptors import save_descriptor_table
 from coco_pipe.io import write_json
 
 from eeg_adhd_epilepsy.analysis import cohort_summary as cs
@@ -14,7 +13,6 @@ from eeg_adhd_epilepsy.reports import decoding_tables as dt
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
-_CFG = Path(__file__).resolve().parents[2] / "configs"
 _COLS = (
     "patient_group_id study_id age age_group sex adhd epilepsy asm_resistant autism "
     "psychostimulant psychostimulant_category first_eeg"
@@ -22,7 +20,8 @@ _COLS = (
 
 
 @pytest.mark.unit
-def test_cohort_catalog_and_table_builders_contracts(tmp_path):
+def test_cohort_catalog_and_table_builders_contracts(tmp_path, request):
+    cfg_dir = request.config.rootpath / "configs"
     specs = [
         (10.0, "9-12", "F", 1, 1, "methylphenidate"),
         (11.0, "9-12", "M", 1, 1, "lisdexamfetamine"),
@@ -50,13 +49,13 @@ def test_cohort_catalog_and_table_builders_contracts(tmp_path):
     assert set(agg["groups"]) == set(cs.ALL_GROUPS) and agg["groups"]["analysed"]["n_children"] == 5
     agg_p = write_json(tmp_path / "cohort_aggregates.json", agg)
 
-    labels_y, desc_y = _CFG / "reports/decoding_labels.yaml", _CFG / "descriptors.yaml"
-    c_cfg = load_yaml_config(_CFG / "reports/decoding_cohort_table.yaml")
+    labels_y, desc_y = cfg_dir / "reports/decoding_labels.yaml", cfg_dir / "descriptors.yaml"
+    c_cfg = load_yaml_config(cfg_dir / "reports/decoding_cohort_table.yaml")
     c_cfg["paths"] = {"cohort_aggregates": agg_p, "labels": labels_y}
     df1, tex1 = dt.build_cohort_characteristics_table(c_cfg)
     assert int(df1.loc[0, "all_n"]) == 10 and r"\begin{tabular*}" in tex1
 
-    cat_cfg = load_yaml_config(_CFG / "reports/descriptor_catalog_table.yaml")
+    cat_cfg = load_yaml_config(cfg_dir / "reports/descriptor_catalog_table.yaml")
     cat_cfg["paths"] = {"descriptors_yaml": desc_y, "labels": labels_y}
     df2, tex2 = dt.build_descriptor_catalog_table(cat_cfg)
     assert (
@@ -75,7 +74,7 @@ def test_cohort_catalog_and_table_builders_contracts(tmp_path):
         {**b, "matched": False, "kind": "metadata", "above_chance": False, "best_analysis": ""},
     ]
     ch_p = write_table(pd.DataFrame(ch_rows), tmp_path / "chance.parquet")
-    w_cfg = load_yaml_config(_CFG / "reports/decoding_winners_table.yaml")
+    w_cfg = load_yaml_config(cfg_dir / "reports/decoding_winners_table.yaml")
     w_cfg |= {"target": "t1", "group_keys": ["all"], "scope_keys": ["EC_baseline"]}
     w_cfg["analyses"] = [
         {"series": "matched_eeg", "matched": True, "kind": "descriptors"},
@@ -84,7 +83,7 @@ def test_cohort_catalog_and_table_builders_contracts(tmp_path):
     w_cfg["paths"] = {
         "chance_summary": ch_p,
         "descriptors_yaml": desc_y,
-        "descriptor_catalog_table": _CFG / "reports/descriptor_catalog_table.yaml",
+        "descriptor_catalog_table": cfg_dir / "reports/descriptor_catalog_table.yaml",
         "labels": labels_y,
     }
     df3, tex3 = dt.build_decoding_winners_table(w_cfg)
@@ -92,7 +91,7 @@ def test_cohort_catalog_and_table_builders_contracts(tmp_path):
     c_p, t_p = dt.main(
         [
             "--config",
-            str(_CFG / "reports/decoding_cohort_table.yaml"),
+            str(cfg_dir / "reports/decoding_cohort_table.yaml"),
             "--derived-dir",
             str(tmp_path),
             "--output-dir",
@@ -100,3 +99,54 @@ def test_cohort_catalog_and_table_builders_contracts(tmp_path):
         ]
     )
     assert c_p.is_file() and t_p.is_file()
+
+
+@pytest.mark.unit
+def test_usable_subjects_uses_repository_loader_and_unit_qc(tmp_path, request):
+    cfg_dir = request.config.rootpath / "configs"
+    cls_cfg = load_yaml_config(cfg_dir / "analyses/decoding/classical.yaml")
+    bids = pd.DataFrame(
+        [
+            {
+                "participant_id": f"sub-{i:04d}",
+                "patient_group_id": i,
+                "adhd": i % 2,
+                "age": 10.0,
+                "age_group": "9-12",
+                "sex": "F",
+                "epilepsy": 0,
+                "asm_resistant": 0,
+                "autism": 0,
+                "psychostimulant": i % 2,
+                "psychostimulant_category": "methylphenidate" if i % 2 else "no psychostimulant",
+                "first_eeg": 1,
+            }
+            for i in range(1, 13)
+        ]
+    )
+    p_tsv = write_table(bids, tmp_path / "participants.tsv")
+    feat_rows = []
+    for cond in ("EC_baseline", "EO_baseline"):
+        for i in range(1, 13):
+            val = 100.0 if (cond == "EC_baseline" and i == 12) else float(i) * 0.1
+            feat_rows.append(
+                {
+                    "subject": f"sub-{i:04d}",
+                    "session": "01",
+                    "condition": cond,
+                    "location_statistic": "mean",
+                    "band_abs_alpha_ch-Fz": val,
+                    "band_abs_beta_ch-Fz": val + 0.5,
+                }
+            )
+    feat_p = tmp_path / "features.parquet"
+    save_descriptor_table(
+        pd.DataFrame(feat_rows),
+        feat_p,
+        feature_columns=["band_abs_alpha_ch-Fz", "band_abs_beta_ch-Fz"],
+    )
+    ec_s, eo_s = cs.usable_subjects_from_features(
+        feat_p, participants_tsv=p_tsv, classical_config=cls_cfg
+    )
+    assert len(eo_s) == 12
+    assert "0012" not in ec_s and len(ec_s) == 11

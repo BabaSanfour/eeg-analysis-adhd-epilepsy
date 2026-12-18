@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from coco_pipe.decoding import aggregate_predictions_for_inference, rank_average
-from coco_pipe.decoding._diagnostics import proba_columns
+from coco_pipe.decoding import aggregate_predictions_for_inference, proba_columns, rank_average
 from scipy.stats import rankdata
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 

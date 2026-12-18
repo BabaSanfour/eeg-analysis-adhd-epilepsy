@@ -1,4 +1,4 @@
-"""Child-level decoding summaries, chance bands, five-part fair scores, and figure inputs."""
+"""Child-level decoding summaries, chance bands, and figure inputs."""
 
 from __future__ import annotations
 
@@ -10,13 +10,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
-from coco_pipe.decoding import safe_group_n_splits
-from coco_pipe.decoding._diagnostics import proba_columns
+from coco_pipe.decoding import proba_columns
 from coco_pipe.io import read_json, read_table, save_npz, write_json
 from coco_pipe.utils import permute_labels_within_strata, resolve_n_jobs, run_task_batch
 from scipy.stats import rankdata
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import StratifiedGroupKFold
 
 from eeg_adhd_epilepsy.analysis.cohort_summary import (
     select_bids_cohort_ids,
@@ -50,7 +48,6 @@ __all__ = [
     "classify_guessing_position",
     "drop_incomplete_pairs",
     "eval_log_interp_bounds",
-    "five_part_fair_score",
     "guessing_bounds_auc",
     "highest_score_over_analyses",
     "summarize_binary_cutoff_accuracy",
@@ -306,60 +303,6 @@ def chance_band_for_highest_auc(
     }
 
 
-def _oof_auc(arr: np.ndarray, y: np.ndarray, groups: np.ndarray, n_parts: int, seed: int) -> float:
-    n_sp = safe_group_n_splits(y, groups, requested=n_parts, stratified=True)
-    cv = StratifiedGroupKFold(n_splits=n_sp, shuffle=True, random_state=seed)
-    oof = np.full((len(y), arr.shape[2]) if arr.ndim == 3 else (len(y),), np.nan, dtype=np.float64)
-    for tr, te in cv.split(np.zeros(len(y)), y, groups):
-        tr_arr = arr[:, tr] if arr.ndim == 2 else arr[:, tr, :]
-        oof[te] = arr[int(np.nanargmax(_matrix_aucs(tr_arr, y[tr]))), te]
-    if arr.ndim == 3:
-        ok = np.all(np.isfinite(oof), axis=1)
-        p = oof[ok]
-        return float(
-            roc_auc_score(
-                y[ok], p / p.sum(axis=1, keepdims=True), multi_class="ovr", average="macro"
-            )
-        )
-    return float(ranked_auc(oof, y))
-
-
-def five_part_fair_score(
-    scores: xr.DataArray,
-    *,
-    n_parts: int = 5,
-    n_repeats: int = 200,
-    n_bootstrap: int = 200,
-    seed: int = 0,
-) -> dict[str, float]:
-    """k-part out-of-fold selection AUC and unit-level bootstrap 95% CI."""
-    has_pair = MATCH_PAIR_COL in scores.coords
-    data = drop_incomplete_pairs(scores) if has_pair else scores
-    arr, y = data.to_numpy(), np.asarray(data.coords["y"], dtype=np.int8)
-    groups = np.asarray(data.coords[MATCH_PAIR_COL]) if has_pair else np.arange(len(y))
-    rng = np.random.default_rng(seed)
-    rep = [_oof_auc(arr, y, groups, n_parts, int(rng.integers(0, 2**31))) for _ in range(n_repeats)]
-    g_idx = [np.flatnonzero(groups == g) for g in np.unique(groups)]
-    boot = np.full(n_bootstrap, np.nan, dtype=np.float64)
-    for b in range(n_bootstrap):
-        idx = np.concatenate([g_idx[p] for p in rng.integers(0, len(g_idx), size=len(g_idx))])
-        classes = np.unique(y[idx])
-        if (
-            len(classes) >= 2
-            and min(len(np.unique(groups[idx][y[idx] == c])) for c in classes) >= 2
-        ):
-            boot[b] = _oof_auc(
-                arr[:, idx], y[idx], groups[idx], n_parts, int(rng.integers(0, 2**31))
-            )
-    valid = boot[np.isfinite(boot)]
-    lo, hi = np.percentile(valid, [2.5, 97.5]) if len(valid) else (np.nan, np.nan)
-    return {
-        "fair_auc": float(np.nanmean(rep)),
-        "fair_ci95_low": float(lo),
-        "fair_ci95_high": float(hi),
-    }
-
-
 def summarize_histogram_group(
     labels: np.ndarray, scores: np.ndarray, *, non_adhd_quantile: float = 0.80
 ) -> dict[str, float | int]:
@@ -391,13 +334,10 @@ def summarize_binary_cutoff_accuracy(
     y_a, s_a = np.asarray(y, int), np.asarray(scores, float)
     ok = np.isfinite(s_a) & np.isin(y_a, [0, 1])
     y_ok, s_ok = y_a[ok], s_a[ok]
-    if not (np.any(y_ok == 1) and np.any(y_ok == 0)):
-        raise ValueError("summarize_binary_cutoff_accuracy requires both classes.")
     pred = (s_ok >= threshold).astype(int)
-    sens, spec = (
-        100.0 * float(np.mean(pred[y_ok == 1] == 1)),
-        100.0 * float(np.mean(pred[y_ok == 0] == 0)),
-    )
+    pos_m, neg_m = y_ok == 1, y_ok == 0
+    sens = 100.0 * int(np.sum(pred[pos_m] == 1)) / int(np.sum(pos_m))
+    spec = 100.0 * int(np.sum(pred[neg_m] == 0)) / int(np.sum(neg_m))
     lo = hi = float("nan")
     if n_bootstrap > 0:
         uids = np.asarray(groups)[ok] if groups is not None else np.arange(len(y_ok))
@@ -422,7 +362,7 @@ def summarize_binary_cutoff_accuracy(
 
 
 def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
-    """Highest AUC, chance band, best-row counts, cutoff balanced accuracy, and fair score."""
+    """Highest AUC, chance band, best-row counts, and cutoff balanced accuracy."""
     npz_path = Path(task["npz_path"])
     with np.load(npz_path) as loaded:
         coords: dict[str, Any] = {"y": ("child", np.asarray(loaded["y"], dtype=np.int8))}
@@ -462,13 +402,6 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
 
     seed = int(task["seed"])
     chance = chance_band_for_highest_auc(data, n_shuffles=int(task["n_shuffles"]), seed=seed)
-    fair = five_part_fair_score(
-        data,
-        n_parts=int(task["n_parts"]),
-        n_repeats=int(task["n_repeats"]),
-        n_bootstrap=int(task["n_bootstrap"]),
-        seed=seed,
-    )
     b_i = chance["best_index"]
     best, b_row = meta_k.iloc[b_i], data.to_numpy()[b_i]
     fin = np.isfinite(b_row) if b_row.ndim == 1 else np.all(np.isfinite(b_row), axis=-1)
@@ -493,7 +426,7 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
     out |= {"counts_label": cnt_lbl, "highest_auc": chance["highest_auc"]}
     out |= {"chance_p95": chance["chance_p95"], "p_highest": chance["p_value"]}
     out |= {"above_chance": chance["above_chance"], "best_analysis": analysis_key(best)}
-    return out | cutoff | fair
+    return out | cutoff
 
 
 def _covariate_block(frame: pd.DataFrame) -> dict[str, int]:
@@ -643,13 +576,22 @@ def build_cohort_counts(
     for col in ("adhd", "epilepsy", "autism", "asm_resistant"):
         sub[col] = pd.to_numeric(sub[col]).astype(int)
     if "adhd_med" in sub.columns:
-        sub["adhd_med"] = sub["adhd_med"].astype(str).str.strip().str.lower()
+        raw_med = sub["adhd_med"]
+        med_s = raw_med.astype(str).str.strip().str.lower()
+        if raw_med.isna().any() or med_s.eq("").any():
+            raise ValueError("Missing or empty adhd_med values in participants table.")
+        sub["adhd_med"] = med_s
     else:
-        med = sub["psychostimulant_category"].astype(str).str.strip().str.lower()
+        cat_raw = sub["psychostimulant_category"]
+        med = cat_raw.astype(str).str.strip().str.lower()
         on_s = pd.to_numeric(sub["psychostimulant"]).astype(int)
-        sub["adhd_med"] = np.where(
-            on_s == 1, np.where(med == "no psychostimulant", "other", med), "none"
-        )
+        bad = (on_s == 1) & (cat_raw.isna() | med.isin({"", "no psychostimulant"}))
+        if bad.any():
+            raise ValueError(
+                f"{int(bad.sum())} stimulant-medicated child(ren) have missing or "
+                "'no psychostimulant' category."
+            )
+        sub["adhd_med"] = np.where(on_s == 1, med, "none")
 
     grp_cols = ["adhd", "epilepsy", "autism", "adhd_med"]
     upset = (
@@ -771,10 +713,7 @@ def build_decoding_figure_inputs(
     cov = float(summary_cfg["coverage_fraction"])
     unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
     base_task = {
-        **{
-            k: int(summary_cfg[k])
-            for k in ("n_parts", "n_repeats", "n_bootstrap", "ba_n_bootstrap", "max_dropped_rows")
-        },
+        **{k: int(summary_cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
         "coverage_fraction": cov,
     }
 
@@ -855,8 +794,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         ps.add_argument(f, type=Path, required=True)
     for f in ("--shard-idx", "--n-shards", "--n-jobs"):
         ps.add_argument(f, type=int, required=True)
-    for k in ("n_shuffles", "n_repeats", "n_bootstrap"):
-        ps.add_argument(f"--{k.replace('_', '-')}", type=int, default=None)
+    ps.add_argument("--n-shuffles", type=int, default=None)
     ps.add_argument("--coverage-fraction", type=float, default=None)
 
     pf = sub.add_parser("figure-inputs")
@@ -873,11 +811,8 @@ def main(argv: Sequence[str] | None = None) -> Path:
     if a.command == "shard":
         unbal = {str(t) for t in cfg["unbalanced_pair_targets"]}
         base = {
-            **{k: int(cfg[k]) for k in ("n_parts", "ba_n_bootstrap", "max_dropped_rows")},
-            **{
-                k: int(cfg[k] if getattr(a, k) is None else getattr(a, k))
-                for k in ("n_shuffles", "n_repeats", "n_bootstrap")
-            },
+            **{k: int(cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
+            "n_shuffles": int(cfg["n_shuffles"] if a.n_shuffles is None else a.n_shuffles),
             "coverage_fraction": float(
                 cfg["coverage_fraction"] if a.coverage_fraction is None else a.coverage_fraction
             ),
@@ -910,9 +845,13 @@ def main(argv: Sequence[str] | None = None) -> Path:
     raw_tot = int(
         read_json(Path(a.cohort_aggregates).expanduser())["dataset_totals"]["raw_unique_children"]
     )
-    ec_s, eo_s = usable_subjects_from_features(a.recording_features)
+    p_tsv = Path(a.participants_tsv).expanduser()
+    cls_cfg = load_yaml_config(Path(a.classical_config).expanduser().resolve())
+    ec_s, eo_s = usable_subjects_from_features(
+        a.recording_features, participants_tsv=p_tsv, classical_config=cls_cfg
+    )
     ana_ids, coh_ids = select_bids_cohort_ids(
-        read_participants(Path(a.participants_tsv).expanduser()), ec_subjects=ec_s, eo_subjects=eo_s
+        read_participants(p_tsv), ec_subjects=ec_s, eo_subjects=eo_s
     )
     w_n, r_n = (
         len(descriptor_feature_columns(read_table(fp, drop_all_empty=False).columns))

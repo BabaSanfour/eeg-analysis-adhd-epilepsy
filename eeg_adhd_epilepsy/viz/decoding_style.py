@@ -6,6 +6,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
+import matplotlib.lines as mlines
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
@@ -37,6 +38,7 @@ __all__ = [
     "resolve_color",
     "resolve_font_sizes",
     "draw_bottom_legend",
+    "draw_cloud_legend",
 ]
 
 MM_PER_INCH, PANEL_TITLE_PAD_PT = 25.4, 4.5
@@ -71,7 +73,10 @@ _NAMED_COLORS = {
     "covariates": COL_GREY,
     "slate": COL_SLATE,
     "mid_grey": COL_MID_GREY,
+    "cloud_inside": COL_CLOUD_INSIDE,
     "cloud_other": COL_MID_GREY,
+    "guess_curve": COL_GUESS_CURVE,
+    "ink": INK,
     "between_curves": COL_BETWEEN_CURVES,
 }
 PAPER_RC = {
@@ -218,3 +223,83 @@ def draw_bottom_legend(fig: Figure, legend_cfg: Mapping[str, Any], width_mm: flo
         ax.text(x + dd + dg, y_fig, lbl, **tk)
         x += dd + dg + w + ig
     return x - ig
+
+
+def draw_cloud_legend(fig: Figure, legend_cfg: Mapping[str, Any]) -> None:
+    """Draw a two-part cloud legend box (summary items + optional multi-column colour grid)."""
+    l_x, r_x, t_y, b_y = (float(v) for v in legend_cfg["box"])
+    ax = fig.add_axes((l_x, b_y, r_x - l_x, t_y - b_y), frameon=False)
+    ax.axis("off")
+    ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
+    h_top = []
+    for it in legend_cfg["top_items"]:
+        col, lbl, kind = resolve_color(str(it["color"])), str(it["label"]), str(it["kind"])
+        if kind == "line":
+            h_top.append(mlines.Line2D([], [], ls="--", lw=0.80, color=col, label=lbl))
+        elif kind == "ring":
+            h_top.append(
+                mlines.Line2D(
+                    [], [], marker="o", ls="None", ms=3.6, mfc=SURFACE, mec=col, mew=0.75, label=lbl
+                )
+            )
+        else:
+            h_top.append(
+                mlines.Line2D([], [], marker="o", ls="None", ms=3.4, mfc=col, mec="none", label=lbl)
+            )
+    leg_kw: dict[str, Any] = {
+        "loc": "upper left",
+        "frameon": False,
+        "fontsize": font_pt("legend"),
+        "handlelength": 1.15,
+        "handletextpad": 0.45,
+        "borderpad": 0.0,
+        "borderaxespad": 0.0,
+        "labelcolor": INK_SEC,
+    }
+    l1 = ax.legend(
+        handles=h_top,
+        bbox_to_anchor=(0.0, 1.0),
+        ncol=1,
+        labelspacing=float(legend_cfg.get("top_labelspacing", 0.22)),
+        **leg_kw,
+    )
+    ax.add_artist(l1)
+    head_y = float(legend_cfg.get("heading_y", 0.50))
+    ax.text(
+        0.0,
+        head_y,
+        str(legend_cfg["group_heading"]),
+        fontsize=font_pt("base"),
+        fontweight="bold",
+        color=INK,
+        ha="left",
+        va="top",
+        clip_on=False,
+    )
+    items = list(legend_cfg["group_items"])
+    ncol = int(legend_cfg.get("group_ncol", 1))
+    nrow = (len(items) + ncol - 1) // ncol
+    ordered = [
+        items[r * ncol + c] for c in range(ncol) for r in range(nrow) if r * ncol + c < len(items)
+    ]
+    h_cols = [
+        mlines.Line2D(
+            [],
+            [],
+            marker="o",
+            ls="None",
+            ms=3.5,
+            mfc=resolve_color(str(it["color"])),
+            mec="none",
+            label=str(it["label"]),
+        )
+        for it in ordered
+    ]
+    ax.legend(
+        handles=h_cols,
+        bbox_to_anchor=(0.0, float(legend_cfg.get("group_y", head_y - 0.14))),
+        ncol=ncol,
+        labelspacing=float(legend_cfg.get("group_labelspacing", 0.22)),
+        columnspacing=float(legend_cfg.get("group_columnspacing", 1.10)),
+        **leg_kw,
+    )

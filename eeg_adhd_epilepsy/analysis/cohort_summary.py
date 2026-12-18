@@ -11,7 +11,8 @@ import numpy as np
 import pandas as pd
 from coco_pipe.io import read_json, read_table, write_json
 
-from eeg_adhd_epilepsy.analysis.dataset import descriptor_feature_columns
+from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
+from eeg_adhd_epilepsy.analysis.utils.decoding import load_condition_scope
 from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
 from eeg_adhd_epilepsy.metadata.cohort import (
     DROP_REASON_TO_EXCLUSION_GROUP,
@@ -21,6 +22,7 @@ from eeg_adhd_epilepsy.metadata.cohort import (
     summarize_medications,
 )
 from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = (
     "ALL_GROUPS ANALYSED_GROUPS EXCLUDED_GROUPS STIMULANT_SUBGROUPS build_cohort_aggregates "
@@ -48,18 +50,39 @@ _TOTAL_KEYS = (
 ).split()
 
 
-def usable_subjects_from_features(features_parquet: Path) -> tuple[set[str], set[str]]:
-    """Return bare BIDS subject IDs with usable EC and EO descriptor rows."""
-    path = Path(features_parquet).expanduser()
-    df = read_table(path, drop_all_empty=False)
-    fcols = descriptor_feature_columns(df.columns)
-    if not fcols:
-        raise ValueError(f"No descriptor feature columns found in {path}.")
-    u = df.loc[df[fcols].notna().any(axis=1)]
-    return (
-        {bids_subject(s) for s in u.loc[u["condition"] == "EC_baseline", "subject"]},
-        {bids_subject(s) for s in u.loc[u["condition"] == "EO_baseline", "subject"]},
-    )
+def usable_subjects_from_features(
+    features_parquet: Path,
+    *,
+    participants_tsv: Path,
+    classical_config: Mapping[str, Any] | None = None,
+) -> tuple[set[str], set[str]]:
+    """Return bare BIDS subject IDs surviving ``load_condition_scope`` and ``apply_unit_qc``."""
+    p_path = Path(participants_tsv).expanduser()
+    group_col = patient_id_col(read_participants(p_path))
+    cfg: dict[str, Any] = {
+        **(dict(classical_config) if classical_config is not None else {}),
+        "input_mode": "descriptors",
+        "descriptor_table_path": str(Path(features_parquet).expanduser()),
+        "metadata": str(p_path),
+        "bids_root": str(p_path.parent),
+        "dataset_name": "cohort_summary",
+        "subject_col": "subject",
+        "session_col": "session",
+        "group_col": group_col,
+        "representation": "recording",
+    }
+    eval_spec = {
+        "name": "usable_rest",
+        "target_col": "adhd",
+        "group_col": group_col,
+        "positive_class": "1",
+    }
+    res: list[set[str]] = []
+    for cond in ("EC_baseline", "EO_baseline"):
+        container, _, _ = load_condition_scope(cfg, cond, eval_spec)
+        kept, _ = apply_unit_qc(container, container, cfg)
+        res.append({bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str)})
+    return res[0], res[1]
 
 
 def _classify_bids_child_pool(bids_rows: pd.DataFrame) -> tuple[str, pd.DataFrame, bool, bool]:
@@ -129,6 +152,7 @@ def build_cohort_aggregates(
     participants_tsv: Path | None = None,
     bids_root: Path | None = None,
     recording_features_parquet: Path | None = None,
+    classical_config_yaml: Path | None = None,
     ec_subjects: Sequence[str] | None = None,
     eo_subjects: Sequence[str] | None = None,
 ) -> dict[str, Any]:
@@ -137,8 +161,17 @@ def build_cohort_aggregates(
     rem_df = pd.DataFrame(read_json(Path(removed_json).expanduser())["removed_rows"])
     p_path = Path(participants_tsv) if participants_tsv else Path(bids_root) / "participants.tsv"  # type: ignore[arg-type]
     bids_df = read_participants(p_path)
+    cls_cfg = (
+        load_yaml_config(Path(classical_config_yaml).expanduser().resolve())
+        if classical_config_yaml is not None
+        else None
+    )
     ec_s, eo_s = (
-        usable_subjects_from_features(Path(recording_features_parquet))  # type: ignore[arg-type]
+        usable_subjects_from_features(
+            Path(recording_features_parquet),  # type: ignore[arg-type]
+            participants_tsv=p_path,
+            classical_config=cls_cfg,
+        )
         if (ec_subjects is None or eo_subjects is None)
         else ({bids_subject(s) for s in ec_subjects}, {bids_subject(s) for s in eo_subjects})
     )
@@ -164,9 +197,7 @@ def build_cohort_aggregates(
         adhd_v = set(raw_rows["adhd"].dropna().astype(int))
         stim_sub, h_ec, h_eo = None, False, False
         if b_rows is None or b_rows.empty:
-            reason = next((r for r in DROP_REASON_TO_EXCLUSION_GROUP if r in reasons), None)
-            if reason is None:
-                raise ValueError("Child absent from BIDS participants.tsv has no drop reason.")
+            reason = next((r for r in DROP_REASON_TO_EXCLUSION_GROUP if r in reasons), "")
             gk, pool = DROP_REASON_TO_EXCLUSION_GROUP[reason], raw_rows
         else:
             gk, pool, h_ec, h_eo = _classify_bids_child_pool(b_rows)
@@ -235,7 +266,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
     p = argparse.ArgumentParser(description="Build zero-ID cohort characteristics JSON.")
     for f in ("--patients-metadata", "--removed-json", "--recording-features", "--output"):
         p.add_argument(f, type=Path, required=True)
-    for f in ("--participants-tsv", "--bids-root"):
+    for f in ("--participants-tsv", "--bids-root", "--classical-config"):
         p.add_argument(f, type=Path, default=None)
     a = p.parse_args(argv)
     if a.participants_tsv is None and a.bids_root is None:
@@ -246,6 +277,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         participants_tsv=a.participants_tsv,
         bids_root=a.bids_root,
         recording_features_parquet=a.recording_features,
+        classical_config_yaml=a.classical_config,
     )
     return write_json(Path(a.output).expanduser().resolve(), res)
 

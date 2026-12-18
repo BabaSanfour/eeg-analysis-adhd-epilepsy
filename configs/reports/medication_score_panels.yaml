@@ -12,7 +12,6 @@ outputs:
   output_dir: "figures"
   figure_stem: "medication_score_panels"
   numbers_csv: "figures/medication_score_panels_numbers.csv"
-  write_fair_twin: false
 
 panels:
   - id: "b"

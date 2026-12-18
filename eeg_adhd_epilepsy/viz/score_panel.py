@@ -45,7 +45,6 @@ _MARKERS: dict[str, dict[str, Any]] = {
     "matched_eeg": {"marker": "o", "ls": "None", "ms": 3.9, "mew": 0.40},
     "unmatched_eeg": {"marker": "o", "ls": "None", "ms": 3.7, "mew": 0.90},
     "matching_variables_only": {"marker": "s", "ls": "None", "ms": 3.5, "mew": 0.35},
-    "fair": {"marker": "D", "ls": "None", "ms": 3.1, "mew": 0.75},
 }
 _CTR: dict[str, Any] = {"ha": "center", "va": "center"}
 _CHANCE_KW: dict[str, Any] = {
@@ -129,14 +128,13 @@ def _draw_header(
     subspec: SubplotSpec,
     panel_cfg: Mapping[str, Any],
     title_x: float,
-    *,
-    show_fair: bool,
 ) -> None:
     ax = fig.add_subplot(subspec)
     ax.axis("off")
     ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
     if panel_cfg.get("title"):
-        ax.set_title(str(panel_cfg["title"]), x=title_x)
+        pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
+        ax.set_title(str(panel_cfg["title"]), x=title_x, **pad_kw)
     if not bool(panel_cfg.get("show_legend", True)):
         return
 
@@ -164,17 +162,14 @@ def _draw_header(
     handles.append(
         mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=str(l_lbls["chance_95"]))
     )
-    if show_fair:
-        fair_kw = {**_style("fair", INK, ms=3.0), "ls": "-", "lw": 0.85, "color": INK}
-        handles.append(mlines.Line2D([], [], **fair_kw, label=str(l_lbls["fair_95"])))
     ax.legend(
         handles=handles,
         loc="upper left",
         bbox_to_anchor=(title_x, float(panel_cfg.get("legend_bbox_y", 0.34))),
         ncol=len(handles),
-        handlelength=1.0,
-        handletextpad=0.32,
-        columnspacing=1.0,
+        handlelength=float(panel_cfg.get("legend_handlelength", 1.0)),
+        handletextpad=float(panel_cfg.get("legend_handletextpad", 0.32)),
+        columnspacing=float(panel_cfg.get("legend_columnspacing", 1.0)),
         borderpad=0.0,
         borderaxespad=0.0,
         labelcolor=INK_SEC,
@@ -187,7 +182,6 @@ def _draw_point(
     entry: tuple[Any, ...],
     color: str,
     *,
-    show_fair: bool,
     color_dot_by_sig: bool,
 ) -> None:
     ax_p, ax_a, ax_n = axes
@@ -206,15 +200,6 @@ def _draw_point(
             lw=0.35,
             zorder=1.6,
         )
-    if show_fair and np.isfinite(f_auc := float(row.get("fair_auc", np.nan))):
-        f_col = COL_GREY if kind == "metadata" else color
-        lo, hi_ci = (
-            float(row.get("fair_ci95_low", np.nan)),
-            float(row.get("fair_ci95_high", np.nan)),
-        )
-        if np.isfinite(lo) and np.isfinite(hi_ci):
-            ax_p.plot([lo, hi_ci], [y, y], color=f_col, lw=0.85, zorder=3.0)
-        ax_p.plot(f_auc, y, **_style("fair", f_col), zorder=3.8)
     dot_col = color if (kind == "metadata" or not color_dot_by_sig or above) else INK_SEC
     z = 4.2 if kind == "metadata" else (4.6 if is_mat else 4.4)
     ax_p.plot(hi, y, **_style(s_name, dot_col), zorder=z)
@@ -243,8 +228,6 @@ def _draw_scope(
     x_cfg: tuple[float, float, list[float], list[str]],
     layout: tuple[list[float], tuple[float, float], list[tuple[float, str]], float],
     n_scopes: int,
-    *,
-    show_fair: bool,
 ) -> Axes:
     scope, scope_lbl = scope_pair
     x_lo, x_hi, xticks, xticklabels = x_cfg
@@ -268,7 +251,15 @@ def _draw_scope(
     for ax_t, hdr in ((ax_a, "AUC"), (ax_n, top_hdr)):
         ax_t.set(xlim=(0.0, 1.0), ylim=y_lim, xticks=[], yticks=[])
         ax_t.axis("off")
-        ax_t.text(0.50, 1.015, hdr, transform=ax_t.transAxes, **hdr_kw)
+        ax_t.annotate(
+            hdr,
+            xy=(0.50, 1.0),
+            xycoords="axes fraction",
+            xytext=(0.0, 4.0),
+            textcoords="offset points",
+            annotation_clip=False,
+            **{k: v for k, v in hdr_kw.items() if k != "clip_on"},
+        )
     for y_h, txt in inline_hdrs:
         ax_n.text(0.50, y_h, txt, **hdr_kw)
     ax_p.set(xlim=(x_lo, x_hi), ylim=y_lim, xticks=xticks)
@@ -293,7 +284,6 @@ def _draw_scope(
                 y_b + float(entry[0]),
                 entry,
                 col,
-                show_fair=show_fair,
                 color_dot_by_sig=dot_by_sig,
             )
     ax_p.set_xticklabels(xticklabels, color=INK)
@@ -333,8 +323,6 @@ def _compute_layout(
     rows: Sequence[Mapping[str, Any]],
     blocks: Sequence[Mapping[str, Any]],
     cells: Mapping[tuple[int, str], list[tuple[Any, ...]]],
-    *,
-    show_fair: bool,
 ) -> tuple[
     tuple[list[float], tuple[float, float], list[tuple[float, str]], float],
     tuple[float, float, list[float], list[str]],
@@ -363,12 +351,6 @@ def _compute_layout(
             vals.append(float(row["highest_auc"]))
             if kind == "descriptors" and np.isfinite(p95 := float(row["chance_p95"])):
                 vals.append(p95)
-            if show_fair:
-                vals.extend(
-                    float(v)
-                    for k in ("fair_auc", "fair_ci95_low", "fair_ci95_high")
-                    if np.isfinite(v := float(row.get(k, np.nan)))
-                )
     vmin, vmax = min(vals), max(vals)
 
     xlim_cfg = panel_cfg.get("xlim")
@@ -422,13 +404,11 @@ def draw_score_panel(
     chance_df: pd.DataFrame,
     *,
     title_x: float = 0.0,
-    show_fair: bool | None = None,
 ) -> None:
     """Draw a multi-column score panel directly from ``chance_df``."""
-    use_fair = bool(panel_cfg.get("show_fair", False)) if show_fair is None else show_fair
     rows, blocks = list(panel_cfg["rows"]), list(panel_cfg.get("blocks", ()))
     scopes, cells = resolve_score_panel_entries(panel_cfg, chance_df)
-    layout, x_cfg = _compute_layout(panel_cfg, rows, blocks, cells, show_fair=use_fair)
+    layout, x_cfg = _compute_layout(panel_cfg, rows, blocks, cells)
     def_hdr = 0.088 if len(rows) <= 4 else (0.072 if len(rows) <= 6 else 0.055)
     hdr_r = float(panel_cfg.get("header_ratio", def_hdr))
     outer = gridspec.GridSpecFromSubplotSpec(
@@ -438,7 +418,7 @@ def draw_score_panel(
         height_ratios=[hdr_r, 1.0 - hdr_r],
         hspace=float(panel_cfg.get("header_hspace", 0.16)),
     )
-    _draw_header(fig, outer[0, 0], panel_cfg, title_x, show_fair=use_fair)
+    _draw_header(fig, outer[0, 0], panel_cfg, title_x)
     gs_cols = gridspec.GridSpecFromSubplotSpec(
         1, len(scopes), subplot_spec=outer[1, 0], wspace=float(panel_cfg.get("scope_wspace", 0.11))
     )
@@ -454,7 +434,6 @@ def draw_score_panel(
             x_cfg,
             layout,
             len(scopes),
-            show_fair=use_fair,
         )
         first_ax = ax_p if c_idx == 0 else first_ax
     if blocks and first_ax is not None:

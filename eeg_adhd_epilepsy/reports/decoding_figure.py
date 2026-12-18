@@ -27,13 +27,14 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     MM_PER_INCH,
     SURFACE,
     draw_bottom_legend,
+    draw_cloud_legend,
     pub_style,
 )
 from eeg_adhd_epilepsy.viz.score_panel import draw_score_panel, resolve_score_panel_entries
 from eeg_adhd_epilepsy.viz.utils import save_fig
 from eeg_adhd_epilepsy.viz.workflow_panel import draw_workflow_panel
 
-__all__ = ["build_decoding_figure", "build_fair_score_figure", "load_figure_tables", "main"]
+__all__ = ["build_decoding_figure", "load_figure_tables", "main"]
 
 _PANEL_TABLES = {
     "cohort": ("cohort_counts",),
@@ -242,8 +243,6 @@ def _draw_panel(
     pcfg: Mapping[str, Any],
     tables: Mapping[str, Any],
     by_id: Mapping[str, Mapping[str, Any]],
-    *,
-    show_fair: bool | None = None,
 ) -> None:
     l_x, r_x, t_y, b_y = (float(v) for v in pcfg["box"])
     gs = gridspec.GridSpec(1, 1, figure=fig, left=l_x, right=r_x, top=t_y, bottom=b_y)
@@ -258,9 +257,7 @@ def _draw_panel(
     elif ptype == "workflow":
         draw_workflow_panel(fig.add_subplot(gs[0, 0]), pcfg, tables["schematic_counts"])
     elif ptype == "score":
-        draw_score_panel(
-            fig, gs[0, 0], pcfg, tables["chance_summary"], title_x=tx, show_fair=show_fair
-        )
+        draw_score_panel(fig, gs[0, 0], pcfg, tables["chance_summary"], title_x=tx)
     elif ptype == "histograms":
         draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
     elif ptype == "cloud":
@@ -305,6 +302,8 @@ def build_decoding_figure(
             _draw_panel(fig, pcfg, tables, by_id)
         if fcfg.get("bottom_legend") is not None:
             draw_bottom_legend(fig, fcfg["bottom_legend"], float(fcfg["width_mm"]))
+        if fcfg.get("cloud_legend") is not None:
+            draw_cloud_legend(fig, fcfg["cloud_legend"])
         pdf_p, png_p = _save_pair(
             fig, out["output_dir"], out["figure_stem"], pdf_dpi=pdf_dpi, png_dpi=png_dpi
         )
@@ -317,28 +316,6 @@ def build_decoding_figure(
     )
     write_table(nums[cols], csv_p)
     return pdf_p, png_p, csv_p
-
-
-def build_fair_score_figure(
-    config: Mapping[str, Any], tables: Mapping[str, Any]
-) -> tuple[Path, Path]:
-    """Render all score panels from ``config`` with five-part fair scores and 95% CIs enabled."""
-    panels = [p for p in config["panels"] if str(p["type"]) == "score"]
-    fcfg, out = config["figure"], config["outputs"]
-    w_in = float(fcfg["width_mm"]) / MM_PER_INCH
-    h_in = max(86.0, 26.0 + 12.0 * sum(len(p["rows"]) for p in panels)) / MM_PER_INCH
-    pdf_dpi, png_dpi = int(fcfg["pdf_dpi"]), int(fcfg["png_dpi"])
-    with pub_style(fcfg):
-        fig = plt.figure(figsize=(w_in, h_in), facecolor=SURFACE)
-        n = len(panels)
-        span = (0.90 - 0.12 - 0.08 * (n - 1)) / n
-        for i, pcfg in enumerate(panels):
-            top = 0.90 - i * (span + 0.08)
-            box = [float(pcfg["box"][0]), float(pcfg["box"][1]), top, top - span]
-            _draw_panel(fig, {**pcfg, "box": box}, tables, {}, show_fair=True)
-        return _save_pair(
-            fig, out["output_dir"], str(out["fair_twin_stem"]), pdf_dpi=pdf_dpi, png_dpi=png_dpi
-        )
 
 
 def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
@@ -358,7 +335,6 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
             else out_dir / f"{stem}_numbers.csv"
         )
     )
-    write_fair = bool(out_raw.get("write_fair_twin"))
     panels = []
     for raw_p in raw["panels"]:
         p = dict(raw_p)
@@ -375,8 +351,6 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
         "figure_stem": stem,
         "numbers_csv": nums_p,
         "reference_clouds": list(out_raw.get("reference_clouds") or ()),
-        "write_fair_twin": write_fair,
-        "fair_twin_stem": str(out_raw["fair_twin_stem"]) if write_fair else None,
     }
     cfg = {
         "paths": dict(paths),
@@ -386,10 +360,7 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
         "panels": panels,
     }
     tables = load_figure_tables(cfg)
-    res = build_decoding_figure(cfg, tables)
-    if write_fair:
-        build_fair_score_figure(cfg, tables)
-    return res
+    return build_decoding_figure(cfg, tables)
 
 
 def cli() -> None:

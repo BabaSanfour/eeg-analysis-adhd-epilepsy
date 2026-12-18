@@ -2,9 +2,6 @@
 
 coverage_fraction: 0.80
 n_shuffles: 1000
-n_parts: 5
-n_repeats: 200
-n_bootstrap: 200
 ba_n_bootstrap: 1000
 window_seconds: 10
 max_dropped_rows: 0

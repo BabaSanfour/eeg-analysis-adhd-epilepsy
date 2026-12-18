@@ -52,22 +52,26 @@ def write_text_atomic(path: str | Path, text: str) -> None:
         raise
 
 
+_TABLE_MODES: dict[str, tuple[str, str | None]] = {
+    ".parquet": ("wb", None),
+    ".csv": ("w", ","),
+    ".tsv": ("w", "\t"),
+}
+
+
 def write_table(df: pd.DataFrame, path: str | Path) -> Path:
     """Atomically write ``df`` to ``.parquet``, ``.csv``, or ``.tsv`` via sibling temp file."""
     destination = Path(path).expanduser()
+    mode, sep = _TABLE_MODES[destination.suffix.lower()]
     destination.parent.mkdir(parents=True, exist_ok=True)
-    suffix = destination.suffix.lower()
-    if suffix not in {".parquet", ".csv", ".tsv"}:
-        raise ValueError(f"Unsupported table suffix {suffix!r} for {destination}.")
     temporary = destination.with_name(f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
-        if suffix == ".parquet":
-            with os.fdopen(fd, "wb") as handle:
+        if sep is None:
+            with os.fdopen(fd, mode) as handle:
                 df.to_parquet(handle, index=False)
         else:
-            sep = "\t" if suffix == ".tsv" else ","
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            with os.fdopen(fd, mode, encoding="utf-8") as handle:
                 df.to_csv(handle, sep=sep, index=False)
         os.replace(temporary, destination)
     except BaseException:

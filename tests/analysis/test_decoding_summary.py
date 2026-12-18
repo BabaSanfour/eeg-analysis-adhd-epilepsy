@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import matplotlib.text as mtext
@@ -16,12 +15,12 @@ import yaml
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
     build_analysis_summaries,
+    build_cohort_counts,
     build_null_curves,
     build_score_matrix,
     chance_band_for_highest_auc,
     classify_curve_position,
     drop_incomplete_pairs,
-    five_part_fair_score,
     highest_score_over_analyses,
     summarize_binary_cutoff_accuracy,
     summarize_score_matrix,
@@ -35,7 +34,6 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     resolve_font_sizes,
 )
 
-_CFG = Path(__file__).resolve().parents[2] / "configs"
 _CH_COLS = (
     "cohort matched kind highest_auc chance_p95 p_highest above_chance n_pos_best n_neg_best"
 ).split()
@@ -78,9 +76,6 @@ def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
     task = {
         "npz_path": npz_p,
         "n_shuffles": 50,
-        "n_repeats": 5,
-        "n_bootstrap": 5,
-        "n_parts": 2,
         "ba_n_bootstrap": 5,
         "coverage_fraction": 0.80,
         "max_dropped_rows": 0,
@@ -142,16 +137,7 @@ def test_highest_score_respects_eighty_percent_coverage():
 
 
 @pytest.mark.unit
-def test_five_part_fair_score_and_multiclass_null_curves():
-    rng, n_pairs = np.random.default_rng(42), 20
-    labels = np.tile([0, 1], n_pairs).astype(np.int8)
-    arr = rng.normal(0.0, 1.0, size=(4, 2 * n_pairs))
-    arr[1] = labels * 2.0 + rng.normal(0.0, 0.5, size=2 * n_pairs)
-    coords = {"y": ("child", labels), MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_pairs), 2))}
-    da = xr.DataArray(arr, dims=("analysis", "child"), coords=coords)
-    fair = five_part_fair_score(da, n_parts=5, n_repeats=20, n_bootstrap=20, seed=3)
-    assert 0.5 < fair["fair_auc"] <= 1.0 and fair["fair_ci95_low"] <= fair["fair_ci95_high"]
-
+def test_multiclass_null_curves_and_cutoff_accuracy():
     fits = pd.DataFrame(
         [
             {
@@ -185,9 +171,31 @@ def test_five_part_fair_score_and_multiclass_null_curves():
     )
     assert ba["bal_acc_pct"] == pytest.approx(100.0)
 
+    p_bad_med = pd.DataFrame(
+        [
+            {
+                "patient_group_id": "1",
+                "adhd": 1,
+                "epilepsy": 0,
+                "autism": 0,
+                "asm_resistant": 0,
+                "sex": "F",
+                "age_group": "9-12",
+                "psychostimulant": 1,
+                "psychostimulant_category": "no psychostimulant",
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="no psychostimulant"):
+        build_cohort_counts(p_bad_med, raw_total=1, analysed_ids=["1"], cohort_ids=["1"])
+    p_na_med = p_bad_med.assign(adhd_med=[np.nan])
+    with pytest.raises(ValueError, match="adhd_med"):
+        build_cohort_counts(p_na_med, raw_total=1, analysed_ids=["1"], cohort_ids=["1"])
+
 
 @pytest.mark.unit
-def test_cli_smoke_render_four_row_score_panel(tmp_path):
+def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
+    cfg_dir = request.config.rootpath / "configs"
     specs = [
         ("c1", True, "descriptors", 0.62, 0.59, 0.01, True, 40, 40),
         ("c1", False, "descriptors", 0.64, 0.58, 0.005, True, 50, 60),
@@ -202,9 +210,6 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         search_variant="all",
         counts_label=lambda d: d["n_pos_best"].astype(str) + "/" + d["n_neg_best"].astype(str),
         n_children_best=lambda d: d["n_pos_best"] + d["n_neg_best"],
-        fair_auc=0.56,
-        fair_ci95_low=0.49,
-        fair_ci95_high=0.63,
     )
     chance_p = tmp_path / "c.parquet"
     chance.to_parquet(chance_p, index=False)
@@ -227,13 +232,11 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         "figure_stem": "smoke",
         "numbers_format": "standard",
         "max_dropped_rows": 0,
-        "write_fair_twin": True,
-        "fair_twin_stem": "smoke_fair",
     }
     cfg = {
         "paths": {
             "chance_summary": str(chance_p),
-            "labels": str(_CFG / "reports/decoding_labels.yaml"),
+            "labels": str(cfg_dir / "reports/decoding_labels.yaml"),
         },
         "figure": {"width_mm": 183.0, "height_mm": 90.0, "pdf_dpi": 400, "png_dpi": 300},
         "outputs": out,
@@ -242,13 +245,14 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
     cfg_p = tmp_path / "smoke.yaml"
     cfg_p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     pdf_p, png_p, csv_p = figure_cli_main(["--config", str(cfg_p)])
-    assert pdf_p.is_file() and png_p.is_file() and (tmp_path / "out" / "smoke_fair.png").is_file()
+    assert pdf_p.is_file() and png_p.is_file()
     out_df = pd.read_csv(csv_p)
     assert len(out_df) == 6 and set(out_df["panel"]) == {"c"}
 
 
 @pytest.mark.unit
-def test_config_driven_width_and_min_font_floor(tmp_path):
+def test_config_driven_width_and_min_font_floor(tmp_path, request):
+    cfg_dir = request.config.rootpath / "configs"
     sizes = resolve_font_sizes(
         {"min_font_pt": 7.0, "fonts": {"base": 6.0, "label": 7.2, "title": 8.5}}
     )
@@ -291,7 +295,7 @@ def test_config_driven_width_and_min_font_floor(tmp_path):
     cfg = {
         "paths": {
             "chance_summary": str(chance_p),
-            "labels": str(_CFG / "reports/decoding_labels.yaml"),
+            "labels": str(cfg_dir / "reports/decoding_labels.yaml"),
         },
         "figure": fcfg,
         "outputs": {
@@ -313,7 +317,7 @@ def test_config_driven_width_and_min_font_floor(tmp_path):
     w_mm = (float(m.group(3)) - float(m.group(1))) * 25.4 / 72.0
     assert w_mm == pytest.approx(170.0, abs=0.05)
 
-    lbl = yaml.safe_load((_CFG / "reports/decoding_labels.yaml").read_text())
+    lbl = yaml.safe_load((cfg_dir / "reports/decoding_labels.yaml").read_text())
     rpanel = {
         **panel,
         "series_labels": {k: v["figure_label"] for k, v in lbl["series"].items()},

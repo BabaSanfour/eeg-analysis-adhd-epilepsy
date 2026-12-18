@@ -25,5 +25,5 @@ series:
   unmatched_eeg: {figure_label: "EEG, not matched", table_label: "Not matched"}
   matching_variables_only: {figure_label: "Matching variables only", table_label: "Matching variables only"}
 
-legend_labels: {not_above_chance: "Not above chance", chance_95: "Chance (95%)", fair_95: "5-part fair (95% CI)"}
+legend_labels: {not_above_chance: "Not above chance", chance_95: "Chance (95%)"}
 histogram_matched: {matched: "matched", unmatched: "not matched"}
