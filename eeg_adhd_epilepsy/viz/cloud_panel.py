@@ -17,7 +17,6 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
 from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_CLOUD_INSIDE,
     COL_GUESS_CURVE,
-    COL_MID_GREY,
     COL_SLATE,
     INK,
     SURFACE,
@@ -88,7 +87,7 @@ def draw_cloud_panel(
             )
         )
 
-    cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg["marker_size"]), "clip_on": True}
+    cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg["marker_size"])}
     inside = desc.loc[desc["guessing_position"] == "inside"]
     if not inside.empty:
         ax.scatter(
@@ -103,23 +102,16 @@ def draw_cloud_panel(
         frac=1.0, random_state=int(panel_cfg["rng_seed"])
     )
     if not outside.empty:
-        cg: Mapping[str, Mapping[str, str]] = panel_cfg["cohort_groups"]
-        strict = bool(panel_cfg["strict_cohort_groups"])
+        cg: Mapping[str, str] = panel_cfg["cohort_groups"]
         c_list: list[str] = []
         for c_val in outside["cohort"]:
             cs = str(c_val)
             matched_col = next(
-                (
-                    resolve_color(str(s["color"]))
-                    for f, s in cg.items()
-                    if (cs.startswith(f) if prefixes else (f in cs))
-                ),
+                (resolve_color(str(col)) for pfx, col in cg.items() if cs.startswith(pfx)),
                 None,
             )
             if matched_col is None:
-                if strict:
-                    raise ValueError(f"Unclassified cohort in cloud panel: {cs!r}.")
-                matched_col = COL_MID_GREY
+                raise ValueError(f"Unclassified cohort in cloud panel: {cs!r}.")
             c_list.append(matched_col)
         ax.scatter(
             outside["n_children"],
@@ -142,8 +134,8 @@ def draw_cloud_panel(
         else guessing_bounds_auc(x_grid)
     )
     for g in (g_hi, g_lo):
-        ax.plot(x_grid, g, color=COL_GUESS_CURVE, lw=0.75, ls="--", clip_on=True, zorder=3.2)
-    ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", clip_on=True, zorder=3.0)
+        ax.plot(x_grid, g, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
+    ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", zorder=3.0)
     if chance_df is not None and peaks_cfg:
         inc_unm = bool(panel_cfg["include_unmatched_peaks"])
         for p_spec in peaks_cfg:
