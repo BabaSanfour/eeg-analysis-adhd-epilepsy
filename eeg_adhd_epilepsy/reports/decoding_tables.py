@@ -50,7 +50,7 @@ _WIN_COLS = [
 def build_cohort_characteristics_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
     """Build all-children cohort characteristics CSV DataFrame and LaTeX tabular body."""
     paths = config["paths"]
-    med = read_json(Path(paths["med_subgroups"])) if paths.get("med_subgroups") else None
+    med = read_json(Path(paths["med_subgroups"])) if paths["med_subgroups"] is not None else None
     groups = cs.normalize_cohort_aggregates(read_json(Path(paths["cohort_aggregates"])), med)[
         "groups"
     ]
@@ -117,11 +117,11 @@ def build_descriptor_catalog_table(config: Mapping[str, Any]) -> tuple[pd.DataFr
     """Build 46-descriptor CSV DataFrame and LaTeX tabular body."""
     paths = config["paths"]
     labels = load_yaml_config(Path(paths["labels"]))
-    fits_p = Path(paths["fits_parquet"]) if paths.get("fits_parquet") else None
+    fits_p = Path(paths["fits_parquet"]) if paths["fits_parquet"] is not None else None
     cat_df = dc.build_descriptor_catalog(
         Path(paths["descriptors_yaml"]), fits_parquet=fits_p, catalog_cfg=config, labels=labels
     )
-    if fits_p is None and paths.get("descriptor_catalog"):
+    if fits_p is None and paths["descriptor_catalog"] is not None:
         pre = read_table(Path(paths["descriptor_catalog"]), drop_all_empty=False)
         pre_c, cat_c = pre["code_name"].astype(str), cat_df["code_name"].astype(str)
         if pre_c.duplicated().any() or set(pre_c) != set(cat_c):
@@ -182,7 +182,7 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
         for k, g in ch_all.groupby(["cohort", "target", "scope", "matched", "kind"], sort=False)
     }
     ba_idx: dict[tuple[str, str, str], pd.Series] | None = None
-    if paths.get("balanced_accuracy"):
+    if paths["balanced_accuracy"] is not None:
         ba_idx = {}
         for _, r in read_table(Path(paths["balanced_accuracy"]), drop_all_empty=False).iterrows():
             key = (str(r["cohort"]), str(r["scope"]), str(r["series"]))

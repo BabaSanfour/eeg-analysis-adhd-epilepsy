@@ -3,7 +3,7 @@ table_type: "decoding_winners"
 parbox_width_mm: 18.0
 show_section_headers: true
 tabular_env: "tabular*"
-paths: {labels: "decoding_labels.yaml", chance_summary: "derived/medication_cross_scope_chance.parquet", descriptors_yaml: "../descriptors.yaml", descriptor_catalog_table: "descriptor_catalog_table.yaml"}
+paths: {labels: "decoding_labels.yaml", chance_summary: "derived/medication_cross_scope_chance.parquet", descriptors_yaml: "../descriptors.yaml", descriptor_catalog_table: "descriptor_catalog_table.yaml", balanced_accuracy: null}
 outputs: {output_dir: "tables", table_stem: "medication_winners_table"}
 
 tex_header: |-

@@ -57,12 +57,11 @@ def parse_report_cli(
     ddir = Path(a.derived_dir).expanduser().resolve() if a.derived_dir else None
     raw_p = dict(raw["paths"])
     for k, v in (s.split("=", 1) for s in a.path):
-        raw_p[k] = None if not v else ([v] if isinstance(raw["paths"].get(k), list) else v)
+        raw_p[k] = None if not v else ([v] if isinstance(raw["paths"][k], list) else v)
     res = lambda x: resolve_report_path(base, x, derived_dir=ddir)  # noqa: E731
     paths = {
-        k: ([res(x) for x in v] if isinstance(v, list) else res(v))
+        k: (None if v is None else ([res(x) for x in v] if isinstance(v, list) else res(v)))
         for k, v in raw_p.items()
-        if v is not None
     }
     out_dir = (
         Path(a.output_dir).expanduser().resolve()

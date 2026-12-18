@@ -24,6 +24,8 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
     cat_cfg["paths"] = {
         "descriptors_yaml": cfg / "descriptors.yaml",
         "labels": cfg / "reports/decoding_labels.yaml",
+        "fits_parquet": None,
+        "descriptor_catalog": None,
     }
     df, tex = build_descriptor_catalog_table(cat_cfg)
     assert len(df) == 46 and "Alpha power (log)" in tex

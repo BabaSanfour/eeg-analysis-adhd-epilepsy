@@ -67,6 +67,7 @@ def _children(seed=0, drug_shift=(0.3, 0.3)):
             x[0] += shift
             X.append(x)
     meta = pd.DataFrame(rows, index=[f"c{i:03d}" for i in range(len(rows))])
+    meta.attrs["n_children_two_labels"] = 0
     X = np.array(X)
     blocks = {
         "m_EO": pd.DataFrame(X + rng.normal(scale=0.5, size=X.shape), index=meta.index),
@@ -203,6 +204,7 @@ def test_matched_set_grouping_keeps_medication_covariate_floor_near_chance():
         for _ in range(count)
     ]
     meta = pd.DataFrame(rows, index=[f"c{i:03d}" for i in range(len(rows))])
+    meta.attrs["n_children_two_labels"] = 0
     ref, ctrl = meta[meta.group == "ref"], meta[meta.group == "ctrl"]
     plan = _plan(n_repeats=1, control_ratio=2)
     plan.config["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}

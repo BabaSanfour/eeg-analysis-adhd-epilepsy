@@ -12,6 +12,7 @@ paths:
   labels: "decoding_labels.yaml"
   descriptors_yaml: "../descriptors.yaml"
   descriptor_catalog: "derived/descriptor_catalog.csv"
+  fits_parquet: null
 
 outputs:
   output_dir: "tables"
