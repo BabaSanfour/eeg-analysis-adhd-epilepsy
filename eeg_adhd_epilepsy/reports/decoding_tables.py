@@ -269,7 +269,15 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                 lines.append(r"\midrule" if len(scopes) > 1 else r"\addlinespace[0.55pt]")
         if sec_idx < len(sections):
             lines.extend([r"\addlinespace[0.7pt]", r"\midrule"])
-    lines.extend([r"\bottomrule", rf"\end{{{tabular_env}}}", r"\endgroup", ""])
+    lines.extend(
+        [
+            r"\bottomrule",
+            rf"\end{{{tabular_env}}}",
+            r"\endgroup",
+            rf"\caption{{{config['caption']}}}",
+            "",
+        ]
+    )
     return pd.DataFrame(rows, columns=_WIN_COLS), "\n".join(lines)
 
 
