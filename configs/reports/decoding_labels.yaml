@@ -2,7 +2,8 @@
 
 families: {bands: "Frequency-band power & ratios", parametric: "Aperiodic & alpha peak", complexity: "Signal complexity & dynamics"}
 subfamilies: {log_abs: "Band power (log)", rel: "Relative band power", abs: "Band power (linear)", ratio: "Band power ratios", aperiodic: "Aperiodic background", peaks: "Alpha peak", fit_quality: "Spectrum fit quality", entropy: "Signal entropy", fractal_complexity: "Fractal & sequence complexity", signal_dynamics: "Waveform dynamics"}
-scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both eye states"}
+scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both eye states", best: ""}
+scope_short: {EC_baseline: "EC", EO_baseline: "EO", pooled: "both"}
 table_scopes: {EC_baseline: "Eyes closed", EO_baseline: "Eyes open", pooled: "Both"}
 cleaning: {base: "all windows, 1\u201345 Hz", baserejected: "artefacts removed, 1\u201345 Hz", base_30hz: "all windows, 1\u201330 Hz", baserejected_30hz: "artefacts removed, 1\u201330 Hz"}
 cleaning_short: {base: "all, 1\u201345 Hz", baserejected: "artefacts removed, 1\u201345 Hz", base_30hz: "all, 1\u201330 Hz", baserejected_30hz: "artefacts removed, 1\u201330 Hz"}
@@ -11,7 +12,7 @@ level_prefix: {epoch: "windows", recording: "recording"}
 kind: {flat: "all features", subfamily: "one feature group", sensor: "one electrode", descriptor: "one feature type"}
 model: {logreg: "logistic regression", random_forest: "random forest"}
 model_tex: {logreg: "logistic", random_forest: "random forest"}
-winning_name_overrides: {zero_crossings: "Zero-crossing rate"}
+winning_name_overrides: {}
 
 cohort_groups:
   all: {code: "01_all_subjects", cohort: "pooled_01_all_subjects_total", label: "All children", hist_label: "All children", tex_label: 'All\\children', color: "all"}
@@ -27,3 +28,24 @@ series:
 
 legend_labels: {not_above_chance: "Not above chance", chance_95: "Chance (95%)"}
 histogram_matched: {matched: "matched", unmatched: "not matched"}
+
+matching_schemes:
+  none: {label: "No matching", plot_label: "No matching"}
+  sex: {label: "Sex", plot_label: "Sex"}
+  age_group: {label: "Age group", plot_label: "Age group"}
+  autism: {label: "Autism", plot_label: "Autism"}
+  age_sex: {label: "Age group, sex", plot_label: "Age group, sex"}
+  autism_age_sex: {label: "Autism, age group, sex", plot_label: "Autism, age group, sex"}
+  epilepsy_asm: {label: "Epilepsy, drug-resistant epilepsy", plot_label: "Epilepsy, drug-resistant\nepilepsy"}
+  epilepsy_asm_age_sex: {label: "Epilepsy, drug-resistant epilepsy, age group, sex", plot_label: "Epilepsy, drug-resistant\nepilepsy, age group, sex"}
+  all_five: {label: "All five covariates", plot_label: "All five covariates"}
+
+transfer_blocks:
+  cross_drug:
+    json_key: "drug_transfer"
+    counts_key: "drug_transfer"
+    series: [{id: "mph_on_ldx", model_group: "methylphenidate", role: "transfer", label: "MPH model on LDX against non-ADHD (transfer)", key: "methylphenidate_model_on_lisdexamfetamine_auc"}, {id: "mph_on_mph", model_group: "methylphenidate", role: "own_test", label: "MPH model on MPH against non-ADHD (own test)", key: "methylphenidate_own_auc"}, {id: "ldx_on_mph", model_group: "lisdexamfetamine", role: "transfer", label: "LDX model on MPH against non-ADHD (transfer)", key: "lisdexamfetamine_model_on_methylphenidate_auc"}, {id: "ldx_on_ldx", model_group: "lisdexamfetamine", role: "own_test", label: "LDX model on LDX against non-ADHD (own test)", key: "lisdexamfetamine_own_auc"}]
+  med_to_unmed:
+    json_key: "transfer"
+    counts_key: "against_draws"
+    series: [{id: "med_on_unmed", model_group: "medicated", role: "transfer", label: "Medicated model on unmedicated ADHD against non-ADHD (transfer)", key: "unmedicated_vs_control_auc"}, {id: "med_on_med", model_group: "medicated", role: "own_test", label: "Medicated model on medicated ADHD against non-ADHD (own test)", key: "medicated_vs_control_auc"}]

@@ -6,6 +6,7 @@ table_type: "cohort_characteristics"
 paths:
   labels: "decoding_labels.yaml"
   cohort_aggregates: "derived/cohort_aggregates.json"
+  med_subgroups: null
 
 outputs:
   output_dir: "tables"

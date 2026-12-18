@@ -54,6 +54,7 @@ __all__ = [
     "guessing_bounds_auc",
     "highest_score_over_analyses",
     "summarize_binary_cutoff_accuracy",
+    "summarize_cross_scope_chance",
     "summarize_histogram_group",
     "summarize_score_matrix",
 ]
@@ -271,6 +272,39 @@ def highest_score_over_analyses(
     }
 
 
+def _chance_stats(hi: float, null_hi: np.ndarray) -> tuple[float, float, bool]:
+    if len(null_hi) == 0:
+        return float("nan"), float("nan"), False
+    p95 = float(np.percentile(null_hi, 95, method="higher"))
+    return p95, float((int(np.sum(null_hi >= hi)) + 1) / (len(null_hi) + 1)), bool(hi > p95)
+
+
+def _best_row_summary(
+    data: xr.DataArray, best: pd.Series, b_i: int, *, matched: bool, ba_n_bootstrap: int, seed: int
+) -> dict[str, Any]:
+    b_row = data.to_numpy()[b_i]
+    fin = np.isfinite(b_row) if b_row.ndim == 1 else np.all(np.isfinite(b_row), axis=-1)
+    y_all = np.asarray(data.coords["y"], int)
+    y_best = y_all[fin]
+    if data.ndim == 3:
+        cc = [int(np.sum(y_best == c)) for c in range(int(data.sizes["class"]))]
+        n_pos, n_neg, cnt_lbl = cc[1], cc[0], "/".join(map(str, cc))
+        cutoff = dict.fromkeys(BALANCED_ACCURACY_COLS, float("nan"))
+    else:
+        n_pos, n_neg = int(np.sum(y_best == 1)), int(np.sum(y_best == 0))
+        cnt_lbl = f"{n_pos}/{n_neg}"
+        groups = np.asarray(data.coords[MATCH_PAIR_COL]) if matched else None
+        cutoff = summarize_binary_cutoff_accuracy(
+            y_all, b_row, groups=groups, n_bootstrap=ba_n_bootstrap, seed=seed
+        )
+    row = dict(variant=str(best["variant"]), n_children_best=len(y_best), n_pos_best=n_pos)
+    return (
+        row
+        | dict(n_neg_best=n_neg, counts_label=cnt_lbl, best_analysis=analysis_key(best))
+        | cutoff
+    )
+
+
 def chance_band_for_highest_auc(
     scores: xr.DataArray, *, n_shuffles: int = 1000, seed: int = 0
 ) -> dict[str, Any]:
@@ -284,24 +318,14 @@ def chance_band_for_highest_auc(
     aucs = _matrix_aucs(data.to_numpy(), np.vstack([y, *perms]))
     best_i = int(np.nanargmax(aucs[:, 0]))
     hi = float(aucs[best_i, 0])
-    if n_shuffles <= 0:
-        return {
-            "highest_auc": hi,
-            "best_index": best_i,
-            "chance_p95": float("nan"),
-            "p_value": float("nan"),
-            "above_chance": False,
-            "null_highest": np.array([], np.float64),
-        }
-    null_hi = np.nanmax(aucs[:, 1:], axis=0)
-    p95 = float(np.percentile(null_hi, 95, method="higher"))
-    p_val = float((int(np.sum(null_hi >= hi)) + 1) / (n_shuffles + 1))
+    null_hi = np.nanmax(aucs[:, 1:], axis=0) if n_shuffles > 0 else np.array([], np.float64)
+    p95, p_val, above = _chance_stats(hi, null_hi)
     return {
         "highest_auc": hi,
         "best_index": best_i,
         "chance_p95": p95,
         "p_value": p_val,
-        "above_chance": bool(hi > p95),
+        "above_chance": above,
         "null_highest": null_hi,
     }
 
@@ -393,7 +417,7 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
 
     matched = MATCH_PAIR_COL in scores_k.coords
     if matched:
-        max_dp = task.get("max_dropped_pairs")
+        max_dp = task["max_dropped_pairs"]
         data = drop_incomplete_pairs(
             scores_k,
             require_balanced_labels=bool(task["require_balanced_labels"]),
@@ -406,30 +430,80 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
     seed = int(task["seed"])
     chance = chance_band_for_highest_auc(data, n_shuffles=int(task["n_shuffles"]), seed=seed)
     b_i = chance["best_index"]
-    best, b_row = meta_k.iloc[b_i], data.to_numpy()[b_i]
-    fin = np.isfinite(b_row) if b_row.ndim == 1 else np.all(np.isfinite(b_row), axis=-1)
-    y_all = np.asarray(data.coords["y"], int)
-    y_best = y_all[fin]
-    if data.ndim == 3:
-        cc = [int(np.sum(y_best == c)) for c in range(int(data.sizes["class"]))]
-        n_pos, n_neg, cnt_lbl = cc[1], cc[0], "/".join(map(str, cc))
-        cutoff = dict.fromkeys(BALANCED_ACCURACY_COLS, float("nan"))
-    else:
-        n_pos, n_neg = int(np.sum(y_best == 1)), int(np.sum(y_best == 0))
-        cnt_lbl = f"{n_pos}/{n_neg}"
-        groups = np.asarray(data.coords[MATCH_PAIR_COL]) if matched else None
-        cutoff = summarize_binary_cutoff_accuracy(
-            y_all, b_row, groups=groups, n_bootstrap=int(task["ba_n_bootstrap"]), seed=seed
-        )
-    out = {k: str(best[k]) for k in ("cohort", "target", "scope", "kind", "variant")}
+    best = meta_k.iloc[b_i]
+    out = {k: str(best[k]) for k in ("cohort", "target", "scope", "kind")}
     out |= {"matched": matched, "search_variant": str(task["search_variant"])}
     out |= {"n_analyses_total": len(meta), "n_analyses_kept": len(meta_k)}
     out |= {"n_dropped_rows": n_drop, "n_dropped_pairs": n_dropped_pairs}
-    out |= {"n_children_best": len(y_best), "n_pos_best": n_pos, "n_neg_best": n_neg}
-    out |= {"counts_label": cnt_lbl, "highest_auc": chance["highest_auc"]}
-    out |= {"chance_p95": chance["chance_p95"], "p_highest": chance["p_value"]}
-    out |= {"above_chance": chance["above_chance"], "best_analysis": analysis_key(best)}
-    return out | cutoff
+    out |= {"highest_auc": chance["highest_auc"], "chance_p95": chance["chance_p95"]}
+    out |= {"p_highest": chance["p_value"], "above_chance": chance["above_chance"]}
+    return out | _best_row_summary(
+        data, best, b_i, matched=matched, ba_n_bootstrap=int(task["ba_n_bootstrap"]), seed=seed
+    )
+
+
+def summarize_cross_scope_chance(
+    matrices_by_scope: Mapping[str, tuple[xr.DataArray, pd.DataFrame]],
+    *,
+    required_scopes: Sequence[str],
+    coverage_fraction: float,
+    n_shuffles: int,
+    ba_n_bootstrap: int,
+    seed: int,
+) -> dict[str, Any]:
+    """Cross-eye-state max AUC, synchronized permutation chance ceiling, and winning cutoff BA."""
+    per_scope: dict[str, tuple[xr.DataArray, pd.DataFrame, np.ndarray, int, float]] = {}
+    ids_seen: set[tuple[str, str, str, bool]] = set()
+    for sc in required_scopes:
+        scores, meta = matrices_by_scope[sc]
+        kept = meta["coverage_frac"].to_numpy(float) >= float(coverage_fraction)
+        meta_k, scores_k = meta.loc[kept].reset_index(drop=True), scores.isel(analysis=kept)
+        is_mat = MATCH_PAIR_COL in scores_k.coords
+        ids_seen.add((*(str(meta_k[c].iloc[0]) for c in ("cohort", "target", "kind")), is_mat))
+        data = drop_incomplete_pairs(scores_k) if is_mat else scores_k
+        y_sc = np.asarray(data.coords["y"], dtype=np.int8)
+        obs = _matrix_aucs(data.to_numpy(), y_sc)
+        best_i = int(np.nanargmax(obs))
+        per_scope[sc] = (data, meta_k, y_sc, best_i, float(obs[best_i]))
+    if len(ids_seen) != 1:
+        raise ValueError(f"Cross-scope matrices disagree on identity: {ids_seen}.")
+    cohort, target, kind, matched = next(iter(ids_seen))
+    best_scope = max(required_scopes, key=lambda sc: per_scope[sc][4])
+    b_data, b_meta, _, b_idx, hi = per_scope[best_scope]
+
+    null_hi = np.array([], np.float64)
+    if kind == "descriptors" and n_shuffles > 0:
+        rng = np.random.default_rng(seed)
+        coord = MATCH_PAIR_COL if matched else "child_id"
+        union_k = sorted(
+            {str(v) for sc in required_scopes for v in per_scope[sc][0].coords[coord].values}
+        )
+        key_i = {k: i for i, k in enumerate(union_k)}
+        draws = (
+            rng.integers(0, 2, size=(n_shuffles, len(union_k)), dtype=np.int8)
+            if matched
+            else rng.random((n_shuffles, len(union_k)))
+        )
+        scope_nulls = []
+        for sc in required_scopes:
+            d_sc, _, y_sc, _, _ = per_scope[sc]
+            idx = np.array([key_i[str(v)] for v in d_sc.coords[coord].values], int)
+            if matched:
+                perms = y_sc[None, :] ^ draws[:, idx]
+            else:
+                ord_k = np.argsort(draws[:, idx], axis=1)
+                perms = np.zeros((n_shuffles, len(y_sc)), dtype=np.int8)
+                perms[np.arange(n_shuffles)[:, None], ord_k[:, : int(np.sum(y_sc == 1))]] = 1
+            scope_nulls.append(np.nanmax(_matrix_aucs(d_sc.to_numpy(), perms), axis=0))
+        null_hi = np.maximum.reduce(scope_nulls)
+    p95, p_val, above = _chance_stats(hi, null_hi)
+
+    out = dict(cohort=cohort, target=target, scope="best", best_scope=best_scope, kind=kind)
+    out |= dict(matched=matched, search_variant="all", highest_auc=hi, chance_p95=p95)
+    out |= dict(p_highest=p_val, above_chance=above)
+    return out | _best_row_summary(
+        b_data, b_meta.iloc[b_idx], b_idx, matched=matched, ba_n_bootstrap=ba_n_bootstrap, seed=seed
+    )
 
 
 def _covariate_block(frame: pd.DataFrame) -> dict[str, int]:
@@ -740,6 +814,7 @@ def build_decoding_figure_inputs(
     unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
     base_task = {
         **{k: int(summary_cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
+        "max_dropped_pairs": summary_cfg["max_dropped_pairs"],
         "coverage_fraction": cov,
     }
 
@@ -842,6 +917,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         unbal = {str(t) for t in cfg["unbalanced_pair_targets"]}
         base = {
             **{k: int(cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
+            "max_dropped_pairs": cfg["max_dropped_pairs"],
             "n_shuffles": int(cfg["n_shuffles"] if a.n_shuffles is None else a.n_shuffles),
             "coverage_fraction": float(
                 cfg["coverage_fraction"] if a.coverage_fraction is None else a.coverage_fraction

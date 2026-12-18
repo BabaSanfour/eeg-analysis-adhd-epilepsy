@@ -47,6 +47,7 @@ from coco_pipe.decoding import (
     safe_group_n_splits,
     write_run_status,
 )
+from coco_pipe.io import read_json
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -79,7 +80,9 @@ def widen_group_filters(config: Mapping[str, Any]) -> dict[str, Any]:
     where = {k: [str(v) for v in values] for k, values in rule["where"].items()}
 
     def matches(group):
-        return all([str(v) for v in group.get(k, [])] == values for k, values in where.items())
+        return all(
+            k in group and [str(v) for v in group[k]] == values for k, values in where.items()
+        )
 
     return {
         **config,
@@ -139,7 +142,7 @@ def _contrast_cv(
     """Outer and inner CV configs: matched-set grouped when matched, stratified otherwise."""
     if not grouped:
         return CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=seed), None
-    tuning_splits = int((plan.config.get("tuning") or {}).get("n_splits", 3))
+    tuning_splits = int(plan.config["tuning"]["n_splits"])
     return (
         CVConfig(strategy="stratified_group_kfold", n_splits=5, shuffle=True, random_state=seed),
         CVConfig(
@@ -864,6 +867,73 @@ def contrasts(
     return summary, pd.DataFrame(draw_cols)
 
 
+def load_medication_contrast_grid(path: Path) -> dict[str, Any]:
+    """Load the multi-scheme medication-contrast JSON grid."""
+    src = Path(path).expanduser()
+    return {**dict(read_json(src)), "source_file": str(src)}
+
+
+def extract_normalisation_table(
+    grid: Mapping[str, Any], schemes: Sequence[Mapping[str, Any]]
+) -> pd.DataFrame:
+    """Extract fully realised unmedicated-vs-medicated AUC difference rows for Fig 2c & Table S6."""
+    src, rows = str(grid["source_file"]), []
+    for order, spec in enumerate(schemes, start=1):
+        sid = str(spec["key"])
+        sc = grid["schemes"][sid]
+        if not sc["fully_realised"]["against_draws"]:
+            raise ValueError(f"Scheme {sid!r} is not fully realised for 'against_draws'.")
+        ad = sc["against_draws"]
+        ref, drw, diff = ad["reference_auc"], ad["drawn_auc"], ad["difference"]
+        share = float(ad["share_of_draws_reference_higher"])
+        r = dict(section_order=order, scheme_key=sid, row_label=str(spec["label"]))
+        r |= dict(plot_label=str(spec["plot_label"]), n_draws=int(ad["n_draws"]))
+        for pfx, d in (("unmed_auc", ref), ("med_auc", drw), ("diff_unmed_minus_med", diff)):
+            r[f"{pfx}_median"], r[f"{pfx}_lo95"], r[f"{pfx}_hi95"] = (
+                float(d["median"]),
+                float(d["95"][0]),
+                float(d["95"][1]),
+            )
+        rows.append(
+            r
+            | dict(share_unmed_higher=share, share_unmed_higher_pct=share * 100.0, source_file=src)
+        )
+    return pd.DataFrame(rows)
+
+
+def extract_transfer_table(
+    grid: Mapping[str, Any],
+    *,
+    block_spec: Mapping[str, Any],
+    schemes: Sequence[Mapping[str, Any]],
+) -> pd.DataFrame:
+    """Extract fully realised transfer & own-test AUC rows from a YAML-configured block spec."""
+    bkey, ckey = str(block_spec["json_key"]), str(block_spec["counts_key"])
+    src, rows = str(grid["source_file"]), []
+    for order, spec in enumerate(schemes, start=1):
+        sid = str(spec["key"])
+        sc = grid["schemes"][sid]
+        if not sc["fully_realised"][bkey]:
+            raise ValueError(f"Scheme {sid!r} is not fully realised for {bkey!r}.")
+        obj, cnt = sc[bkey], sc[ckey]
+        base = dict(scheme_order=order, scheme_key=sid, row_label=str(spec["label"]))
+        base |= dict(plot_label=str(spec["plot_label"]), n_group1_per_draw=int(cnt["n_reference"]))
+        base |= dict(
+            n_non_adhd_per_draw=int(cnt["n_controls"]), n_draws=int(cnt["n_draws"]), source_file=src
+        )
+        for sdef in block_spec["series"]:
+            st = obj[str(sdef["key"])]
+            rec = dict(series_id=str(sdef["id"]), series_label=str(sdef["label"]))
+            rec |= dict(model_group=str(sdef["model_group"]), test_role=str(sdef["role"]))
+            rec |= dict(
+                auc_median=float(st["median"]),
+                auc_lo95=float(st["95"][0]),
+                auc_hi95=float(st["95"][1]),
+            )
+            rows.append(base | rec)
+    return pd.DataFrame(rows)
+
+
 def load_children(
     config: Mapping[str, Any], plan: MedicationContrastPlan
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
@@ -898,7 +968,7 @@ def load_children(
             )
             record_meta(container, child)
 
-    if config.get("descriptor_table_path"):
+    if config["descriptor_table_path"]:
         scope_config = {**config, **config["descriptors"]}
         frames, children, conditions = [], [], []
         for condition in plan.conditions:
@@ -942,7 +1012,7 @@ def load_children(
 
 def run(config: dict[str, Any]) -> Path:
     config = widen_group_filters({"session_col": "session", "n_jobs": 1, **config})
-    desc_only = bool(config.get("descriptor_table_path") and not config.get("embedding_models"))
+    desc_only = bool(config["descriptor_table_path"] and not config["embedding_models"])
     plan = build_medication_contrast_plan(config, require_embedding_models=not desc_only)
     _, derivative_root, *_ = resolve_decoding_paths(config, input_mode="medication_contrast")
     derivative_root.mkdir(parents=True, exist_ok=True)
@@ -952,7 +1022,7 @@ def run(config: dict[str, Any]) -> Path:
     )
     blocks, meta = load_children(config, plan)
     summary, draws = contrasts(blocks, meta, plan, n_jobs=int(config["n_jobs"]))
-    summary["n_children_two_labels"] = int(meta.attrs.get("n_children_two_labels", 0))
+    summary["n_children_two_labels"] = int(meta.attrs["n_children_two_labels"])
     draws.to_csv(derivative_root / "draws.csv", index=False)
     (derivative_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     write_run_status(derivative_root, "SUCCESS")

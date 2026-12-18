@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -17,7 +17,6 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
 from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_CLOUD_INSIDE,
     COL_GUESS_CURVE,
-    COL_MID_GREY,
     COL_SLATE,
     INK,
     SURFACE,
@@ -37,7 +36,7 @@ def _draw_peaks(
     p_df = chance_df.loc[
         (chance_df["kind"] == kind) & (chance_df["search_variant"].astype(str) == "all")
     ]
-    scopes = [s[0] if isinstance(s, (list, tuple)) else str(s) for s in peaks_cfg["scopes"]]
+    scopes = [str(s) for s in peaks_cfg["scopes"]]
     for spec in peaks_cfg["rows"]:
         col = resolve_color(str(spec["color"]))
         m = (
@@ -58,21 +57,27 @@ def draw_cloud_panel(
     panel_cfg: Mapping[str, Any],
     summaries: pd.DataFrame,
     chance_df: pd.DataFrame | None = None,
-    peaks_cfg: Mapping[str, Any] | None = None,
+    peaks_cfg: Sequence[Mapping[str, Any]] | None = None,
     *,
     title_x: float = 0.0,
     null_curves: Mapping[str, Any] | None = None,
 ) -> None:
     """Draw precomputed decoding cloud points, guessing curves, and matched peaks."""
-    target, kind = str(panel_cfg["target"]), str(panel_cfg["kind"])
+    targets, kind = [str(t) for t in panel_cfg["targets"]], str(panel_cfg["kind"])
+    mask = summaries["target"].astype(str).isin(targets) & (summaries["kind"] == kind)
+    prefixes = tuple(str(p) for p in panel_cfg["cohort_prefixes"])
+    if prefixes:
+        mask &= summaries["cohort"].astype(str).str.startswith(prefixes)
     cols = ["cohort", "n_children", "child_auc"] + (
         ["guessing_position"] if "guessing_position" in summaries.columns else []
     )
-    raw = summaries.loc[(summaries["target"] == target) & (summaries["kind"] == kind), cols]
+    raw = summaries.loc[mask, cols]
     valid = raw[["cohort", "n_children", "child_auc"]].notna().all(axis=1)
     if (n_drop := int((~valid).sum())) > (max_drop := int(panel_cfg["max_dropped_rows"])):
-        raise ValueError(f"Cloud panel ({target}, {kind}) dropped {n_drop} rows (max {max_drop}).")
+        raise ValueError(f"Cloud panel ({targets}, {kind}) dropped {n_drop} rows (max {max_drop}).")
     desc = raw.loc[valid]
+    if (min_ch := panel_cfg["min_children"]) is not None:
+        desc = desc.loc[desc["n_children"] >= float(min_ch)]
     ck = panel_cfg["null_curve_key"]
     curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
     if curve is not None or "guessing_position" not in desc.columns:
@@ -97,13 +102,17 @@ def draw_cloud_panel(
         frac=1.0, random_state=int(panel_cfg["rng_seed"])
     )
     if not outside.empty:
-        cg: Mapping[str, Mapping[str, str]] = panel_cfg["cohort_groups"]
-        c_list = [
-            next(
-                (resolve_color(str(s["color"])) for f, s in cg.items() if f in str(c)), COL_MID_GREY
+        cg: Mapping[str, str] = panel_cfg["cohort_groups"]
+        c_list: list[str] = []
+        for c_val in outside["cohort"]:
+            cs = str(c_val)
+            matched_col = next(
+                (resolve_color(str(col)) for pfx, col in cg.items() if cs.startswith(pfx)),
+                None,
             )
-            for c in outside["cohort"]
-        ]
+            if matched_col is None:
+                raise ValueError(f"Unclassified cohort in cloud panel: {cs!r}.")
+            c_list.append(matched_col)
         ax.scatter(
             outside["n_children"],
             outside["child_auc"],
@@ -127,10 +136,10 @@ def draw_cloud_panel(
     for g in (g_hi, g_lo):
         ax.plot(x_grid, g, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
     ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", zorder=3.0)
-    if chance_df is not None and peaks_cfg is not None:
-        _draw_peaks(
-            ax, chance_df, peaks_cfg, kind=kind, inc_unm=bool(panel_cfg["include_unmatched_peaks"])
-        )
+    if chance_df is not None and peaks_cfg:
+        inc_unm = bool(panel_cfg["include_unmatched_peaks"])
+        for p_spec in peaks_cfg:
+            _draw_peaks(ax, chance_df, p_spec, kind=kind, inc_unm=inc_unm)
 
     ticks_x = [int(t) if float(t).is_integer() else float(t) for t in panel_cfg["xticks"]]
     ylim, yticks = panel_cfg["ylim"], [float(y) for y in panel_cfg["yticks"]]

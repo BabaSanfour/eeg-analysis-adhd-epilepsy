@@ -15,6 +15,9 @@ from eeg_adhd_epilepsy.analysis.medication_contrast import (
     contrast_scores,
     contrasts,
     covariate_block,
+    extract_normalisation_table,
+    extract_transfer_table,
+    load_medication_contrast_grid,
     widen_group_filters,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_medication_contrast_plan
@@ -64,6 +67,7 @@ def _children(seed=0, drug_shift=(0.3, 0.3)):
             x[0] += shift
             X.append(x)
     meta = pd.DataFrame(rows, index=[f"c{i:03d}" for i in range(len(rows))])
+    meta.attrs["n_children_two_labels"] = 0
     X = np.array(X)
     blocks = {
         "m_EO": pd.DataFrame(X + rng.normal(scale=0.5, size=X.shape), index=meta.index),
@@ -200,6 +204,7 @@ def test_matched_set_grouping_keeps_medication_covariate_floor_near_chance():
         for _ in range(count)
     ]
     meta = pd.DataFrame(rows, index=[f"c{i:03d}" for i in range(len(rows))])
+    meta.attrs["n_children_two_labels"] = 0
     ref, ctrl = meta[meta.group == "ref"], meta[meta.group == "ctrl"]
     plan = _plan(n_repeats=1, control_ratio=2)
     plan.config["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
@@ -421,3 +426,35 @@ def test_descriptors_only_plan_allows_empty_embedding_models():
     cfg = _config(embedding_models=[], descriptor_table_path="descriptors.parquet")
     plan = build_medication_contrast_plan(cfg, require_embedding_models=False)
     assert plan.embedding_models == []
+
+
+def test_contrast_grid_loaders_and_guards(tmp_path, request):
+    lbls = yaml.safe_load(
+        (request.config.rootpath / "configs/reports/decoding_labels.yaml").read_text()
+    )
+    tb = lbls["transfer_blocks"]
+    iv = lambda m: {"median": m, "95": [m - 0.05, m + 0.05]}  # noqa: E731
+    ad = dict(n_draws=100, n_reference=49, n_controls=98, share_of_draws_reference_higher=0.35)
+    ad |= dict(reference_auc=iv(0.62), drawn_auc=iv(0.64), difference=iv(-0.02))
+    dt = dict(n_draws=100, n_reference=112, n_controls=224, methylphenidate_own_auc=iv(0.58))
+    dt |= dict(
+        lisdexamfetamine_own_auc=iv(0.57), methylphenidate_model_on_lisdexamfetamine_auc=iv(0.59)
+    )
+    dt["lisdexamfetamine_model_on_methylphenidate_auc"] = iv(0.58)
+    tr = dict(unmedicated_vs_control_auc=iv(0.52), medicated_vs_control_auc=iv(0.60))
+    fr = dict(against_draws=True, drug_transfer=True, transfer=True)
+    sc = dict(fully_realised=fr, against_draws=ad, drug_transfer=dt, transfer=tr)
+    part = {"fully_realised": {"against_draws": False, "drug_transfer": False}}
+    grid = {"feature_names": ["band_abs_alpha_ch-Fz"], "schemes": {"none": sc, "all_five": part}}
+    gp = tmp_path / "grid.json"
+    gp.write_text(json.dumps(grid), encoding="utf-8")
+    loaded = load_medication_contrast_grid(gp)
+    sp = [{"key": "none", "label": "No matching", "plot_label": "No matching"}]
+    assert extract_normalisation_table(loaded, sp)["diff_unmed_minus_med_median"].iat[0] == -0.02
+    df_cd = extract_transfer_table(loaded, block_spec=tb["cross_drug"], schemes=sp)
+    assert len(df_cd) == 4 and "n_group2_per_draw" not in df_cd.columns
+    assert len(extract_transfer_table(loaded, block_spec=tb["med_to_unmed"], schemes=sp)) == 2
+    with pytest.raises(KeyError):
+        extract_normalisation_table(loaded, [{"key": "bogus", "label": "B", "plot_label": "B"}])
+    with pytest.raises(ValueError, match="not fully realised"):
+        extract_normalisation_table(loaded, [{"key": "all_five", "label": "A", "plot_label": "A"}])

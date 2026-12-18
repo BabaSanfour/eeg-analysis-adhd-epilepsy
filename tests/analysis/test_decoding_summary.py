@@ -19,6 +19,7 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
     drop_incomplete_pairs,
     highest_score_over_analyses,
     summarize_binary_cutoff_accuracy,
+    summarize_cross_scope_chance,
     summarize_score_matrix,
 )
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
@@ -61,7 +62,12 @@ def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
     meta.to_parquet(tmp_path / "m_meta.parquet", index=False)
     np.savez_compressed(npz_p, S=scores.to_numpy(), y=labels, **{MATCH_PAIR_COL: pairs})
     task = {"npz_path": npz_p, "n_shuffles": 50, "ba_n_bootstrap": 5, "coverage_fraction": 0.8}
-    task |= {"max_dropped_rows": 0, "require_balanced_labels": True, "seed": 0}
+    task |= {
+        "max_dropped_rows": 0,
+        "max_dropped_pairs": None,
+        "require_balanced_labels": True,
+        "seed": 0,
+    }
     task["search_variant"] = "all"
     summary = summarize_score_matrix(task)
     assert summary["highest_auc"] == pytest.approx(1.0)
@@ -165,8 +171,8 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
     chance_p = tmp_path / "c.parquet"
     chance.to_parquet(chance_p, index=False)
     rows = [
-        {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"},
-        {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism"},
+        {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all", "group_key": ""},
+        {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism", "group_key": ""},
     ]
     cfg_dir = request.config.rootpath / "configs/reports"
     base_panel = yaml.safe_load((cfg_dir / "decoding_cohort_figure.yaml").read_text())["panels"][2]
@@ -176,12 +182,24 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
         "box": [0.14, 0.98, 0.88, 0.16],
         "title_left": 0.03,
         "color_dot_by_sig": True,
-        "scopes": [["EC_baseline", "Eyes closed"]],
+        "scopes": ["EC_baseline"],
         "rows": rows,
     }
     lbl_p = str(cfg_dir / "decoding_labels.yaml")
-    out = {"output_dir": str(tmp_path / "out"), "figure_stem": "smoke", "max_dropped_rows": 0}
-    fig_cfg = {"width_mm": 183.0, "height_mm": 90.0, "pdf_dpi": 400, "png_dpi": 300}
+    out = {
+        "output_dir": str(tmp_path / "out"),
+        "figure_stem": "smoke",
+        "numbers_csv": None,
+        "max_dropped_rows": 0,
+    }
+    fig_cfg = {
+        "width_mm": 183.0,
+        "height_mm": 90.0,
+        "pdf_dpi": 400,
+        "png_dpi": 300,
+        "bottom_legend": None,
+        "cloud_legend": None,
+    }
     cfg = {
         "paths": {"chance_summary": [str(chance_p)], "labels": lbl_p},
         "figure": fig_cfg | {"min_font_pt": None, "fonts": {}},
@@ -194,3 +212,38 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
     assert pdf_p.is_file() and png_p.is_file()
     out_df = pd.read_csv(csv_p)
     assert len(out_df) == 6 and set(out_df["panel"]) == {"c"}
+
+
+@pytest.mark.unit
+def test_cross_scope_chance_and_guards(request):
+    s_cfg = yaml.safe_load(
+        (request.config.rootpath / "configs/analyses/decoding/summary.yaml").read_text()
+    )
+    scopes = ("EC_baseline", "EO_baseline", "pooled")
+    cov = float(s_cfg["coverage_fraction"])
+    rng, n_p = np.random.default_rng(42), 18
+    y = np.tile([0, 1], n_p).astype(np.int8)
+    coords = {"y": ("child", y), MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_p), 2))}
+    m_row = {**_META, "analysis_mode": "flat", "unit_name": "all", "coverage_frac": 1.0}
+    meta = pd.DataFrame([m_row])
+    mats = {}
+    for sc, b in (("EC_baseline", 0.0), ("EO_baseline", 2.2), ("pooled", 0.1)):
+        s = (y * b + rng.normal(0.0, 0.5, size=2 * n_p))[None, :]
+        mats[sc] = (
+            xr.DataArray(s, dims=("analysis", "child"), coords=coords),
+            meta.assign(scope=sc),
+        )
+    kw = dict(required_scopes=scopes, coverage_fraction=cov, ba_n_bootstrap=5, seed=5)
+    res = summarize_cross_scope_chance(mats, n_shuffles=200, **kw)
+    assert res["best_scope"] == "EO_baseline" and res["above_chance"] and res["p_highest"] <= 0.05
+    assert res["n_pos_best"] == res["n_neg_best"] == n_p and np.isfinite(res["bal_acc_pct"])
+    cids = ("child", np.arange(2 * n_p))
+    unm = {sc: (da.drop_vars(MATCH_PAIR_COL), df) for sc, (da, df) in mats.items()}
+    unm_c = {sc: (da.assign_coords(child_id=cids), df) for sc, (da, df) in unm.items()}
+    assert not summarize_cross_scope_chance(unm_c, n_shuffles=80, **kw)["matched"]
+    with pytest.raises(TypeError):
+        summarize_cross_scope_chance(mats)  # type: ignore[call-arg]
+    with pytest.raises(KeyError):
+        summarize_cross_scope_chance(unm, n_shuffles=10, **kw)
+    with pytest.raises(KeyError):
+        summarize_cross_scope_chance({"EC_baseline": mats["EC_baseline"]}, n_shuffles=10, **kw)
