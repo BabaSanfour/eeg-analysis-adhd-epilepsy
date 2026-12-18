@@ -72,17 +72,14 @@ def draw_cloud_panel(
     null_curves: Mapping[str, Any] | None = None,
 ) -> None:
     """Draw precomputed decoding cloud points, guessing curves, and matched peaks."""
-    targets = (
-        [str(t) for t in panel_cfg["targets"]]
-        if panel_cfg.get("targets") is not None
-        else [str(panel_cfg["target"])]
-    )
+    raw_t = panel_cfg["target"]
+    targets = [str(raw_t)] if isinstance(raw_t, str) else [str(t) for t in raw_t]
     kind = str(panel_cfg["kind"])
     mask = summaries["target"].astype(str).isin(targets) & (summaries["kind"] == kind)
-    prefixes = tuple(str(p) for p in (panel_cfg.get("cohort_prefixes") or ()))
+    prefixes = tuple(str(p) for p in panel_cfg.get("cohort_prefixes", ()))
     if prefixes:
         mask &= summaries["cohort"].astype(str).str.startswith(prefixes)
-    cols = ["cohort", "target", "n_children", "child_auc"] + (
+    cols = ["cohort", "n_children", "child_auc"] + (
         ["guessing_position"] if "guessing_position" in summaries.columns else []
     )
     raw = summaries.loc[mask, cols]
@@ -109,7 +106,7 @@ def draw_cloud_panel(
             inside["n_children"],
             inside["child_auc"],
             c=COL_CLOUD_INSIDE,
-            alpha=float(panel_cfg.get("inside_alpha", 0.08)),
+            alpha=0.08,
             zorder=1.8,
             **cloud_kw,
         )
@@ -117,34 +114,30 @@ def draw_cloud_panel(
     outside = desc.loc[desc["guessing_position"] != "inside"].sample(frac=1.0, random_state=seed)
     if not outside.empty:
         cg: Mapping[str, Mapping[str, str]] = panel_cfg["cohort_groups"]
-        strict = bool(panel_cfg.get("strict_cohort_groups", False))
+        strict = bool(panel_cfg.get("strict_cohort_groups"))
         out_cols: list[str] = []
-        for c_val, t_val in zip(outside["cohort"], outside["target"], strict=True):
-            cs, ts = str(c_val), str(t_val)
+        for c_val in outside["cohort"]:
+            cs = str(c_val)
             matched_col = next(
                 (
                     resolve_color(str(s["color"]))
                     for f, s in cg.items()
-                    if (
-                        (cs.startswith(f) if prefixes else (f in cs))
-                        and (s.get("target") is None or str(s["target"]) == ts)
-                    )
+                    if (cs.startswith(f) if prefixes else (f in cs))
                 ),
                 None,
             )
             if matched_col is None:
                 if strict:
-                    raise ValueError(f"Unclassified cohort/target in cloud panel: {(cs, ts)}.")
+                    raise ValueError(f"Unclassified cohort in cloud panel: {cs!r}.")
                 matched_col = COL_MID_GREY
             out_cols.append(matched_col)
-        out_kw = {**cloud_kw, "s": float(panel_cfg.get("outside_marker_size", cloud_kw["s"]))}
         ax.scatter(
             outside["n_children"],
             outside["child_auc"],
             c=out_cols,
-            alpha=float(panel_cfg.get("outside_alpha", 0.35)),
+            alpha=0.35,
             zorder=2.3,
-            **out_kw,
+            **cloud_kw,
         )
 
     xlim = panel_cfg.get("xlim")

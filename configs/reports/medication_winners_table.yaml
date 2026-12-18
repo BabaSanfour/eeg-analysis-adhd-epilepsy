@@ -1,8 +1,6 @@
 # Configuration for the medication decoding winners CSV and LaTeX table (eeg-decoding-table).
 # Replace the relative paths below (or pass --derived-dir) to point to your derived tables.
 table_type: "decoding_winners"
-scope_mode: "best"
-tabular_env: "tabular*"
 parbox_width_mm: 18.0
 
 paths:

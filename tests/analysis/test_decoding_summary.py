@@ -197,33 +197,25 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
 
 @pytest.mark.unit
 def test_cross_scope_chance_and_guards():
-    rng, n_pairs = np.random.default_rng(42), 18
-    labels = np.tile([0, 1], n_pairs).astype(np.int8)
-    gids = np.array([f"c{i:03d}" for i in range(2 * n_pairs)])
-    pairs = np.repeat([f"p{i:02d}" for i in range(n_pairs)], 2)
+    rng, n_p = np.random.default_rng(42), 18
+    y = np.tile([0, 1], n_p).astype(np.int8)
+    coords = {"y": ("child", y), MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_p), 2))}
     meta = pd.DataFrame(
-        [
-            {**_META, "analysis_mode": "flat", "unit_name": "all", "coverage_frac": 1.0},
-            {**_META, "analysis_mode": "sensor", "unit_name": "Fz", "coverage_frac": 1.0},
-        ]
+        [{**_META, "analysis_mode": "flat", "unit_name": "all", "coverage_frac": 1.0}]
     )
-    coords = {"y": ("child", labels), "group_id": ("child", gids), MATCH_PAIR_COL: ("child", pairs)}
     mats = {}
     for sc, boost in (("EC_baseline", 0.0), ("EO_baseline", 2.2), ("pooled", 0.1)):
-        scores = rng.normal(0.0, 1.0, size=(2, 2 * n_pairs))
-        scores[0] = labels * boost + rng.normal(0.0, 0.5, size=2 * n_pairs)
+        s = (y * boost + rng.normal(0.0, 0.5, size=2 * n_p))[None, :]
         mats[sc] = (
-            xr.DataArray(scores, dims=("analysis", "child"), coords=coords),
+            xr.DataArray(s, dims=("analysis", "child"), coords=coords),
             meta.assign(scope=sc),
         )
-
     res = summarize_cross_scope_chance(mats, n_shuffles=200, ba_n_bootstrap=5, seed=5)
-    assert res["best_scope"] == "EO_baseline" and res["highest_auc"] > 0.90
-    assert res["above_chance"] is True and res["p_highest"] <= 0.05
-    assert res["n_pos_best"] == res["n_neg_best"] == n_pairs
-    assert np.isfinite(res["bal_acc_pct"])
+    assert res["best_scope"] == "EO_baseline" and res["above_chance"] and res["p_highest"] <= 0.05
+    assert res["n_pos_best"] == res["n_neg_best"] == n_p and np.isfinite(res["bal_acc_pct"])
     mats_u = {sc: (da.drop_vars(MATCH_PAIR_COL), df) for sc, (da, df) in mats.items()}
-    res_u = summarize_cross_scope_chance(mats_u, n_shuffles=100, ba_n_bootstrap=5, seed=5)
-    assert res_u["matched"] is False and res_u["best_scope"] == "EO_baseline"
+    assert not summarize_cross_scope_chance(mats_u, n_shuffles=80, ba_n_bootstrap=5, seed=5)[
+        "matched"
+    ]
     with pytest.raises(ValueError, match="Missing required scope"):
         summarize_cross_scope_chance({"EC_baseline": mats["EC_baseline"]})

@@ -158,12 +158,45 @@ def _tex_escape(text: str) -> str:
     )
 
 
+def _resolve_winner_cell(
+    grouped_ch: Mapping[tuple[Any, ...], pd.DataFrame],
+    ch_key: tuple[Any, ...],
+    kind: str,
+    ba_idx: Mapping[tuple[str, str, str], pd.Series] | None,
+    ba_key: tuple[str, str, str] | None,
+    desc_m: Mapping[str, Mapping[str, str]],
+    sub_m: Mapping[str, str],
+    labels: Mapping[str, Any],
+) -> tuple[pd.Series, tuple[float, ...], float, float, bool, str, Mapping[str, str]]:
+    hit = grouped_ch[ch_key]
+    if len(hit) != 1:
+        raise ValueError(f"Expected 1 chance_summary row for {ch_key}, got {len(hit)}.")
+    row = hit.iloc[0]
+    need_ba = ba_key is not None and ("bal_acc_pct" not in row or pd.isna(row["bal_acc_pct"]))
+    ba_s = ba_idx[ba_key] if (need_ba and ba_idx is not None and ba_key is not None) else row
+    ba_v = tuple(float(ba_s[c]) for c in BALANCED_ACCURACY_COLS)
+    if kind == "metadata":
+        return row, ba_v, float("nan"), float("nan"), False, "", _EMPTY_WIN
+    c95, pv = float(row["chance_p95"]), float(row["p_highest"])
+    if not (np.isfinite(c95) and np.isfinite(pv)):
+        raise ValueError(f"Non-finite chance_p95 or p_highest for {ch_key}.")
+    wc = str(row["best_analysis"]).strip()
+    return (
+        row,
+        ba_v,
+        c95,
+        pv,
+        bool(row["above_chance"]),
+        wc,
+        dc.parse_winning_analysis(wc, desc_m, sub_m, labels),
+    )
+
+
 def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
     """Build comparison winners CSV DataFrame and 12-column LaTeX tabular body."""
     paths = config["paths"]
     labels = load_yaml_config(Path(paths["labels"]))
     cg, t_sc, ser_cfg = labels["cohort_groups"], labels["table_scopes"], labels["series"]
-    scope_mode = str(config.get("scope_mode", "all_scopes"))
     anas = [
         (
             str(a["series"]),
@@ -195,14 +228,15 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
         labels=labels,
     )
 
-    tabular_env = str(config.get("tabular_env", "tabular"))
+    tex_header = str(config["tex_header"])
+    tabular_env = "tabular*" if r"\begin{tabular*}" in tex_header else "tabular"
+    pb_w = float(config["parbox_width_mm"])
     n_ana = len(anas)
     win_tex_keys = ("winning_descriptors_kind", "winning_level_cleaning", "winning_model_tex")
     rows: list[Any] = []
-    lines = [str(config["tex_header"])]
+    lines = [tex_header]
 
     if "sections" in config:
-        pb_w = float(config.get("parbox_width_mm", 18.0))
         sections = list(config["sections"])
         for sec_idx, sec in enumerate(sections, start=1):
             lines.append(r"\addlinespace[1.4pt]")
@@ -215,30 +249,17 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
             )
             lines.append(r"\addlinespace[1.1pt]")
             sec_groups = list(sec["groups"])
+            tgt = str(sec["target"])
             for g_i, gs in enumerate(sec_groups):
-                coh, tgt = str(gs["cohort"]), str(gs.get("target") or sec["target"])
+                coh = str(gs["cohort"])
                 for a_i, (ser, is_m, kind, a_lbl) in enumerate(anas):
                     ch_key = (coh, tgt, "best", is_m, kind)
-                    hit = grouped_ch[ch_key]
-                    if len(hit) != 1:
-                        raise ValueError(
-                            f"Expected 1 chance_summary row for {ch_key}, got {len(hit)}."
-                        )
-                    row = hit.iloc[0]
+                    row, ba_v, c95, pv, abv, wc, win = _resolve_winner_cell(
+                        grouped_ch, ch_key, kind, None, None, desc_m, sub_m, labels
+                    )
                     raw_sc = str(row["best_scope"])
-                    if raw_sc not in t_sc:
-                        raise ValueError(f"Unknown best_scope {raw_sc!r} for {ch_key}.")
                     sc_lbl = str(t_sc[raw_sc])
-                    ba_v = tuple(float(row[c]) for c in BALANCED_ACCURACY_COLS)
                     ba, blo, bhi, g1_c, g2_c = ba_v
-                    if kind == "metadata":
-                        c95, pv, abv, wc, win = float("nan"), float("nan"), False, "", _EMPTY_WIN
-                    else:
-                        c95, pv = float(row["chance_p95"]), float(row["p_highest"])
-                        if not (np.isfinite(c95) and np.isfinite(pv)):
-                            raise ValueError(f"Non-finite chance_p95 or p_highest for {ch_key}.")
-                        abv, wc = bool(row["above_chance"]), str(row["best_analysis"]).strip()
-                        win = dc.parse_winning_analysis(wc, desc_m, sub_m, labels)
                     n1, n2 = int(round(row["n_pos_best"])), int(round(row["n_neg_best"]))
                     auc = float(row["highest_auc"])
                     rows.append(
@@ -303,11 +324,9 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
         lines.extend([r"\bottomrule", rf"\end{{{tabular_env}}}", r"\endgroup", ""])
         return pd.DataFrame(rows), "\n".join(lines)
 
-    if scope_mode != "all_scopes":
-        raise ValueError(f"Unsupported scope_mode {scope_mode!r} without 'sections'.")
     grps = [{"key": str(k), **cg[str(k)]} for k in config["group_keys"]]
     scopes = [(str(s), str(t_sc[str(s)])) for s in config["scope_keys"]]
-    target, pb_w = str(config["target"]), float(config["parbox_width_mm"])
+    target = str(config["target"])
     n_pg = len(scopes) * n_ana
     for g_idx, gs in enumerate(grps):
         coh, i = str(gs["cohort"]), 0
@@ -315,22 +334,10 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
         for sc, sc_lbl in scopes:
             for ser, is_m, kind, a_lbl in anas:
                 ch_key = (coh, target, sc, is_m, kind)
-                hit = grouped_ch[ch_key]
-                if len(hit) != 1:
-                    raise ValueError(f"Expected 1 chance_summary row for {ch_key}, got {len(hit)}.")
-                row = hit.iloc[0]
-                need_ba = "bal_acc_pct" not in row or pd.isna(row["bal_acc_pct"])
-                ba_s = ba_idx[(coh, sc, ser)] if need_ba else row  # type: ignore[index]
-                ba_v = tuple(float(ba_s[c]) for c in BALANCED_ACCURACY_COLS)
+                row, ba_v, c95, pv, abv, wc, win = _resolve_winner_cell(
+                    grouped_ch, ch_key, kind, ba_idx, (coh, sc, ser), desc_m, sub_m, labels
+                )
                 ba, blo, bhi, adhd_c, non_c = ba_v
-                if kind == "metadata":
-                    c95, pv, abv, wc, win = float("nan"), float("nan"), False, "", _EMPTY_WIN
-                else:
-                    c95, pv = float(row["chance_p95"]), float(row["p_highest"])
-                    if not (np.isfinite(c95) and np.isfinite(pv)):
-                        raise ValueError(f"Non-finite chance_p95 or p_highest for {ch_key}.")
-                    abv, wc = bool(row["above_chance"]), str(row["best_analysis"]).strip()
-                    win = dc.parse_winning_analysis(wc, desc_m, sub_m, labels)
                 cnts = (
                     int(round(row["n_pos_best"])),
                     int(round(row["n_neg_best"])),

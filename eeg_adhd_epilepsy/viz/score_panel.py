@@ -89,13 +89,17 @@ def _draw_not_run(axes: tuple[Axes, Axes, Axes], y: float, x_mid: float) -> None
     axes[2].text(0.50, y, "\u2014", color=INK_SEC, **_CTR)
 
 
+def _is_top_inline(panel_cfg: Mapping[str, Any]) -> bool:
+    return panel_cfg.get("block_style") == "top_inline"
+
+
 def resolve_score_panel_entries(
     panel_cfg: Mapping[str, Any], chance_df: pd.DataFrame
 ) -> tuple[list[tuple[str, str]], dict[tuple[int, str], list[tuple[Any, ...]]]]:
     """Resolve panel cells from ``chance_df`` keyed by cohort, target, scope, and search_variant."""
     rows = list(panel_cfg["rows"])
     scopes = [tuple(s) for s in panel_cfg.get("scopes", _SCOPES)]
-    dy_step = float(panel_cfg.get("dy_step", 0.24))
+    dy_step = 0.325 if _is_top_inline(panel_cfg) else 0.24
     s_all = (
         (+dy_step, True, "descriptors", "matched_eeg"),
         (0.00, False, "descriptors", "unmatched_eeg"),
@@ -139,22 +143,8 @@ def _draw_header(
     ax.axis("off")
     ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
     if panel_cfg.get("title"):
-        if bool(panel_cfg.get("title_in_axes", False)):
-            ax.text(
-                title_x,
-                0.98,
-                str(panel_cfg["title"]),
-                fontsize=font_pt("title"),
-                fontweight="bold",
-                color=INK,
-                ha="left",
-                va="top",
-                linespacing=1.10,
-                clip_on=False,
-            )
-        else:
-            pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
-            ax.set_title(str(panel_cfg["title"]), x=title_x, **pad_kw)
+        pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
+        ax.set_title(str(panel_cfg["title"]), x=title_x, **pad_kw)
     if not bool(panel_cfg.get("show_legend", True)):
         return
 
@@ -190,39 +180,35 @@ def _draw_header(
         handlelength=float(panel_cfg.get("legend_handlelength", 1.0)),
         handletextpad=float(panel_cfg.get("legend_handletextpad", 0.32)),
         columnspacing=float(panel_cfg.get("legend_columnspacing", 1.0)),
-        labelspacing=float(panel_cfg.get("legend_labelspacing", 0.20)),
+        labelspacing=0.20,
         borderpad=0.0,
         borderaxespad=0.0,
         labelcolor=INK_SEC,
     )
-    group_rows = panel_cfg.get("legend_group_rows") or ()
-    if group_rows:
-        y_slots = list(
-            panel_cfg.get("legend_group_ys") or ([0.20] if len(group_rows) == 1 else [0.22, 0.04])
-        )
-        for y_r, items in zip(y_slots, group_rows, strict=True):
-            for x0, gcol, glbl in items:
-                x_pos = title_x + float(x0) * (1.0 - title_x)
-                ax.plot(
-                    [x_pos + 0.012],
-                    [float(y_r)],
-                    marker="o",
-                    ms=3.5,
-                    mfc=resolve_color(str(gcol)),
-                    mec="none",
-                    ls="None",
-                    clip_on=False,
-                )
-                ax.text(
-                    x_pos + 0.032,
-                    float(y_r),
-                    str(glbl),
-                    fontsize=font_pt("legend"),
-                    color=INK_SEC,
-                    ha="left",
-                    va="center",
-                    clip_on=False,
-                )
+    for row_spec in panel_cfg.get("legend_group_rows", ()):
+        y_r = float(row_spec["y"])
+        for x0, gcol, glbl in row_spec["items"]:
+            x_pos = title_x + float(x0) * (1.0 - title_x)
+            ax.plot(
+                [x_pos + 0.012],
+                [y_r],
+                marker="o",
+                ms=3.5,
+                mfc=resolve_color(str(gcol)),
+                mec="none",
+                ls="None",
+                clip_on=False,
+            )
+            ax.text(
+                x_pos + 0.032,
+                y_r,
+                str(glbl),
+                fontsize=font_pt("legend"),
+                color=INK_SEC,
+                ha="left",
+                va="center",
+                clip_on=False,
+            )
 
 
 def _draw_point(
@@ -234,7 +220,6 @@ def _draw_point(
     color_dot_by_sig: bool,
     clamp_below_x: float | None = None,
     scope_short_map: Mapping[str, str] | None = None,
-    marker_scale: float = 1.0,
 ) -> None:
     ax_p, ax_a, ax_n = axes
     _, s_name, is_mat, kind, row = entry
@@ -260,23 +245,20 @@ def _draw_point(
             y,
             marker="<",
             ls="None",
-            ms=3.3 * marker_scale,
+            ms=3.3,
             mfc=COL_GREY if kind == "metadata" else dot_col,
             mec=SURFACE,
             mew=0.35,
             zorder=z,
         )
     else:
-        st = _style(s_name, dot_col, ms=_MARKERS[s_name]["ms"] * marker_scale)
-        ax_p.plot(hi, y, **st, zorder=z)
+        ax_p.plot(hi, y, **_style(s_name, dot_col), zorder=z)
     is_hi = kind == "descriptors" and above
     val_pt = font_pt("value")
     auc_col = color if is_hi else INK_SEC
     auc_fw = "bold" if is_hi else "normal"
     if scope_short_map is not None:
-        raw_sc = str(row["best_scope"])
-        if raw_sc not in scope_short_map:
-            raise ValueError(f"Unknown best_scope {raw_sc!r} for score panel.")
+        short = str(scope_short_map[str(row["best_scope"])])
         ax_a.text(
             0.50,
             y,
@@ -287,15 +269,7 @@ def _draw_point(
             ha="right",
             va="center",
         )
-        ax_a.text(
-            0.57,
-            y,
-            str(scope_short_map[raw_sc]),
-            fontsize=font_pt("base"),
-            color=INK_SEC,
-            ha="left",
-            va="center",
-        )
+        ax_a.text(0.57, y, short, fontsize=font_pt("base"), color=INK_SEC, ha="left", va="center")
     else:
         ax_a.text(0.50, y, f"{hi:.3f}", fontsize=val_pt, fontweight=auc_fw, color=auc_col, **_CTR)
     cnt = str(row["counts_label"]).strip().replace(" / ", "/")
@@ -323,15 +297,12 @@ def _draw_scope(
     x_lo, x_hi, xticks, xticklabels = x_cfg
     rows, blocks = panel_cfg["rows"], panel_cfg.get("blocks", ())
     include_meta = bool(panel_cfg.get("include_metadata", True))
-    top_inline = str(panel_cfg.get("block_style", "left_margin")) == "top_inline"
+    top_inline = _is_top_inline(panel_cfg)
     y_pos, y_lim, inline_hdrs, divider_shift, block_spans = layout
     dot_by_sig = bool(panel_cfg.get("color_dot_by_sig", False))
     clamp_x = panel_cfg.get("clamp_below_x")
     clamp_val = None if clamp_x is None else float(clamp_x)
-    sc_short = (
-        panel_cfg.get("scope_short") if bool(panel_cfg.get("show_scope_short", False)) else None
-    )
-    m_scale = float(panel_cfg.get("marker_scale", 1.0))
+    sc_short = panel_cfg["scope_short"] if panel_cfg.get("show_scope_short") else None
     top_hdr = next(
         (str(b["count_header"]) for b in blocks if int(b["start"]) == 0 and b.get("count_header")),
         str(panel_cfg.get("count_header", "n\npos/neg")),
@@ -345,7 +316,7 @@ def _draw_scope(
     )
     ax_p, ax_a, ax_n = (fig.add_subplot(sub_c[0, i]) for i in range(3))
     hdr_kw = {**_HDR, "fontsize": font_pt("base")}
-    for ax_t, hdr in ((ax_a, str(panel_cfg.get("auc_header", "AUC"))), (ax_n, top_hdr)):
+    for ax_t, hdr in ((ax_a, "AUC"), (ax_n, top_hdr)):
         ax_t.set(xlim=(0.0, 1.0), ylim=y_lim, xticks=[], yticks=[])
         ax_t.axis("off")
         if not top_inline:
@@ -371,10 +342,8 @@ def _draw_scope(
             )
     else:
         ax_p.axvline(0.50, color=COL_SLATE, ls="--", lw=0.65, zorder=1.0)
-    if scope_lbl and not bool(panel_cfg.get("hide_scope_title", False)):
-        ax_p.set_title(
-            scope_lbl, fontsize=font_pt("subhead"), pad=float(panel_cfg.get("scope_title_pad", 4.0))
-        )
+    if scope_lbl:
+        ax_p.set_title(scope_lbl, fontsize=font_pt("subhead"), pad=4.0)
     for r_i, spec in enumerate(rows):
         y_b = y_pos[r_i]
         if r_i < len(rows) - 1:
@@ -398,7 +367,6 @@ def _draw_scope(
                 color_dot_by_sig=dot_by_sig,
                 clamp_below_x=clamp_val,
                 scope_short_map=sc_short,
-                marker_scale=m_scale,
             )
     ax_p.set_xticklabels(xticklabels, color=INK)
     ax_p.tick_params(axis="x", pad=1.5, colors=INK)
@@ -428,7 +396,6 @@ def _draw_scope(
             fontsize=font_pt(str(panel_cfg.get("xlabel_role", "label"))),
             color=INK,
             labelpad=float(panel_cfg.get("xlabel_pad", 4.0)),
-            x=float(panel_cfg.get("xlabel_x", 0.5)),
         )
     return ax_p
 
@@ -449,22 +416,19 @@ def _compute_layout(
     tuple[float, float, list[float], list[str]],
 ]:
     include_meta = bool(panel_cfg.get("include_metadata", True))
-    top_inline = str(panel_cfg.get("block_style", "left_margin")) == "top_inline"
-    if top_inline and blocks:
+    if _is_top_inline(panel_cfg) and blocks:
         y_pos = [0.0] * len(rows)
         inline_hdrs: list[tuple[float, str, str | None, str | None]] = []
         block_spans: list[tuple[float, float]] = []
         y_cur = 0.0
-        blk_gap = float(panel_cfg.get("block_gap", 0.72))
-        hdr_drop = float(panel_cfg.get("block_header_drop", 0.72))
         for b_idx, blk in enumerate(blocks):
             if b_idx > 0:
-                y_cur -= blk_gap
+                y_cur -= 0.56
             y_base_hdr = y_cur - 0.14
             auc_h = str(blk["auc_header"]) if blk.get("auc_header") else None
             cnt_h = str(blk["count_header"]) if blk.get("count_header") else None
             inline_hdrs.append((y_base_hdr, str(blk["label"]), auc_h, cnt_h))
-            y_cur -= hdr_drop
+            y_cur -= 0.68
             i0, i1 = int(blk["start"]), int(blk["end"])
             seg_top = y_cur + 0.45
             for idx in range(i0, i1 + 1):
@@ -473,7 +437,7 @@ def _compute_layout(
                     y_cur -= 1.00
             block_spans.append((y_cur - 0.50, seg_top))
             y_cur -= 0.50
-        y_top = inline_hdrs[0][0] + float(panel_cfg.get("top_pad", 0.54))
+        y_top = inline_hdrs[0][0] + 0.60
         y_lim = (y_cur - 0.05, y_top)
         layout = (y_pos, y_lim, inline_hdrs, 0.0, block_spans)
     else:
@@ -620,5 +584,5 @@ def draw_score_panel(
             blocks,
             layout,
             float(panel_cfg.get("block_label_x", 0.025)),
-            top_inline=str(panel_cfg.get("block_style", "left_margin")) == "top_inline",
+            top_inline=_is_top_inline(panel_cfg),
         )

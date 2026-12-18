@@ -450,11 +450,6 @@ def summarize_cross_scope_chance(
         scores, meta = matrices_by_scope[sc]
         kept = meta["coverage_frac"].to_numpy(float) >= float(coverage_fraction)
         meta_k, scores_k = meta.loc[kept].reset_index(drop=True), scores.isel(analysis=kept)
-        if meta_k.empty:
-            raise ValueError(f"No analyses passed coverage_fraction={coverage_fraction} in {sc!r}.")
-        for kcol in ("cohort", "target", "kind"):
-            if int(meta_k[kcol].nunique()) != 1:
-                raise ValueError(f"Expected unique {kcol!r} in cross-scope matrix {sc!r}.")
         is_mat = MATCH_PAIR_COL in scores_k.coords
         ids_seen.add(
             (

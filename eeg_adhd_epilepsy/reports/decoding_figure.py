@@ -179,7 +179,7 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                             "counts_label": str(r["counts_label"]).strip().replace(" / ", "/"),
                             "source_file": src,
                         }
-                        if bool(pcfg.get("show_scope_short", False)):
+                        if pcfg.get("show_scope_short"):
                             bs = str(r["best_scope"])
                             r["best_scope_short"] = str(pcfg["scope_short"][bs])
                         if pcfg.get("clamp_below_x") is not None:
@@ -194,7 +194,7 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
         elif ptype == "transfer_forest":
             tr_df = extract_transfer_table(
                 tables["medication_contrast"],
-                block=str(pcfg.get("transfer_block", "cross_drug")),
+                block=str(pcfg["transfer_block"]),
                 schemes=pcfg["schemes"],
             )
             for _, tr in tr_df.iterrows():
@@ -211,11 +211,8 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                     {"panel": pid, "subpanel": f"{pid}{i + 1}", **clean, "source_file": src}
                 )
         elif ptype == "cloud":
-            targets = (
-                [str(t) for t in pcfg["targets"]]
-                if pcfg.get("targets") is not None
-                else [str(pcfg["target"])]
-            )
+            raw_t = pcfg["target"]
+            targets = [str(raw_t)] if isinstance(raw_t, str) else [str(t) for t in raw_t]
             kind = str(pcfg["kind"])
             if num_fmt == "cloud_summary" or pcfg.get("numbers_format") == "cloud_summary":
                 cloud_specs.append(
@@ -336,12 +333,13 @@ def _draw_panel(
     elif ptype == "histograms":
         draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
     elif ptype == "cloud":
-        pk_ids = pcfg.get("peaks_from_panels")
-        pk_id = pcfg.get("peaks_from_panel")
+        raw_pk = pcfg.get("peaks_from_panel")
         peaks_arg: Any = (
-            [by_id[str(k)] for k in pk_ids]
-            if pk_ids is not None
-            else (by_id[str(pk_id)] if pk_id is not None else None)
+            None
+            if raw_pk is None
+            else (
+                by_id[str(raw_pk)] if isinstance(raw_pk, str) else [by_id[str(k)] for k in raw_pk]
+            )
         )
         draw_cloud_panel(
             fig.add_subplot(gs[0, 0]),
@@ -358,7 +356,7 @@ def _draw_panel(
     elif ptype == "transfer_forest":
         tr_df = extract_transfer_table(
             tables["medication_contrast"],
-            block=str(pcfg.get("transfer_block", "cross_drug")),
+            block=str(pcfg["transfer_block"]),
             schemes=pcfg["schemes"],
         )
         draw_transfer_forest_panel(fig, gs[0, 0], pcfg, tr_df)
@@ -427,7 +425,7 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
         )
     )
     panels = []
-    match_schemes = labels.get("matching_schemes") or {}
+    match_schemes = labels["matching_schemes"]
     for raw_p in raw["panels"]:
         p = dict(raw_p)
         if "scopes" in p:
@@ -439,7 +437,7 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
             p |= {
                 "series_labels": series_labels,
                 "legend_labels": labels["legend_labels"],
-                "scope_short": labels.get("scope_short", {}),
+                "scope_short": labels["scope_short"],
             }
         elif p["type"] in ("difference_forest", "transfer_forest") and "scheme_keys" in p:
             p["schemes"] = [{"key": str(k), **match_schemes[str(k)]} for k in p["scheme_keys"]]

@@ -898,6 +898,9 @@ _MATCH_TO_SCHEME_ID = {
 }
 
 
+_TRANSFER_BLOCKS = {"cross_drug": "drug_transfer", "med_to_unmed": "transfer"}
+
+
 def load_medication_contrast_grid(
     path: Path, *, cohort: str | None = None, variant: str = "base"
 ) -> dict[str, Any]:
@@ -907,11 +910,11 @@ def load_medication_contrast_grid(
         raw_schemes: dict[str, Any] = {}
         for sub_json in sorted(src.rglob("summary.json")):
             obj = read_json(sub_json)
-            mkey = ",".join(obj.get("matched_on") or ())
-            sid = _MATCH_TO_SCHEME_ID.get(mkey, mkey.replace(",", "_") or "none")
+            mkey = ",".join(obj["matched_on"])
+            sid = _MATCH_TO_SCHEME_ID[mkey]
             raw_schemes[sid] = {
                 "requested_match": mkey or "none",
-                **obj.get("by_source", {}).get("descriptors", obj),
+                **obj["by_source"]["descriptors"],
             }
         grid: dict[str, Any] = {"schemes": raw_schemes, "source_file": str(src)}
     elif src.suffix.lower() == ".json":
@@ -926,42 +929,43 @@ def load_medication_contrast_grid(
         raw_schemes = {}
         for _, row in df.iterrows():
             mkey = str(row["matched_on"]).strip()
-            sid = _MATCH_TO_SCHEME_ID.get(mkey, mkey.replace(",", "_") or "none")
+            sid = _MATCH_TO_SCHEME_ID[mkey]
             desc = row["descriptors"]
             obj = json.loads(desc) if isinstance(desc, str) else dict(desc)
             raw_schemes[sid] = {"requested_match": mkey or "none", **obj}
         grid = {"schemes": raw_schemes, "source_file": str(src)}
 
-    feat_names = grid.get("feature_names")
-    if feat_names is not None:
+    if src.suffix.lower() == ".json" or "feature_names" in grid:
         bad = [
-            str(c) for c in feat_names if "_ch-" not in str(c) or str(c) in _FORBIDDEN_MED_FEATURES
+            str(c)
+            for c in grid["feature_names"]
+            if "_ch-" not in str(c) or str(c) in _FORBIDDEN_MED_FEATURES
         ]
         if bad:
             raise ValueError(f"Non-EEG feature(s) in medication contrast grid: {bad[:10]}.")
 
     schemes_norm: dict[str, dict[str, Any]] = {}
-    for sid, sobj in grid.get("schemes", {}).items():
+    for sid, sobj in grid["schemes"].items():
         entry = dict(sobj)
         if "against_draws" not in entry and "unmedicated_vs_control" in entry:
             entry["against_draws"] = entry["unmedicated_vs_control"]
-        req_raw = entry.get("requested_match", sid)
-        req_key = (
-            ",".join(map(str, req_raw))
-            if isinstance(req_raw, list)
-            else str(req_raw).replace("+", ",")
-        ) or "none"
         if "fully_realised" not in entry:
+            req_raw = entry["requested_match"]
+            req_key = (
+                ",".join(map(str, req_raw))
+                if isinstance(req_raw, list)
+                else str(req_raw).replace("+", ",")
+            ) or "none"
             fr: dict[str, bool] = {}
             for bkey in ("against_draws", "transfer", "drug_transfer"):
-                blk = entry.get(bkey)
-                if isinstance(blk, Mapping) and isinstance(
-                    blk.get("realised_match_shares"), Mapping
-                ):
-                    sh = blk["realised_match_shares"]
+                if bkey in entry and "realised_match_shares" in entry[bkey]:
+                    sh = entry[bkey]["realised_match_shares"]
+                    ctrl, drw = sh["controls"], sh["drawn"]
                     fr[bkey] = (
-                        float(sh.get("controls", {}).get(req_key, 0.0)) >= 1.0 - 1e-12
-                        and float(sh.get("drawn", {}).get(req_key, 0.0)) >= 1.0 - 1e-12
+                        req_key in ctrl
+                        and req_key in drw
+                        and float(ctrl[req_key]) >= 1.0 - 1e-12
+                        and float(drw[req_key]) >= 1.0 - 1e-12
                     )
             entry["fully_realised"] = fr
         schemes_norm[str(sid)] = entry
@@ -973,14 +977,12 @@ def extract_normalisation_table(
     grid: Mapping[str, Any], schemes: Sequence[Mapping[str, Any]]
 ) -> pd.DataFrame:
     """Extract fully realised unmedicated-vs-medicated AUC difference rows for Fig 2c & Table S6."""
-    src = str(grid.get("source_file", ""))
+    src = str(grid["source_file"])
     rows: list[dict[str, Any]] = []
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])
-        if sid not in grid["schemes"]:
-            raise ValueError(f"Missing matching scheme {sid!r} in medication contrast grid.")
         sc = grid["schemes"][sid]
-        if not bool(sc.get("fully_realised", {}).get("against_draws", False)):
+        if not bool(sc["fully_realised"]["against_draws"]):
             raise ValueError(f"Scheme {sid!r} is not fully realised for 'against_draws'.")
         ad = sc["against_draws"]
         ref, drw, diff = ad["reference_auc"], ad["drawn_auc"], ad["difference"]
@@ -990,7 +992,7 @@ def extract_normalisation_table(
                 "section_order": order,
                 "scheme_key": sid,
                 "row_label": str(spec["label"]),
-                "plot_label": str(spec.get("plot_label", spec["label"])),
+                "plot_label": str(spec["plot_label"]),
                 "n_draws": int(ad["n_draws"]),
                 "unmed_auc_median": float(ref["median"]),
                 "unmed_auc_lo95": float(ref["95"][0]),
@@ -1013,17 +1015,13 @@ def extract_transfer_table(
     grid: Mapping[str, Any], *, block: str, schemes: Sequence[Mapping[str, Any]]
 ) -> pd.DataFrame:
     """Extract fully realised transfer & own-test AUC rows for Fig 2d and Table S7."""
-    if block not in ("cross_drug", "med_to_unmed"):
-        raise ValueError(f"Unknown transfer block {block!r}; expected 'cross_drug'|'med_to_unmed'.")
-    src = str(grid.get("source_file", ""))
-    bkey = "drug_transfer" if block == "cross_drug" else "transfer"
+    bkey = _TRANSFER_BLOCKS[block]
+    src = str(grid["source_file"])
     rows: list[dict[str, Any]] = []
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])
-        if sid not in grid["schemes"]:
-            raise ValueError(f"Missing matching scheme {sid!r} in medication contrast grid.")
         sc = grid["schemes"][sid]
-        if not bool(sc.get("fully_realised", {}).get(bkey, False)):
+        if not bool(sc["fully_realised"][bkey]):
             raise ValueError(f"Scheme {sid!r} is not fully realised for {bkey!r}.")
         obj = sc[bkey]
         if block == "cross_drug":
@@ -1092,15 +1090,13 @@ def extract_transfer_table(
             n_ctrl = int(ag["n_controls"])
             n_drw = int(ag["n_draws"])
         for series_id, model_grp, role, slbl, jkey in series_defs:
-            if jkey not in obj:
-                raise ValueError(f"Missing required key {jkey!r} in {sid}/{bkey}.")
             stat = obj[jkey]
             rows.append(
                 {
                     "scheme_order": order,
                     "scheme_key": sid,
                     "row_label": str(spec["label"]),
-                    "plot_label": str(spec.get("plot_label", spec["label"])),
+                    "plot_label": str(spec["plot_label"]),
                     "series_id": series_id,
                     "series_label": slbl,
                     "model_group": model_grp,
