@@ -20,6 +20,10 @@ from eeg_adhd_epilepsy.metadata.schema import (
     PSYCHOSTIMULANT_RAW_PAIR_TO_CATEGORY,
 )
 
+AGE_BINS: tuple[int, ...] = (0, 5, 9, 13, 19)
+AGE_GROUP_LABELS: tuple[str, ...] = ("0-4", "5-8", "9-12", "13-18")
+AGE_EXCLUDED_GROUP: str = AGE_GROUP_LABELS[0]
+
 # Known subjects missing physical EEG files or lacking 19 canonical channels
 EXCLUDED_STUDY_IDS = {
     1019,
@@ -154,8 +158,8 @@ def _add_metadata_derived_columns(df: pd.DataFrame) -> pd.DataFrame:
 
     out["age_group"] = pd.cut(
         pd.to_numeric(out["age"], errors="coerce"),
-        bins=[0, 5, 9, 13, 19],
-        labels=["0-4", "5-8", "9-12", "13-18"],
+        bins=list(AGE_BINS),
+        labels=list(AGE_GROUP_LABELS),
         right=False,
     )
 

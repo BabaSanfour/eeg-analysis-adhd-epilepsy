@@ -131,8 +131,8 @@ def draw_child_histograms_panel(
     lo_x = float(np.floor(np.percentile(cat, 0.5) * 20.0) / 20.0)
     hi_x = float(np.ceil(np.percentile(cat, 99.5) * 20.0) / 20.0)
     bins = np.linspace(lo_x, hi_x, int(panel_cfg.get("n_bins", 12)) + 1)
-    h_pos = [100.0 * np.histogram(sp, bins=bins)[0] / max(1, len(sp)) for _, _, sp, _ in splits]
-    h_neg = [100.0 * np.histogram(sn, bins=bins)[0] / max(1, len(sn)) for _, _, _, sn in splits]
+    h_pos = [100.0 * np.histogram(sp, bins=bins)[0] / len(sp) for _, _, sp, _ in splits]
+    h_neg = [100.0 * np.histogram(sn, bins=bins)[0] / len(sn) for _, _, _, sn in splits]
     max_p = max(max(float(p.max()), float(n.max())) for p, n in zip(h_pos, h_neg, strict=True))
     y_half = max(12.0, max_p * 1.15)
     step = 10 if y_half <= 28 else (15 if y_half <= 42 else 20)

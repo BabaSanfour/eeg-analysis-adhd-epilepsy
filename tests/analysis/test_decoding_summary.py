@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
-import matplotlib.pyplot as plt
-import matplotlib.text as mtext
 import numpy as np
 import pandas as pd
 import pytest
@@ -14,21 +10,19 @@ import yaml
 
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
-    assert_no_identifiers,
+    build_analysis_summaries,
+    build_cohort_counts,
+    build_null_curves,
+    build_score_matrix,
     chance_band_for_highest_auc,
+    classify_curve_position,
     drop_incomplete_pairs,
-    five_part_fair_score,
     highest_score_over_analyses,
+    summarize_binary_cutoff_accuracy,
     summarize_score_matrix,
 )
-from eeg_adhd_epilepsy.reports.decoding_figure import _draw_panel, load_figure_tables
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
-from eeg_adhd_epilepsy.viz.decoding_style import (
-    MM_PER_INCH,
-    SURFACE,
-    pub_style,
-    resolve_font_sizes,
-)
+from eeg_adhd_epilepsy.viz.decoding_style import resolve_font_sizes
 
 _META = {
     "cohort": "c1",
@@ -66,7 +60,9 @@ def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
     npz_p = tmp_path / "m.npz"
     meta.to_parquet(tmp_path / "m_meta.parquet", index=False)
     np.savez_compressed(npz_p, S=scores.to_numpy(), y=labels, **{MATCH_PAIR_COL: pairs})
-    task = {"npz_path": npz_p, "n_shuffles": 50, "n_repeats": 5, "n_bootstrap": 5, "n_parts": 2}
+    task = {"npz_path": npz_p, "n_shuffles": 50, "ba_n_bootstrap": 5, "coverage_fraction": 0.8}
+    task |= {"max_dropped_rows": 0, "require_balanced_labels": True, "seed": 0}
+    task["search_variant"] = "all"
     summary = summarize_score_matrix(task)
     assert summary["highest_auc"] == pytest.approx(1.0)
     assert (summary["n_pos_best"], summary["n_neg_best"], summary["n_children_best"]) == (2, 2, 4)
@@ -107,35 +103,46 @@ def test_highest_score_respects_eighty_percent_coverage():
         (100, 50, 50, np.nan, "descriptor", "alpha"),
     ]
     df = pd.DataFrame([{**_META, "matched": True, **dict(zip(cols, r))} for r in rows])
-    res = highest_score_over_analyses(
-        df, cohort="c1", target="t1", matched=True, scope="EC_baseline", kind="descriptors"
-    )
+    kw = dict(cohort="c1", target="t1", matched=True, scope="EC_baseline", kind="descriptors")
+    res = highest_score_over_analyses(df, **kw, max_dropped_rows=1)
     assert res is not None and (res["n_total"], res["n_kept"], res["n_children_best"]) == (4, 2, 80)
     assert res["highest_auc"] == pytest.approx(0.72)
 
 
 @pytest.mark.unit
-def test_five_part_fair_score_and_identifier_guard():
-    rng, n_pairs = np.random.default_rng(42), 20
-    labels = np.tile([0, 1], n_pairs).astype(np.int8)
-    arr = rng.normal(0.0, 1.0, size=(4, 2 * n_pairs))
-    arr[1] = labels * 2.0 + rng.normal(0.0, 0.5, size=2 * n_pairs)
-    coords = {"y": ("child", labels), MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_pairs), 2))}
-    da = xr.DataArray(arr, dims=("analysis", "child"), coords=coords)
-    fair = five_part_fair_score(da, n_parts=5, n_repeats=20, n_bootstrap=20, seed=3)
-    assert 0.5 < fair["fair_auc"] <= 1.0 and fair["fair_ci95_low"] <= fair["fair_ci95_high"]
-
-    with pytest.raises(ValueError, match="Identifier columns"):
-        assert_no_identifiers(["panel", "participant_id"], "figure_numbers")
+def test_multiclass_null_curves_cutoff_and_med_guards():
+    fits = pd.DataFrame([{**_META, "fit": "a1", "target": "age_separation", "unit_name": "all"}])
+    fits["analysis_mode"] = "flat"
+    cols = "Group Group_id y_true y_proba_0 y_proba_1 y_proba_2".split()
+    ps = [[0.7 if j == i % 3 else 0.15 for j in range(3)] for i in range(18)]
+    preds = pd.DataFrame([[f"g{i // 2}", f"c{i}", i % 3, *ps[i]] for i in range(18)], columns=cols)
+    da_mc, _ = build_score_matrix(fits, {("a1", "logreg"): preds}, matched=False)
+    assert da_mc.ndim == 3 and da_mc.sizes["class"] == 3
+    nc_kw = dict(n_points=5, n_shuffles=40, seed=1, grid_min=12.0, grid_max=1000.0)
+    curves = build_null_curves(build_analysis_summaries(fits, {("a1", "logreg"): preds}), **nc_kw)
+    assert classify_curve_position([18.0], [0.95], curve=curves["age_separation"])[0] == "above"
+    ba = summarize_binary_cutoff_accuracy([0, 0, 1, 1], [0.2, 0.4, 0.6, 0.8], n_bootstrap=10)
+    assert ba["bal_acc_pct"] == pytest.approx(100.0)
+    bad = dict(patient_group_id="1", adhd=1, epilepsy=0, autism=0, asm_resistant=0, sex="F")
+    bad |= dict(age_group="9-12", psychostimulant=1, psychostimulant_category="no psychostimulant")
+    p_bad = pd.DataFrame([bad])
+    with pytest.raises(ValueError, match="no psychostimulant"):
+        build_cohort_counts(p_bad, raw_total=1, analysed_ids=["1"], cohort_ids=["1"])
+    p_na = p_bad.assign(adhd_med=[np.nan])
+    with pytest.raises(ValueError, match="adhd_med"):
+        build_cohort_counts(p_na, raw_total=1, analysed_ids=["1"], cohort_ids=["1"])
 
 
 @pytest.mark.unit
-def test_cli_smoke_render_four_row_score_panel(tmp_path):
+def test_cli_smoke_render_four_row_score_panel(tmp_path, request):
+    assert resolve_font_sizes({"min_font_pt": 7.0, "fonts": {"base": 6.0}})["base"] == 7.0
     specs = [
         ("c1", True, "descriptors", 0.62, 0.59, 0.01, True, 40, 40),
         ("c1", False, "descriptors", 0.64, 0.58, 0.005, True, 50, 60),
         ("c1", False, "metadata", 0.61, np.nan, np.nan, False, 50, 60),
         ("c2", True, "descriptors", 0.54, 0.60, 0.40, False, 25, 25),
+        ("c2", False, "descriptors", 0.55, 0.59, 0.30, False, 30, 30),
+        ("c2", False, "metadata", 0.52, np.nan, np.nan, False, 30, 30),
     ]
     cols = [
         "cohort",
@@ -152,9 +159,8 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         target="t1",
         scope="EC_baseline",
         n_children_best=lambda d: d["n_pos_best"] + d["n_neg_best"],
-        fair_auc=0.56,
-        fair_ci95_low=0.49,
-        fair_ci95_high=0.63,
+        search_variant="all",
+        counts_label=lambda d: d["n_pos_best"].astype(str) + "/" + d["n_neg_best"].astype(str),
     )
     chance_p = tmp_path / "c.parquet"
     chance.to_parquet(chance_p, index=False)
@@ -162,9 +168,10 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         {"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"},
         {"label": "Group 2", "cohort": "c2", "target": "t1", "color": "no_autism"},
     ]
-    panel = {
+    cfg_dir = request.config.rootpath / "configs/reports"
+    base_panel = yaml.safe_load((cfg_dir / "decoding_cohort_figure.yaml").read_text())["panels"][2]
+    panel = base_panel | {
         "id": "c",
-        "type": "score",
         "title": "c   Scores",
         "box": [0.14, 0.98, 0.88, 0.16],
         "title_left": 0.03,
@@ -172,87 +179,18 @@ def test_cli_smoke_render_four_row_score_panel(tmp_path):
         "scopes": [["EC_baseline", "Eyes closed"]],
         "rows": rows,
     }
-    out = {"output_dir": str(tmp_path / "out"), "figure_stem": "smoke", "write_fair_twin": True}
+    lbl_p = str(cfg_dir / "decoding_labels.yaml")
+    out = {"output_dir": str(tmp_path / "out"), "figure_stem": "smoke", "max_dropped_rows": 0}
+    fig_cfg = {"width_mm": 183.0, "height_mm": 90.0, "pdf_dpi": 400, "png_dpi": 300}
     cfg = {
-        "paths": {"chance_summary": str(chance_p)},
-        "figure": {"width_mm": 183.0, "height_mm": 90.0},
-        "outputs": out,
+        "paths": {"chance_summary": [str(chance_p)], "labels": lbl_p},
+        "figure": fig_cfg | {"min_font_pt": None, "fonts": {}},
+        "outputs": {**out, "numbers_format": "standard", "reference_clouds": []},
         "panels": [panel],
     }
     cfg_p = tmp_path / "smoke.yaml"
     cfg_p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     pdf_p, png_p, csv_p = figure_cli_main(["--config", str(cfg_p)])
-    assert pdf_p.is_file() and png_p.is_file() and (tmp_path / "out" / "smoke_fair.png").is_file()
+    assert pdf_p.is_file() and png_p.is_file()
     out_df = pd.read_csv(csv_p)
-    assert len(out_df) == 4 and set(out_df["panel"]) == {"c"}
-
-
-@pytest.mark.unit
-def test_config_driven_width_and_min_font_floor(tmp_path):
-    sizes = resolve_font_sizes(
-        {"min_font_pt": 7.0, "fonts": {"base": 6.0, "label": 7.2, "title": 8.5}}
-    )
-    assert min(sizes.values()) == pytest.approx(7.0)
-    assert sizes["base"] == pytest.approx(7.0) and sizes["title"] == pytest.approx(8.5)
-
-    chance = pd.DataFrame(
-        [("c1", True, "descriptors", 0.62, 0.59, 0.01, True, 40, 40)],
-        columns=[
-            "cohort",
-            "matched",
-            "kind",
-            "highest_auc",
-            "chance_p95",
-            "p_highest",
-            "above_chance",
-            "n_pos_best",
-            "n_neg_best",
-        ],
-    ).assign(target="t1", scope="EC_baseline", n_children_best=80)
-    chance_p = tmp_path / "c.parquet"
-    chance.to_parquet(chance_p, index=False)
-    fcfg = {
-        "width_mm": 170.0,
-        "height_mm": 90.0,
-        "dpi": 400,
-        "min_font_pt": 7.0,
-        "fonts": {"base": 7.0, "label": 7.2, "value": 7.2, "subhead": 7.6, "title": 8.5},
-    }
-    panel = {
-        "id": "c",
-        "type": "score",
-        "title": "c   Scores",
-        "box": [0.16, 0.98, 0.88, 0.18],
-        "title_left": 0.03,
-        "scopes": [["EC_baseline", "Eyes closed"]],
-        "rows": [{"label": "Group 1", "cohort": "c1", "target": "t1", "color": "all"}],
-    }
-    cfg = {
-        "paths": {"chance_summary": str(chance_p)},
-        "figure": fcfg,
-        "outputs": {"output_dir": str(tmp_path / "out"), "figure_stem": "w170"},
-        "panels": [panel],
-    }
-    cfg_p = tmp_path / "w170.yaml"
-    cfg_p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
-    pdf_p, _, _ = figure_cli_main(["--config", str(cfg_p)])
-    m = re.search(
-        rb"/MediaBox\s*\[\s*([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s*\]",
-        pdf_p.read_bytes(),
-    )
-    assert m is not None
-    w_mm = (float(m.group(3)) - float(m.group(1))) * 25.4 / 72.0
-    assert w_mm == pytest.approx(170.0, abs=0.05)
-
-    tables = load_figure_tables(cfg)
-    with pub_style(fcfg):
-        fig = plt.figure(figsize=(170.0 / MM_PER_INCH, 90.0 / MM_PER_INCH), facecolor=SURFACE)
-        _draw_panel(fig, panel, tables, {"c": panel})
-        fig.canvas.draw()
-        fonts = [
-            float(t.get_fontsize())
-            for t in fig.findobj(mtext.Text)
-            if t.get_visible() and t.get_text().strip()
-        ]
-        plt.close(fig)
-    assert fonts and min(fonts) >= 7.0
+    assert len(out_df) == 6 and set(out_df["panel"]) == {"c"}

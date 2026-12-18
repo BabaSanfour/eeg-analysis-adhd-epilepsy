@@ -9,13 +9,19 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from eeg_adhd_epilepsy.analysis.decoding_summary import guessing_bounds_auc
+from eeg_adhd_epilepsy.analysis.decoding_summary import (
+    classify_curve_position,
+    eval_log_interp_bounds,
+    guessing_bounds_auc,
+)
 from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_CLOUD_INSIDE,
     COL_GUESS_CURVE,
     COL_MID_GREY,
     COL_SLATE,
     INK,
+    SURFACE,
+    font_pt,
     resolve_color,
 )
 
@@ -25,24 +31,26 @@ _CLOUD_KW: dict[str, Any] = {"s": 2.2, "lw": 0.0, "rasterized": True}
 _PEAK_KW: dict[str, Any] = {"s": 22.0, "ec": INK, "lw": 0.70, "zorder": 5.2}
 
 
-def _draw_peaks(ax: Axes, chance_df: pd.DataFrame, peaks_cfg: Mapping[str, Any]) -> None:
-    m_desc = chance_df.loc[chance_df["matched"].astype(bool) & (chance_df["kind"] == "descriptors")]
-    scopes = [
-        s[0]
-        for s in peaks_cfg.get("scopes", (("EC_baseline", ""), ("EO_baseline", ""), ("pooled", "")))
+def _draw_peaks(
+    ax: Axes, chance_df: pd.DataFrame, peaks_cfg: Mapping[str, Any], *, kind: str, inc_unm: bool
+) -> None:
+    p_df = chance_df.loc[
+        (chance_df["kind"] == kind) & (chance_df["search_variant"].astype(str) == "all")
     ]
+    scopes = [s[0] if isinstance(s, (list, tuple)) else str(s) for s in peaks_cfg["scopes"]]
     for spec in peaks_cfg["rows"]:
-        m = (m_desc["cohort"] == str(spec.get("cohort"))) & (
-            m_desc["target"] == str(spec["target"])
+        col = resolve_color(str(spec["color"]))
+        m = (
+            (p_df["cohort"] == str(spec["cohort"]))
+            & (p_df["target"] == str(spec["target"]))
+            & p_df["scope"].isin(scopes)
         )
-        sub = m_desc.loc[m & m_desc["scope"].isin(scopes)]
-        if not sub.empty:
-            ax.scatter(
-                sub["n_children_best"],
-                sub["highest_auc"],
-                fc=resolve_color(str(spec["color"])),
-                **_PEAK_KW,
-            )
+        if not (sub_m := p_df.loc[m & p_df["matched"].astype(bool)]).empty:
+            kw = {**_PEAK_KW, "lw": 0.75, "zorder": 5.4} if inc_unm else _PEAK_KW
+            ax.scatter(sub_m["n_children_best"], sub_m["highest_auc"], fc=col, **kw)
+        if inc_unm and not (sub_u := p_df.loc[m & (~p_df["matched"].astype(bool))]).empty:
+            ukw = dict(s=22.0, fc=SURFACE, ec=col, lw=1.15, zorder=5.1)
+            ax.scatter(sub_u["n_children_best"], sub_u["highest_auc"], **ukw)
 
 
 def draw_cloud_panel(
@@ -53,12 +61,28 @@ def draw_cloud_panel(
     peaks_cfg: Mapping[str, Any] | None = None,
     *,
     title_x: float = 0.0,
+    null_curves: Mapping[str, Any] | None = None,
 ) -> None:
     """Draw precomputed decoding cloud points, guessing curves, and matched peaks."""
-    m_tgt = summaries["target"] == str(panel_cfg["target"])
-    m_kind = summaries["kind"] == str(panel_cfg.get("kind", "descriptors"))
-    desc = summaries.loc[m_tgt & m_kind, ["cohort", "n_children", "child_auc", "guessing_position"]]
-    desc = desc.dropna()
+    target, kind = str(panel_cfg["target"]), str(panel_cfg["kind"])
+    cols = ["cohort", "n_children", "child_auc"] + (
+        ["guessing_position"] if "guessing_position" in summaries.columns else []
+    )
+    raw = summaries.loc[(summaries["target"] == target) & (summaries["kind"] == kind), cols]
+    valid = raw[["cohort", "n_children", "child_auc"]].notna().all(axis=1)
+    if (n_drop := int((~valid).sum())) > (max_drop := int(panel_cfg["max_dropped_rows"])):
+        raise ValueError(f"Cloud panel ({target}, {kind}) dropped {n_drop} rows (max {max_drop}).")
+    desc = raw.loc[valid]
+    ck = panel_cfg["null_curve_key"]
+    curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
+    if curve is not None or "guessing_position" not in desc.columns:
+        desc = desc.assign(
+            guessing_position=classify_curve_position(
+                desc["n_children"].to_numpy(float), desc["child_auc"].to_numpy(float), curve=curve
+            )
+        )
+
+    cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg["marker_size"])}
     inside = desc.loc[desc["guessing_position"] == "inside"]
     if not inside.empty:
         ax.scatter(
@@ -67,44 +91,64 @@ def draw_cloud_panel(
             c=COL_CLOUD_INSIDE,
             alpha=0.08,
             zorder=1.8,
-            **_CLOUD_KW,
+            **cloud_kw,
         )
-    seed = int(panel_cfg.get("rng_seed", 20261214))
-    outside = desc.loc[desc["guessing_position"] != "inside"].sample(frac=1.0, random_state=seed)
+    outside = desc.loc[desc["guessing_position"] != "inside"].sample(
+        frac=1.0, random_state=int(panel_cfg["rng_seed"])
+    )
     if not outside.empty:
         cg: Mapping[str, Mapping[str, str]] = panel_cfg["cohort_groups"]
-        cols = [
+        c_list = [
             next(
                 (resolve_color(str(s["color"])) for f, s in cg.items() if f in str(c)), COL_MID_GREY
             )
             for c in outside["cohort"]
         ]
         ax.scatter(
-            outside["n_children"], outside["child_auc"], c=cols, alpha=0.35, zorder=2.3, **_CLOUD_KW
+            outside["n_children"],
+            outside["child_auc"],
+            c=c_list,
+            alpha=0.35,
+            zorder=2.3,
+            **cloud_kw,
         )
 
-    n_min = max(12.0, float(desc["n_children"].min()) * 0.90)
-    n_max = float(desc["n_children"].max()) * 1.12
-    x_grid = np.geomspace(n_min, n_max, 260)
-    g_lo, g_hi = guessing_bounds_auc(x_grid)
-    ax.plot(x_grid, g_hi, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
-    ax.plot(x_grid, g_lo, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
+    xlim = panel_cfg["xlim"]
+    n_min = (
+        float(xlim[0]) if xlim is not None else max(12.0, float(desc["n_children"].min()) * 0.90)
+    )
+    n_max = float(xlim[1]) if xlim is not None else float(desc["n_children"].max()) * 1.12
+    x_grid = np.geomspace(n_min, n_max, int(panel_cfg["curve_points"]))
+    g_lo, g_hi = (
+        eval_log_interp_bounds(x_grid, curve["grid_n"], curve["grid_lo"], curve["grid_hi"])
+        if curve is not None
+        else guessing_bounds_auc(x_grid)
+    )
+    for g in (g_hi, g_lo):
+        ax.plot(x_grid, g, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
     ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", zorder=3.0)
     if chance_df is not None and peaks_cfg is not None:
-        _draw_peaks(ax, chance_df, peaks_cfg)
+        _draw_peaks(
+            ax, chance_df, peaks_cfg, kind=kind, inc_unm=bool(panel_cfg["include_unmatched_peaks"])
+        )
 
-    ticks_x = [t for t in (20, 50, 100, 200, 500, 900) if n_min * 0.95 <= t <= n_max * 1.05]
+    ticks_x = [int(t) if float(t).is_integer() else float(t) for t in panel_cfg["xticks"]]
+    ylim, yticks = panel_cfg["ylim"], [float(y) for y in panel_cfg["yticks"]]
     ax.set(
         xscale="log",
         xlim=(n_min, n_max),
-        ylim=(0.15, 0.95),
+        ylim=(float(ylim[0]), float(ylim[1])),
         xticks=ticks_x,
-        yticks=[0.2, 0.35, 0.5, 0.65, 0.8, 0.95],
+        yticks=yticks,
     )
-    ax.set_xticklabels([str(t) for t in ticks_x], color=INK)
-    ax.set_yticklabels(["0.20", "0.35", "0.50", "0.65", "0.80", "0.95"], color=INK)
+    ax.set_xticklabels([str(t) for t in ticks_x], fontsize=font_pt("tick"), color=INK)
     ax.minorticks_off()
-    ax.set_xlabel("Number of children (log scale)", color=INK, labelpad=2.2)
-    ax.set_ylabel("AUC per child", color=INK, labelpad=2.2)
-    pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
-    ax.set_title(str(panel_cfg["title"]), loc="left", x=title_x, **pad_kw)
+    lbl_pt = font_pt(str(panel_cfg["axis_label_role"]))
+    if panel_cfg["show_ylabel"]:
+        ax.set_yticklabels([f"{v:.2f}" for v in yticks], fontsize=font_pt("tick"), color=INK)
+        ax.set_ylabel(str(panel_cfg["ylabel"]), fontsize=lbl_pt, color=INK, labelpad=2.2)
+    else:
+        ax.set_yticklabels([])
+        ax.tick_params(axis="y", length=2.0, width=0.55, colors=INK)
+    ax.set_xlabel(str(panel_cfg["xlabel"]), fontsize=lbl_pt, color=INK, labelpad=2.2)
+    ax.set_title(str(panel_cfg["title"]), loc="left", x=title_x, pad=float(panel_cfg["title_pad"]))

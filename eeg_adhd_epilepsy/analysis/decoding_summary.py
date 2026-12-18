@@ -1,4 +1,4 @@
-"""Child-level decoding summaries, chance bands, five-part fair scores, and figure inputs."""
+"""Child-level decoding summaries, chance bands, and figure inputs."""
 
 from __future__ import annotations
 
@@ -10,32 +10,50 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
-from coco_pipe.decoding import safe_group_n_splits
-from coco_pipe.io import read_table, write_json
+from coco_pipe.decoding import proba_columns
+from coco_pipe.io import read_json, read_table, save_npz, write_json
 from coco_pipe.utils import permute_labels_within_strata, resolve_n_jobs, run_task_batch
-from sklearn.model_selection import StratifiedGroupKFold
+from scipy.stats import rankdata
+from sklearn.metrics import roc_auc_score
 
-from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_column, child_scores, ranked_auc
+from eeg_adhd_epilepsy.analysis.cohort_summary import (
+    _annotate_bids_rest_availability,
+    _classify_bids_child_pool,
+    select_bids_cohort_ids,
+    select_representative_row,
+    usable_subjects_from_features,
+)
+from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL, descriptor_feature_columns
+from eeg_adhd_epilepsy.analysis.utils.ensemble import (
+    child_column,
+    child_unit_predictions,
+    ranked_auc,
+)
 from eeg_adhd_epilepsy.io.bids import read_participants
+from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
+from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP, AGE_GROUP_LABELS
+from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = [
     "ANALYSIS_KEY_COLS",
+    "BALANCED_ACCURACY_COLS",
     "analysis_key",
-    "assert_no_identifiers",
     "build_analysis_summaries",
     "build_cohort_counts",
     "build_decoding_figure_inputs",
     "build_histogram_data",
+    "build_null_curves",
     "build_schematic_counts",
     "build_score_matrix",
     "chance_band_for_highest_auc",
+    "classify_curve_position",
     "classify_guessing_position",
     "drop_incomplete_pairs",
-    "five_part_fair_score",
+    "eval_log_interp_bounds",
     "guessing_bounds_auc",
     "highest_score_over_analyses",
+    "summarize_binary_cutoff_accuracy",
     "summarize_histogram_group",
     "summarize_score_matrix",
 ]
@@ -49,30 +67,13 @@ ANALYSIS_KEY_COLS = (
     "reduction_mode",
     "model",
 )
-_ID_COLS = frozenset(
-    {
-        "participant_id",
-        "subject_id",
-        "patient_id",
-        "patient_group_id",
-        "child_id",
-        "pid",
-        "pid_hash",
-        "subject",
-        "study_id",
-    }
+BALANCED_ACCURACY_COLS = (
+    "bal_acc_pct",
+    "bal_acc_ci95_lo",
+    "bal_acc_ci95_hi",
+    "sens_pct",
+    "spec_pct",
 )
-_SCOPE_LABELS = {
-    "EC_baseline": "Eyes closed",
-    "EO_baseline": "Eyes open",
-    "pooled": "Both eye states",
-}
-
-
-def assert_no_identifiers(keys: Sequence[str], context: str) -> None:
-    """Raise ``ValueError`` if ``keys`` contains any child or patient identifier column."""
-    if found := sorted({str(k).lower() for k in keys} & _ID_COLS):
-        raise ValueError(f"Identifier columns {found} are not permitted in {context}.")
 
 
 def analysis_key(row: Mapping[str, Any] | pd.Series) -> str:
@@ -95,24 +96,134 @@ def classify_guessing_position(n_children: np.ndarray, aucs: np.ndarray) -> np.n
     return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
 
 
-def drop_incomplete_pairs(scores: xr.DataArray) -> xr.DataArray:
-    """Drop unbalanced matched pairs and mask half-missing pairs to NaN per analysis row."""
+def eval_log_interp_bounds(
+    n_arr: np.ndarray,
+    grid_n: Sequence[float] | np.ndarray,
+    grid_lo: Sequence[float] | np.ndarray,
+    grid_hi: Sequence[float] | np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Interpolate tabulated chance bounds linearly in ``log(N)``."""
+    gn = np.asarray(grid_n, float)
+    lx, lg = np.log(np.clip(np.asarray(n_arr, float), gn[0], gn[-1])), np.log(gn)
+    return np.interp(lx, lg, np.asarray(grid_lo, float)), np.interp(
+        lx, lg, np.asarray(grid_hi, float)
+    )
+
+
+def classify_curve_position(
+    n_children: np.ndarray, aucs: np.ndarray, *, curve: Mapping[str, Any] | None = None
+) -> np.ndarray:
+    """Classify analysis AUCs against analytical or precomputed empirical chance curves."""
+    if curve is None:
+        return classify_guessing_position(n_children, aucs)
+    lo, hi = eval_log_interp_bounds(n_children, curve["grid_n"], curve["grid_lo"], curve["grid_hi"])
+    vals = np.asarray(aucs, float)
+    return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
+
+
+def build_null_curves(
+    summaries: pd.DataFrame,
+    *,
+    n_points: int,
+    n_shuffles: int,
+    seed: int,
+    grid_min: float,
+    grid_max: float,
+) -> dict[str, dict[str, Any]]:
+    """Precompute empirical macro OvR chance curves for multiclass targets in ``summaries``."""
+    mc = summaries.loc[summaries["n_c2"].notna() & (summaries["n_c2"] > 0)]
+    if mc.empty:
+        return {}
+    grid_n = np.geomspace(float(grid_min), float(grid_max), int(n_points))
+    log_n, curves, n_shuf = np.log(grid_n), {}, int(n_shuffles)
+    for target, grp in mc.groupby("target", sort=True):
+        denom = grp["n_children"].to_numpy(float)
+        ok = denom > 0
+        raw = [
+            float(np.median(grp.loc[ok, c].to_numpy(float) / denom[ok]))
+            for c in ("n_neg", "n_pos", "n_c2")
+        ]
+        shares = [v / sum(raw) for v in raw]
+        n_cls, rng = len(shares), np.random.default_rng(int(seed))
+        lo_raw, hi_raw = np.empty(len(grid_n)), np.empty(len(grid_n))
+        for idx, n_val in enumerate(grid_n):
+            n_tot = int(round(float(n_val)))
+            cnts = [max(2, int(round(n_tot * s))) for s in shares[:-1]]
+            cnts.append(max(2, n_tot - sum(cnts)))
+            n_eff = sum(cnts)
+            ranks = [rankdata(col) for col in rng.dirichlet(np.ones(n_cls), size=n_eff).T]
+            perm = np.argsort(rng.random((n_shuf, n_eff)), axis=1)
+            macro, off = np.zeros(n_shuf), 0
+            for ci, nc in enumerate(cnts):
+                rsum = ranks[ci][perm[:, off : off + nc]].sum(axis=1)
+                macro += (rsum - nc * (nc + 1) * 0.5) / (nc * (n_eff - nc))
+                off += nc
+            lo_raw[idx], hi_raw[idx] = np.percentile(macro / n_cls, [2.5, 97.5])
+        hw = 0.5 * (hi_raw - lo_raw)
+        sm = np.exp(np.polyval(np.polyfit(log_n, np.log(hw), deg=2), log_n))
+        curves[str(target)] = {
+            "kind": "empirical_ovr",
+            "shares": shares,
+            "n_shuffles": n_shuf,
+            "grid_n": grid_n.tolist(),
+            "grid_lo": (0.5 - sm).tolist(),
+            "grid_hi": (0.5 + sm).tolist(),
+            "max_residual": float(np.max(np.abs(sm - hw))),
+        }
+    return curves
+
+
+def drop_incomplete_pairs(
+    scores: xr.DataArray,
+    *,
+    require_balanced_labels: bool | None = None,
+    max_dropped_pairs: int | None = None,
+) -> xr.DataArray:
+    """Drop incomplete matched pairs, count dropped pairs, and mask partial rows per analysis."""
     y = np.asarray(scores.coords["y"], dtype=int)
     pairs = np.asarray(scores.coords[MATCH_PAIR_COL])
-    df = pd.DataFrame({"pair": pairs, "pos": y == 1, "neg": y == 0, "ok": np.isin(y, [0, 1])})
-    st = df.groupby("pair", sort=False).agg(
-        ok=("ok", "all"), pos=("pos", "sum"), neg=("neg", "sum")
+    is_multiclass = scores.ndim == 3 or not np.all(np.isin(y, [0, 1]))
+    balanced = (
+        (not is_multiclass) if require_balanced_labels is None else bool(require_balanced_labels)
     )
-    valid = st.index[st["ok"] & (st["pos"] > 0) & (st["pos"] == st["neg"])]
-    kept = scores.isel(child=df["pair"].isin(valid).to_numpy())
-    if kept.sizes["child"] == 0:
-        return kept
+    frame = pd.DataFrame({"pair": pairs, "pos": y == 1, "neg": y == 0, "ok": y >= 0, "cnt": 1})
+    stats = frame.groupby("pair", sort=False).agg(
+        ok=("ok", "all"), pos=("pos", "sum"), neg=("neg", "sum"), cnt=("cnt", "sum")
+    )
+    valid = (
+        stats.index[stats["ok"] & (stats["pos"] > 0) & (stats["pos"] == stats["neg"])]
+        if balanced
+        else stats.index[stats["ok"] & (stats["cnt"] >= 2) & (stats["cnt"] % 2 == 0)]
+    )
+    n_dropped_pairs = int(len(stats) - len(valid))
+    if max_dropped_pairs is not None and n_dropped_pairs > int(max_dropped_pairs):
+        raise ValueError(
+            f"Dropped {n_dropped_pairs} incomplete/unbalanced pair(s) (max {max_dropped_pairs})."
+        )
+    kept = scores.isel(child=frame["pair"].isin(valid).to_numpy())
     _, inv = np.unique(np.asarray(kept.coords[MATCH_PAIR_COL]), return_inverse=True)
     arr = np.atleast_2d(kept.to_numpy().astype(np.float64, copy=False))
+    nonfin = ~np.isfinite(arr) if arr.ndim == 2 else ~np.all(np.isfinite(arr), axis=-1)
     bad = np.zeros((int(inv.max()) + 1, arr.shape[0]), dtype=np.int32)
-    np.add.at(bad, inv, (~np.isfinite(arr)).T)
-    masked = np.where(bad[inv].T > 0, np.nan, arr)
-    return kept.copy(data=masked[0] if kept.ndim == 1 else masked)
+    np.add.at(bad, inv, nonfin.T)
+    mask = bad[inv].T > 0
+    masked = np.where(mask[..., None] if arr.ndim == 3 else mask, np.nan, arr)
+    out = kept.copy(data=masked[0] if kept.ndim == 1 else masked)
+    out.attrs["n_dropped_pairs"] = n_dropped_pairs
+    return out
+
+
+def _matrix_aucs(arr: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Compute ROC-AUC (or macro OvR AUC when ``arr`` is 3D) over 1D or 2D labels."""
+    if arr.ndim == 2:
+        return ranked_auc(arr, labels)
+    lab = np.atleast_2d(labels)
+    total = np.zeros((arr.shape[0], lab.shape[0]), dtype=np.float64)
+    n_cls = arr.shape[2]
+    for cls_idx in range(n_cls):
+        total += ranked_auc(arr[:, :, cls_idx], (lab == cls_idx).astype(np.float64))
+    out = total / float(n_cls)
+    return out[:, 0] if np.asarray(labels).ndim == 1 else out
 
 
 def highest_score_over_analyses(
@@ -124,10 +235,9 @@ def highest_score_over_analyses(
     scope: str,
     kind: str,
     coverage_fraction: float = 0.80,
-) -> dict[str, Any] | None:
+    max_dropped_rows: int = 0,
+) -> dict[str, Any]:
     """Highest per-child AUC over analyses covering at least ``coverage_fraction``."""
-    if summary_df.empty:
-        return None
     m = (
         (summary_df["cohort"] == cohort)
         & (summary_df["target"] == target)
@@ -136,12 +246,13 @@ def highest_score_over_analyses(
         & (summary_df["kind"] == kind)
     )
     sub = summary_df.loc[m]
-    if sub.empty:
-        return None
     kept = sub.loc[sub["n_children"] >= coverage_fraction * float(sub["n_children"].max())]
+    n_dropped_rows = int(kept["child_auc"].isna().sum())
+    if n_dropped_rows > max_dropped_rows:
+        raise ValueError(
+            f"Dropped {n_dropped_rows} analysis row(s) with NaN child_auc (max {max_dropped_rows})."
+        )
     kept = kept.dropna(subset=["child_auc"])
-    if kept.empty:
-        return None
     best = kept.loc[kept["child_auc"].idxmax()]
     return {
         "cohort": cohort,
@@ -151,6 +262,7 @@ def highest_score_over_analyses(
         "kind": kind,
         "n_total": int(len(sub)),
         "n_kept": int(len(kept)),
+        "n_dropped_rows": n_dropped_rows,
         "n_children_best": int(best["n_children"]),
         "n_pos_best": int(best["n_pos"]),
         "n_neg_best": int(best["n_neg"]),
@@ -169,7 +281,7 @@ def chance_band_for_highest_auc(
     strata = np.asarray(data.coords[MATCH_PAIR_COL]) if has_pair else np.zeros(len(y), np.int8)
     rng = np.random.default_rng(seed)
     perms = [permute_labels_within_strata(y, strata, random_state=rng) for _ in range(n_shuffles)]
-    aucs = ranked_auc(data.to_numpy(), np.vstack([y, *perms]))
+    aucs = _matrix_aucs(data.to_numpy(), np.vstack([y, *perms]))
     best_i = int(np.nanargmax(aucs[:, 0]))
     hi = float(aucs[best_i, 0])
     if n_shuffles <= 0:
@@ -194,47 +306,6 @@ def chance_band_for_highest_auc(
     }
 
 
-def _oof_auc(arr: np.ndarray, y: np.ndarray, groups: np.ndarray, n_parts: int, seed: int) -> float:
-    n_sp = safe_group_n_splits(y, groups, requested=n_parts, stratified=True)
-    cv = StratifiedGroupKFold(n_splits=n_sp, shuffle=True, random_state=seed)
-    oof = np.full(len(y), np.nan, dtype=np.float64)
-    for tr, te in cv.split(np.zeros(len(y)), y, groups):
-        oof[te] = arr[int(np.nanargmax(ranked_auc(arr[:, tr], y[tr]))), te]
-    return float(ranked_auc(oof, y))
-
-
-def five_part_fair_score(
-    scores: xr.DataArray,
-    *,
-    n_parts: int = 5,
-    n_repeats: int = 200,
-    n_bootstrap: int = 200,
-    seed: int = 0,
-) -> dict[str, float]:
-    """k-part out-of-fold selection AUC and unit-level bootstrap 95% CI."""
-    has_pair = MATCH_PAIR_COL in scores.coords
-    data = drop_incomplete_pairs(scores) if has_pair else scores
-    arr, y = data.to_numpy(), np.asarray(data.coords["y"], dtype=np.int8)
-    groups = np.asarray(data.coords[MATCH_PAIR_COL]) if has_pair else np.arange(len(y))
-    rng = np.random.default_rng(seed)
-    rep = [_oof_auc(arr, y, groups, n_parts, int(rng.integers(0, 2**31))) for _ in range(n_repeats)]
-    g_idx = [np.flatnonzero(groups == g) for g in np.unique(groups)]
-    boot = np.full(n_bootstrap, np.nan, dtype=np.float64)
-    for b in range(n_bootstrap):
-        idx = np.concatenate([g_idx[p] for p in rng.integers(0, len(g_idx), size=len(g_idx))])
-        if len(np.unique(y[idx])) >= 2 and len(np.unique(groups[idx])) >= 2:
-            boot[b] = _oof_auc(
-                arr[:, idx], y[idx], groups[idx], n_parts, int(rng.integers(0, 2**31))
-            )
-    valid = boot[np.isfinite(boot)]
-    lo, hi = np.percentile(valid, [2.5, 97.5]) if len(valid) else (np.nan, np.nan)
-    return {
-        "fair_auc": float(np.nanmean(rep)),
-        "fair_ci95_low": float(lo),
-        "fair_ci95_high": float(hi),
-    }
-
-
 def summarize_histogram_group(
     labels: np.ndarray, scores: np.ndarray, *, non_adhd_quantile: float = 0.80
 ) -> dict[str, float | int]:
@@ -246,70 +317,125 @@ def summarize_histogram_group(
     return {
         "n_adhd": int(len(s_pos)),
         "n_non_adhd": int(len(s_neg)),
-        "auc": float(ranked_auc(sc[ok], y[ok])),
+        "auc": float(roc_auc_score(y[ok], sc[ok])),
         "threshold_at_80_non_adhd": thr,
         "actual_non_adhd_cleared_pct": 100.0 * float(np.mean(s_neg <= thr)),
         "pct_adhd_flagged": 100.0 * float(np.mean(s_pos > thr)),
     }
 
 
-def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
-    """Highest AUC, chance band, best-row finite counts, and five-part fair score."""
-    npz_path = Path(task["npz_path"])
-    with np.load(npz_path) as z:
-        coords: dict[str, Any] = {"y": ("child", np.asarray(z["y"], dtype=np.int8))}
-        if MATCH_PAIR_COL in z:
-            coords[MATCH_PAIR_COL] = ("child", np.asarray(z[MATCH_PAIR_COL]))
-        scores = xr.DataArray(
-            np.asarray(z["S"], dtype=np.float64), dims=("analysis", "child"), coords=coords
+def summarize_binary_cutoff_accuracy(
+    y: np.ndarray,
+    scores: np.ndarray,
+    *,
+    groups: np.ndarray | None = None,
+    threshold: float = 0.5,
+    n_bootstrap: int = 1000,
+    seed: int = 0,
+) -> dict[str, float]:
+    """Fixed-cutoff sensitivity, specificity, balanced accuracy, and bootstrap 95% CI."""
+    y_a, s_a = np.asarray(y, int), np.asarray(scores, float)
+    ok = np.isfinite(s_a) & np.isin(y_a, [0, 1])
+    y_ok, s_ok = y_a[ok], s_a[ok]
+    pred = (s_ok >= threshold).astype(int)
+    pos_m, neg_m = y_ok == 1, y_ok == 0
+    sens = 100.0 * int(np.sum(pred[pos_m] == 1)) / int(np.sum(pos_m))
+    spec = 100.0 * int(np.sum(pred[neg_m] == 0)) / int(np.sum(neg_m))
+    lo = hi = float("nan")
+    if n_bootstrap > 0:
+        uids = np.asarray(groups)[ok] if groups is not None else np.arange(len(y_ok))
+        _, inv = np.unique(uids, return_inverse=True)
+        nu, pos, neg = (
+            int(inv.max()) + 1,
+            (y_ok == 1).astype(np.int64),
+            (y_ok == 0).astype(np.int64),
         )
+        u_p, u_n = np.bincount(inv, pos, nu), np.bincount(inv, neg, nu)
+        u_tp = np.bincount(inv, pos * (pred == 1), nu)
+        u_tn = np.bincount(inv, neg * (pred == 0), nu)
+        rng = np.random.default_rng(seed)
+        m = np.array(
+            [np.bincount(rng.integers(0, nu, size=nu), minlength=nu) for _ in range(n_bootstrap)]
+        )
+        pt, nt = m @ u_p, m @ u_n
+        v = (pt > 0) & (nt > 0)
+        boot = 50.0 * ((m[v] @ u_tp) / pt[v] + (m[v] @ u_tn) / nt[v])
+        lo, hi = (float(x) for x in np.percentile(boot, [2.5, 97.5]))
+    return dict(zip(BALANCED_ACCURACY_COLS, (0.5 * (sens + spec), lo, hi, sens, spec), strict=True))
+
+
+def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
+    """Highest AUC, chance band, best-row counts, and cutoff balanced accuracy."""
+    npz_path = Path(task["npz_path"])
+    with np.load(npz_path) as loaded:
+        coords: dict[str, Any] = {"y": ("child", np.asarray(loaded["y"], dtype=np.int8))}
+        if MATCH_PAIR_COL in loaded:
+            coords[MATCH_PAIR_COL] = ("child", np.asarray(loaded[MATCH_PAIR_COL]))
+        s_raw = np.asarray(loaded["S"], dtype=np.float64)
+        dims = ("analysis", "child", "class") if s_raw.ndim == 3 else ("analysis", "child")
+        scores = xr.DataArray(s_raw, dims=dims, coords=coords)
+
     meta = read_table(npz_path.with_name(f"{npz_path.stem}_meta.parquet"), drop_all_empty=False)
-    cov = float(task.get("coverage_fraction", 0.80))
-    kept = meta["coverage_frac"].to_numpy(dtype=float) >= cov
+    kept = meta["coverage_frac"].to_numpy(float) >= float(task["coverage_fraction"])
     meta_k, scores_k = meta.loc[kept].reset_index(drop=True), scores.isel(analysis=kept)
-    if meta_k.empty:
-        raise ValueError(f"No analyses meet coverage >= {cov} in {npz_path}.")
+    for kcol in ("cohort", "target", "scope", "kind"):
+        if int(meta_k[kcol].nunique()) != 1:
+            raise ValueError(f"Expected unique {kcol!r} in {npz_path}.")
+
+    vals_arr = scores_k.to_numpy()
+    has_fin = np.any(np.isfinite(vals_arr), axis=tuple(range(1, vals_arr.ndim)))
+    n_drop, max_drop = int((~has_fin).sum()), int(task["max_dropped_rows"])
+    if n_drop > max_drop:
+        raise ValueError(f"{npz_path}: {n_drop} non-finite analysis row(s) (max {max_drop}).")
+    if n_drop:
+        meta_k = meta_k.loc[has_fin].reset_index(drop=True)
+        scores_k = scores_k.isel(analysis=has_fin)
+
     matched = MATCH_PAIR_COL in scores_k.coords
-    data = drop_incomplete_pairs(scores_k) if matched else scores_k
-    seed = int(task.get("seed", 0))
-    chance = chance_band_for_highest_auc(
-        data, n_shuffles=int(task.get("n_shuffles", 1000)), seed=seed
-    )
-    fair = five_part_fair_score(
-        data,
-        n_parts=int(task.get("n_parts", 5)),
-        n_repeats=int(task.get("n_repeats", 200)),
-        n_bootstrap=int(task.get("n_bootstrap", 200)),
-        seed=seed,
-    )
+    if matched:
+        max_dp = task.get("max_dropped_pairs")
+        data = drop_incomplete_pairs(
+            scores_k,
+            require_balanced_labels=bool(task["require_balanced_labels"]),
+            max_dropped_pairs=None if max_dp is None else int(max_dp),
+        )
+        n_dropped_pairs = int(data.attrs["n_dropped_pairs"])
+    else:
+        data, n_dropped_pairs = scores_k, 0
+
+    seed = int(task["seed"])
+    chance = chance_band_for_highest_auc(data, n_shuffles=int(task["n_shuffles"]), seed=seed)
     b_i = chance["best_index"]
-    best = meta_k.iloc[b_i]
-    y_b = np.asarray(data.coords["y"], dtype=int)[np.isfinite(data.to_numpy()[b_i])]
-    n_pos, n_neg = int(np.sum(y_b == 1)), int(np.sum(y_b == 0))
-    return {
-        "cohort": str(best["cohort"]),
-        "target": str(best["target"]),
-        "matched": matched,
-        "scope": str(best["scope"]),
-        "kind": str(best["kind"]),
-        "n_analyses_total": int(len(meta)),
-        "n_analyses_kept": int(len(meta_k)),
-        "n_children_best": n_pos + n_neg,
-        "n_pos_best": n_pos,
-        "n_neg_best": n_neg,
-        "highest_auc": chance["highest_auc"],
-        "chance_p95": chance["chance_p95"],
-        "p_highest": chance["p_value"],
-        "above_chance": chance["above_chance"],
-        "best_analysis": analysis_key(best),
-        **fair,
-    }
+    best, b_row = meta_k.iloc[b_i], data.to_numpy()[b_i]
+    fin = np.isfinite(b_row) if b_row.ndim == 1 else np.all(np.isfinite(b_row), axis=-1)
+    y_all = np.asarray(data.coords["y"], int)
+    y_best = y_all[fin]
+    if data.ndim == 3:
+        cc = [int(np.sum(y_best == c)) for c in range(int(data.sizes["class"]))]
+        n_pos, n_neg, cnt_lbl = cc[1], cc[0], "/".join(map(str, cc))
+        cutoff = dict.fromkeys(BALANCED_ACCURACY_COLS, float("nan"))
+    else:
+        n_pos, n_neg = int(np.sum(y_best == 1)), int(np.sum(y_best == 0))
+        cnt_lbl = f"{n_pos}/{n_neg}"
+        groups = np.asarray(data.coords[MATCH_PAIR_COL]) if matched else None
+        cutoff = summarize_binary_cutoff_accuracy(
+            y_all, b_row, groups=groups, n_bootstrap=int(task["ba_n_bootstrap"]), seed=seed
+        )
+    out = {k: str(best[k]) for k in ("cohort", "target", "scope", "kind", "variant")}
+    out |= {"matched": matched, "search_variant": str(task["search_variant"])}
+    out |= {"n_analyses_total": len(meta), "n_analyses_kept": len(meta_k)}
+    out |= {"n_dropped_rows": n_drop, "n_dropped_pairs": n_dropped_pairs}
+    out |= {"n_children_best": len(y_best), "n_pos_best": n_pos, "n_neg_best": n_neg}
+    out |= {"counts_label": cnt_lbl, "highest_auc": chance["highest_auc"]}
+    out |= {"chance_p95": chance["chance_p95"], "p_highest": chance["p_value"]}
+    out |= {"above_chance": chance["above_chance"], "best_analysis": analysis_key(best)}
+    return out | cutoff
 
 
 def _covariate_block(frame: pd.DataFrame) -> dict[str, int]:
-    epi = pd.to_numeric(frame["epilepsy"], errors="coerce").fillna(0).astype(int)
-    res = pd.to_numeric(frame["asm_resistant"], errors="coerce").fillna(0).astype(int)
-    aut = pd.to_numeric(frame["autism"], errors="coerce").fillna(0).astype(int)
+    epi = frame["epilepsy"].astype(int)
+    res = frame["asm_resistant"].astype(int)
+    aut = frame["autism"].astype(int)
     sex = frame["sex"].astype(str).str.strip().str.upper()
     age = frame["age_group"].astype(str).str.strip()
     return {
@@ -320,64 +446,121 @@ def _covariate_block(frame: pd.DataFrame) -> dict[str, int]:
         "n_autism": int((aut == 1).sum()),
         "n_female": int((sex == "F").sum()),
         "n_male": int((sex == "M").sum()),
-        "n_age_5_8": int((age == "5-8").sum()),
-        "n_age_9_12": int((age == "9-12").sum()),
-        "n_age_13_18": int((age == "13-18").sum()),
+        **{
+            f"n_age_{lbl.replace('-', '_')}": int((age == lbl).sum())
+            for lbl in AGE_GROUP_LABELS[1:]
+        },
     }
 
 
 def build_score_matrix(
     fits_df: pd.DataFrame, preds_by_key: Mapping[tuple[str, str], pd.DataFrame], *, matched: bool
 ) -> tuple[xr.DataArray, pd.DataFrame]:
-    """Aggregate fit predictions into an anonymous ``(analysis, child)`` score matrix."""
-    fit_rows, per_fit, y_map, pair_map = [], [], {}, {}
+    """Aggregate fit predictions into an anonymous score matrix (2D binary or 3D multiclass)."""
+    fit_rows, per_fit, y_map, pair_map, n_cls = [], [], {}, {}, 2
     for _, row in fits_df.iterrows():
-        sub = preds_by_key.get((str(row["fit"]), str(row["model"])))
-        if sub is None or sub.empty:
-            continue
-        cs = child_scores(sub)
-        per_fit.append(cs)
+        sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
+        pcols = proba_columns(sub.columns)
+        is_mc = len(pcols) > 2
+        units = child_unit_predictions(sub)
+        n_cls = max(n_cls, len(pcols)) if is_mc else n_cls
+        per_fit.append((units, pcols if is_mc else None))
         fit_rows.append(dict(row))
-        y_map.update(zip(cs["child"].astype(str), cs["y"].astype(int), strict=True))
+        for ukey, y_val in zip(units["unit_key"], units["y"].astype(int), strict=True):
+            if ukey in y_map and y_map[ukey] != y_val:
+                raise ValueError("Conflicting target labels for an inference unit across fits.")
+            y_map[ukey] = y_val
         if matched:
-            pair_map.update(zip(sub[child_column(sub)].astype(str), sub["Group"], strict=True))
-    children = sorted(y_map)
-    col_idx = {cid: i for i, cid in enumerate(children)}
-    mat = np.full((len(per_fit), len(children)), np.nan, dtype=np.float64)
-    for r_i, cs in enumerate(per_fit):
-        mat[r_i, [col_idx[c] for c in cs["child"].astype(str)]] = cs["score"].to_numpy(float)
-    coords: dict[str, Any] = {"y": ("child", np.array([y_map[c] for c in children], np.int8))}
+            if "inference_unit" in sub.columns:
+                raw_keys: Any = sub["inference_unit"].astype(str)
+            else:
+                ch_s = sub[child_column(sub)].astype(str)
+                raw_keys = (
+                    zip(ch_s, sub["y_true"].astype(int), strict=True)
+                    if any(isinstance(uk, tuple) for uk in units["unit_key"])
+                    else ch_s
+                )
+            pair_map.update(zip(raw_keys, sub["Group"], strict=True))
+
+    unit_keys = sorted(y_map)
+    col_idx = {ukey: idx for idx, ukey in enumerate(unit_keys)}
+    shape = (len(per_fit), len(unit_keys), n_cls) if n_cls > 2 else (len(per_fit), len(unit_keys))
+    mat = np.full(shape, np.nan, dtype=np.float64)
+    for row_idx, (units, pcols) in enumerate(per_fit):
+        c_idx = [col_idx[ukey] for ukey in units["unit_key"]]
+        mat[row_idx, c_idx] = (
+            units[pcols].to_numpy(float) if pcols is not None else units["score"].to_numpy(float)
+        )
+    dims: tuple[str, ...] = ("analysis", "child", "class") if n_cls > 2 else ("analysis", "child")
+    n_fin = np.sum(np.all(np.isfinite(mat), axis=-1) if n_cls > 2 else np.isfinite(mat), axis=1)
+    inv_max = 1.0 / int(n_fin.max())
+    coords: dict[str, Any] = {"y": ("child", np.array([y_map[uk] for uk in unit_keys], np.int8))}
     if matched:
-        coords[MATCH_PAIR_COL] = ("child", np.array([pair_map[c] for c in children]))
+        coords[MATCH_PAIR_COL] = ("child", np.array([pair_map[uk] for uk in unit_keys]))
     meta = pd.DataFrame(fit_rows)
-    n_fin = np.sum(np.isfinite(mat), axis=1)
-    meta["coverage_frac"] = n_fin / float(max(1, int(n_fin.max())) if len(n_fin) else 1)
-    return xr.DataArray(mat, dims=("analysis", "child"), coords=coords), meta
+    meta["coverage_frac"] = n_fin * inv_max
+    return xr.DataArray(mat, dims=dims, coords=coords), meta
 
 
 def build_analysis_summaries(
-    fits_df: pd.DataFrame, preds_by_key: Mapping[tuple[str, str], pd.DataFrame]
+    fits_df: pd.DataFrame,
+    preds_by_key: Mapping[tuple[str, str], pd.DataFrame],
+    *,
+    null_curve_cfg: Mapping[str, Any] | None = None,
 ) -> pd.DataFrame:
-    """Compute per-analysis child AUCs, counts, and precomputed guessing-curve positions."""
+    """Compute per-analysis child AUCs, counts, and guessing-curve positions."""
     rows: list[dict[str, Any]] = []
     for _, row in fits_df.iterrows():
-        sub = preds_by_key.get((str(row["fit"]), str(row["model"])))
-        if sub is None or sub.empty:
-            continue
-        cs = child_scores(sub)
-        y, sc = cs["y"].to_numpy(int), cs["score"].to_numpy(float)
-        ok = np.isfinite(sc) & np.isin(y, [0, 1])
-        n_pos, n_neg = int(np.sum(y[ok] == 1)), int(np.sum(y[ok] == 0))
-        auc = float(ranked_auc(sc[ok], y[ok])) if (n_pos and n_neg) else float("nan")
+        sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
+        pcols, units = proba_columns(sub.columns), child_unit_predictions(sub)
         base = {k: v for k, v in row.items() if k != "fit"}
+        y = units["y"].to_numpy(int)
+        if len(pcols) > 2:
+            p_mat = units[pcols].to_numpy(float)
+            ok = np.all(np.isfinite(p_mat), axis=1) & (y >= 0)
+            y_ok, p_ok = y[ok], p_mat[ok]
+            auc = float(
+                roc_auc_score(
+                    y_ok, p_ok / p_ok.sum(axis=1, keepdims=True), multi_class="ovr", average="macro"
+                )
+            )
+            extra = {"n_children": len(y_ok), "n_c2": int(np.sum(y_ok == 2))}
+        else:
+            sc = units["score"].to_numpy(float)
+            ok = np.isfinite(sc) & np.isin(y, [0, 1])
+            y_ok = y[ok]
+            auc = float(roc_auc_score(y_ok, sc[ok]))
+            extra = {
+                "n_children": int(units.loc[ok, "child"].nunique()),
+                "n_obs": len(y_ok),
+                "n_c2": float("nan"),
+            }
         rows.append(
-            {**base, "n_children": n_pos + n_neg, "n_pos": n_pos, "n_neg": n_neg, "child_auc": auc}
+            {
+                **base,
+                **extra,
+                "n_pos": int(np.sum(y_ok == 1)),
+                "n_neg": int(np.sum(y_ok == 0)),
+                "child_auc": auc,
+            }
         )
+
     frame = pd.DataFrame(rows)
-    if not frame.empty:
-        frame["guessing_position"] = classify_guessing_position(
-            frame["n_children"].to_numpy(float), frame["child_auc"].to_numpy(float)
+    is_mc = frame["n_c2"].notna() & (frame["n_c2"] > 0)
+    frame["guessing_position"] = ""
+    if (~is_mc).any():
+        frame.loc[~is_mc, "guessing_position"] = classify_guessing_position(
+            frame.loc[~is_mc, "n_children"].to_numpy(float),
+            frame.loc[~is_mc, "child_auc"].to_numpy(float),
         )
+    if is_mc.any() and null_curve_cfg is not None:
+        for target, curve in build_null_curves(frame.loc[is_mc], **null_curve_cfg).items():
+            mask = frame["target"].astype(str) == target
+            frame.loc[mask, "guessing_position"] = classify_curve_position(
+                frame.loc[mask, "n_children"].to_numpy(float),
+                frame.loc[mask, "child_auc"].to_numpy(float),
+                curve=curve,
+            )
     return frame
 
 
@@ -387,36 +570,63 @@ def build_cohort_counts(
     raw_total: int,
     analysed_ids: Sequence[str],
     cohort_ids: Sequence[str],
+    ec_subjects: Sequence[str] | set[str] | None = None,
+    eo_subjects: Sequence[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Build anonymous cohort exclusion counts, covariates, and UpSet overlap counts."""
-    id_col = "patient_group_id" if "patient_group_id" in participants_df else "participant_id"
-    dedup = participants_df.drop_duplicates(subset=[id_col]).copy()
-    dedup[id_col] = dedup[id_col].astype(str)
-    sub = dedup.loc[dedup[id_col].isin(set(map(str, cohort_ids)))].copy()
-    for col in ("adhd", "epilepsy", "autism"):
-        sub[col] = pd.to_numeric(sub[col], errors="raise").astype(int)
+    id_col = patient_id_col(participants_df)
+    frame = (
+        _annotate_bids_rest_availability(participants_df, ec_subjects or (), eo_subjects or ())
+        if (ec_subjects is not None or eo_subjects is not None)
+        else participants_df
+    )
+    ids_s = frame[id_col].astype(str)
+    coh_set, ana_set = set(map(str, cohort_ids)), set(map(str, analysed_ids))
+    reps = []
+    for _, rows in frame.loc[ids_s.isin(coh_set)].groupby(
+        ids_s.loc[ids_s.isin(coh_set)], sort=True
+    ):
+        if "has_rest" in rows.columns:
+            _, pool, _, _ = _classify_bids_child_pool(rows)
+        else:
+            age_ok = rows["age_group"].astype(str).str.strip() != AGE_EXCLUDED_GROUP
+            elig = rows.loc[age_ok] if age_ok.any() else rows
+            is_stim = pd.to_numeric(elig["adhd"]).astype(int).eq(1) & pd.to_numeric(
+                elig["psychostimulant"]
+            ).astype(int).eq(1)
+            pool = elig.loc[is_stim] if is_stim.any() else elig
+        reps.append(select_representative_row(pool))
+    sub = pd.DataFrame(reps).reset_index(drop=True)
+    for col in ("adhd", "epilepsy", "autism", "asm_resistant"):
+        sub[col] = pd.to_numeric(sub[col]).astype(int)
     if "adhd_med" in sub.columns:
-        sub["adhd_med"] = sub["adhd_med"].fillna("none").astype(str).str.strip().str.lower()
+        raw_med = sub["adhd_med"]
+        med_s = raw_med.astype(str).str.strip().str.lower()
+        if raw_med.isna().any() or med_s.eq("").any():
+            raise ValueError("Missing or empty adhd_med values in participants table.")
+        sub["adhd_med"] = med_s
     else:
-        med = (
-            sub.get("psychostimulant_category", pd.Series("", index=sub.index))
-            .fillna("")
-            .astype(str)
-            .str.strip()
-            .str.lower()
-        )
-        on_s = pd.to_numeric(sub.get("psychostimulant", 0), errors="coerce").fillna(0).astype(int)
-        sub["adhd_med"] = np.where(on_s == 1, np.where(med == "", "other", med), "none")
-    grp = ["adhd", "epilepsy", "autism", "adhd_med"]
+        cat_raw = sub["psychostimulant_category"]
+        med = cat_raw.astype(str).str.strip().str.lower()
+        on_s = pd.to_numeric(sub["psychostimulant"]).astype(int)
+        bad = (on_s == 1) & (cat_raw.isna() | med.isin({"", "no psychostimulant"}))
+        if bad.any():
+            raise ValueError(
+                f"{int(bad.sum())} stimulant-medicated child(ren) have missing or "
+                "'no psychostimulant' category."
+            )
+        sub["adhd_med"] = np.where(on_s == 1, med, "none")
+
+    grp_cols = ["adhd", "epilepsy", "autism", "adhd_med"]
     upset = (
-        sub.groupby(grp, as_index=False)
+        sub.groupby(grp_cols, as_index=False)
         .size()
         .rename(columns={"size": "count"})
         .query("count > 0")
-        .sort_values(by=["count", *grp], ascending=[False, False, True, True, True])
+        .sort_values(by=["count", *grp_cols], ascending=[False, False, True, True, True])
         .reset_index(drop=True)
     )
-    analysed = int(dedup[id_col].isin(set(map(str, analysed_ids))).sum())
+    analysed = int(ids_s.drop_duplicates().isin(ana_set).sum())
     return {
         "raw_total": int(raw_total),
         "analysed_total": analysed,
@@ -434,7 +644,7 @@ def build_histogram_data(
     chance_df: pd.DataFrame,
     group_specs: Sequence[Mapping[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """Select each group's best cell and precompute anonymous histogram scores and stats."""
+    """Select each group's best cell and precompute anonymous code-keyed histogram data."""
     desc = chance_df.loc[chance_df["kind"] == "descriptors"]
     out: dict[str, dict[str, Any]] = {}
     for spec in group_specs:
@@ -449,13 +659,10 @@ def build_histogram_data(
         vec = data.to_numpy()[keys.index(str(best["best_analysis"]))]
         ok = np.isfinite(vec)
         labels, vals = np.asarray(data.coords["y"], dtype=int)[ok], vec[ok]
-        s_lbl = _SCOPE_LABELS.get(scope, scope)
         out[gkey] = {
             "group_key": gkey,
             "cohort": cohort,
             "scope": scope,
-            "scope_label": s_lbl,
-            "cell_label": f"{s_lbl}, {'matched' if matched else 'not matched'}",
             "matched": matched,
             "above_chance": bool(best["above_chance"]),
             "labels": [int(v) for v in labels],
@@ -472,9 +679,9 @@ def build_schematic_counts(
     n_target_analyses: int,
     n_window_features: int,
     n_recording_features: int,
-    window_seconds: int = 10,
-    coverage_fraction: float = 0.80,
-    n_shuffles: int = 1000,
+    window_seconds: int,
+    coverage_fraction: float,
+    n_shuffles: int,
 ) -> dict[str, Any]:
     """Extract workflow schematic counts from ``fits.parquet`` and ``classical.yaml``."""
     succ = fits_df.loc[fits_df["status"] == "success"]
@@ -512,8 +719,10 @@ def build_decoding_figure_inputs(
     cohort_ids: Sequence[str],
     n_window_features: int,
     n_recording_features: int,
-    window_seconds: int = 10,
-    **summary_kwargs: Any,
+    summary_cfg: Mapping[str, Any],
+    split_variants_cohorts: Sequence[str] = (),
+    ec_subjects: Sequence[str] | set[str] | None = None,
+    eo_subjects: Sequence[str] | set[str] | None = None,
 ) -> dict[str, Path]:
     """Build all derived figure inputs directly from repo decoding outputs and write them."""
     mat_dir = output_dir / "matrices"
@@ -523,24 +732,52 @@ def build_decoding_figure_inputs(
     p_keys = [preds["fit"].astype(str), preds["Model"].astype(str)]
     preds_by_key = {(str(f), str(m)): part for (f, m), part in preds.groupby(p_keys, sort=False)}
     succ = fits_df.loc[fits_df["status"] == "success"]
-    summaries = build_analysis_summaries(succ, preds_by_key)
-    matrices, chance_rows, n_shuf = {}, [], int(summary_kwargs.get("n_shuffles", 1000))
-    cols = ["cohort", "target", "matched", "scope", "kind"]
-    for idx, ((coh, tgt, mat, sc, kind), grp) in enumerate(succ.groupby(cols, sort=True)):
+    null_curve_cfg = summary_cfg["null_curves"]
+    summaries = build_analysis_summaries(succ, preds_by_key, null_curve_cfg=null_curve_cfg)
+
+    n_shuf = int(summary_cfg["n_shuffles"])
+    cov = float(summary_cfg["coverage_fraction"])
+    unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
+    base_task = {
+        **{k: int(summary_cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
+        "coverage_fraction": cov,
+    }
+
+    matrices, chance_rows = {}, []
+    split_set, idx = set(split_variants_cohorts), 0
+    for (coh, tgt, mat, sc, kind), grp in succ.groupby(
+        ["cohort", "target", "matched", "scope", "kind"], sort=True
+    ):
         is_mat = bool(mat)
-        scores, meta = build_score_matrix(grp, preds_by_key, matched=is_mat)
-        assert_no_identifiers(meta.columns, "score_matrix_meta")
-        stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}"
-        npz_p = mat_dir / f"{stem}.npz"
-        meta.to_parquet(mat_dir / f"{stem}_meta.parquet", index=False)
-        extra = {MATCH_PAIR_COL: np.asarray(scores.coords[MATCH_PAIR_COL])} if is_mat else {}
-        s_arr, y_arr = scores.to_numpy().astype(float), np.asarray(scores.coords["y"], np.int8)
-        np.savez_compressed(npz_p, S=s_arr, y=y_arr, **extra)
-        if str(kind) == "descriptors":
-            matrices[(str(coh), str(tgt), is_mat, str(sc))] = (scores, meta)
-        n_s = n_shuf if str(kind) == "descriptors" else 0
-        task = {**summary_kwargs, "npz_path": npz_p, "n_shuffles": n_s, "seed": idx}
-        chance_rows.append(summarize_score_matrix(task))
+        sub_runs = [(grp, "all")]
+        if str(coh) in split_set and str(kind) == "descriptors":
+            sub_runs.extend((vg, str(vn)) for vn, vg in grp.groupby("variant", sort=True))
+        for sub, sv in sub_runs:
+            scores, meta = build_score_matrix(sub, preds_by_key, matched=is_mat)
+            sfx = "" if sv == "all" else f"__{sv}"
+            stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}{sfx}"
+            npz_p = mat_dir / f"{stem}.npz"
+            write_table(meta, mat_dir / f"{stem}_meta.parquet")
+            extra = {MATCH_PAIR_COL: np.asarray(scores.coords[MATCH_PAIR_COL])} if is_mat else {}
+            save_npz(
+                npz_p,
+                S=scores.to_numpy().astype(float),
+                y=np.asarray(scores.coords["y"], np.int8),
+                **extra,
+            )
+            if sv == "all" and str(kind) == "descriptors":
+                matrices[(str(coh), str(tgt), is_mat, str(sc))] = (scores, meta)
+            task = {
+                **base_task,
+                "npz_path": npz_p,
+                "n_shuffles": n_shuf if str(kind) == "descriptors" else 0,
+                "require_balanced_labels": str(tgt) not in unbal,
+                "seed": idx,
+                "search_variant": sv,
+            }
+            chance_rows.append(summarize_score_matrix(task))
+            idx += 1
+
     chance_df = pd.DataFrame(chance_rows)
     targets = {str(g["target"]) for g in group_specs}
     n_tgt = int(((summaries["target"].isin(targets)) & (summaries["kind"] == "descriptors")).sum())
@@ -549,6 +786,8 @@ def build_decoding_figure_inputs(
         raw_total=raw_total,
         analysed_ids=analysed_ids,
         cohort_ids=cohort_ids,
+        ec_subjects=ec_subjects,
+        eo_subjects=eo_subjects,
     )
     schematic = build_schematic_counts(
         fits_df,
@@ -556,63 +795,126 @@ def build_decoding_figure_inputs(
         n_target_analyses=n_tgt,
         n_window_features=n_window_features,
         n_recording_features=n_recording_features,
-        window_seconds=window_seconds,
-        coverage_fraction=float(summary_kwargs.get("coverage_fraction", 0.80)),
+        window_seconds=int(summary_cfg["window_seconds"]),
+        coverage_fraction=cov,
         n_shuffles=n_shuf,
     )
     hists = build_histogram_data(matrices, chance_df, group_specs)
-    assert_no_identifiers(list(cohort["upset"][0]) if cohort["upset"] else [], "cohort_counts")
-    for info in hists.values():
-        assert_no_identifiers(list(info), "histogram_data")
-    out: dict[str, Path] = {}
-    for name, df in (("analysis_summaries", summaries), ("chance_summary", chance_df)):
-        out[name] = output_dir / f"{name}.parquet"
-        assert_no_identifiers(df.columns, str(out[name]))
-        df.to_parquet(out[name], index=False)
-    for name, obj in (
-        ("cohort_counts", cohort),
-        ("histogram_data", hists),
-        ("schematic_counts", schematic),
-    ):
-        out[name] = write_json(output_dir / f"{name}.json", obj)
+    null_curves = build_null_curves(summaries, **null_curve_cfg)
+    out: dict[str, Path] = {
+        "analysis_summaries": write_table(summaries, output_dir / "analysis_summaries.parquet"),
+        "chance_summary": write_table(chance_df, output_dir / "chance_summary.parquet"),
+        "cohort_counts": write_json(output_dir / "cohort_counts.json", cohort),
+        "histogram_data": write_json(output_dir / "histogram_data.json", hists),
+        "schematic_counts": write_json(output_dir / "schematic_counts.json", schematic),
+    }
+    if null_curves:
+        out["null_curves"] = write_json(output_dir / "null_curves.json", null_curves)
     return out
 
 
 def main(argv: Sequence[str] | None = None) -> Path:
-    """CLI entry point for cluster sharded chance-band and fair-score computation."""
-    p = argparse.ArgumentParser(
-        description="Compute chance bands and fair scores on score matrices."
+    """CLI entry point with ``shard`` and ``figure-inputs`` subcommands."""
+    p = argparse.ArgumentParser(description="Compute decoding summaries and cluster shards.")
+    sub = p.add_subparsers(dest="command", required=True)
+    ps = sub.add_parser("shard")
+    for f in ("--config", "--matrix-dir", "--output-dir"):
+        ps.add_argument(f, type=Path, required=True)
+    for f in ("--shard-idx", "--n-shards", "--n-jobs"):
+        ps.add_argument(f, type=int, required=True)
+    ps.add_argument("--n-shuffles", type=int, default=None)
+    ps.add_argument("--coverage-fraction", type=float, default=None)
+
+    pf = sub.add_parser("figure-inputs")
+    fig_flags = (
+        "config fits-parquet predictions-parquet participants-tsv classical-config "
+        "figure-config cohort-aggregates recording-features output-dir"
     )
-    p.add_argument("--matrix-dir", type=Path, required=True)
-    p.add_argument("--output-dir", type=Path, required=True)
-    p.add_argument("--shard-idx", type=int, default=0)
-    p.add_argument("--n-shards", type=int, default=1)
-    p.add_argument("--n-jobs", type=int, default=1)
-    p.add_argument("--n-shuffles", type=int, default=1000)
-    p.add_argument("--n-repeats", type=int, default=200)
-    p.add_argument("--n-bootstrap", type=int, default=200)
-    p.add_argument("--coverage-fraction", type=float, default=0.80)
-    args = p.parse_args(argv)
-    base = {
-        "n_shuffles": args.n_shuffles,
-        "n_repeats": args.n_repeats,
-        "n_bootstrap": args.n_bootstrap,
-        "coverage_fraction": args.coverage_fraction,
-    }
-    tasks = [
-        {**base, "npz_path": path, "seed": idx}
-        for idx, path in enumerate(sorted(args.matrix_dir.glob("*.npz")))
-        if idx % args.n_shards == args.shard_idx
+    for f in fig_flags.split():
+        pf.add_argument(f"--{f}", type=Path, required=True)
+    for f in ("--window-features", "--cohort-config"):
+        pf.add_argument(f, type=Path, action="extend", nargs="+", required=True)
+    pf.add_argument("--split-variants-cohorts", nargs="*", default=())
+
+    a = p.parse_args(argv)
+    cfg = load_yaml_config(Path(a.config).expanduser().resolve())
+    if a.command == "shard":
+        unbal = {str(t) for t in cfg["unbalanced_pair_targets"]}
+        base = {
+            **{k: int(cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
+            "n_shuffles": int(cfg["n_shuffles"] if a.n_shuffles is None else a.n_shuffles),
+            "coverage_fraction": float(
+                cfg["coverage_fraction"] if a.coverage_fraction is None else a.coverage_fraction
+            ),
+            "search_variant": "all",
+        }
+        mat_paths = sorted(Path(a.matrix_dir).expanduser().resolve().glob("*.npz"))
+        tasks = [
+            {
+                **base,
+                "npz_path": mp,
+                "seed": i,
+                "require_balanced_labels": str(
+                    read_table(mp.with_name(f"{mp.stem}_meta.parquet")).iloc[0]["target"]
+                )
+                not in unbal,
+            }
+            for i, mp in enumerate(mat_paths)
+            if i % a.n_shards == a.shard_idx
+        ]
+        df = pd.DataFrame(
+            run_task_batch(tasks, summarize_score_matrix, max_workers=resolve_n_jobs(a.n_jobs))
+        )
+        out_p = Path(a.output_dir).expanduser().resolve()
+        return write_table(df, out_p / f"chance_summary_shard_{a.shard_idx}.parquet")
+
+    f_cfg = load_yaml_config(Path(a.figure_config).expanduser().resolve())
+    specs = [
+        dict(g) for pnl in f_cfg["panels"] if pnl["type"] == "histograms" for g in pnl["groups"]
     ]
-    out_df = pd.DataFrame(
-        run_task_batch(tasks, summarize_score_matrix, max_workers=resolve_n_jobs(args.n_jobs))
+    raw_tot = int(
+        read_json(Path(a.cohort_aggregates).expanduser())["dataset_totals"]["raw_unique_children"]
     )
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    out_p = args.output_dir / f"chance_summary_shard_{args.shard_idx}.parquet"
-    assert_no_identifiers(out_df.columns, str(out_p))
-    out_df.to_parquet(out_p, index=False)
-    return out_p
+    p_tsv = Path(a.participants_tsv).expanduser()
+    cls_cfg = load_yaml_config(Path(a.classical_config).expanduser().resolve())
+    coh_cfgs = [load_yaml_config(Path(cp).expanduser().resolve()) for cp in a.cohort_config]
+    ec_s, eo_s = usable_subjects_from_features(
+        a.window_features,
+        participants_tsv=p_tsv,
+        classical_config=cls_cfg,
+        cohort_configs=coh_cfgs,
+    )
+    ana_ids, coh_ids = select_bids_cohort_ids(
+        read_participants(p_tsv), ec_subjects=ec_s, eo_subjects=eo_s
+    )
+    w_n, r_n = (
+        len(descriptor_feature_columns(read_table(fp, drop_all_empty=False).columns))
+        for fp in (a.window_features[0], a.recording_features)
+    )
+    p_kw = {
+        k: Path(getattr(a, k)).expanduser().resolve()
+        for k in ("fits_parquet", "predictions_parquet", "participants_tsv", "output_dir")
+    }
+    return build_decoding_figure_inputs(
+        **p_kw,
+        classical_config_yaml=Path(a.classical_config).expanduser().resolve(),
+        group_specs=specs,
+        raw_total=raw_tot,
+        analysed_ids=ana_ids,
+        cohort_ids=coh_ids,
+        n_window_features=w_n,
+        n_recording_features=r_n,
+        summary_cfg=cfg,
+        split_variants_cohorts=list(a.split_variants_cohorts),
+        ec_subjects=ec_s,
+        eo_subjects=eo_s,
+    )["chance_summary"]
+
+
+def cli() -> None:
+    """Console entry point registered as ``eeg-decoding-summary``."""
+    main()
 
 
 if __name__ == "__main__":
-    main()
+    cli()

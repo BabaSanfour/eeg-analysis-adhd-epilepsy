@@ -50,6 +50,7 @@ from eeg_adhd_epilepsy.metadata.analysis_opportunities_schema import (
     SINGLE_STIMULANT_CATEGORY_CONSTRAINTS,
     TARGET_ANALYSES,
 )
+from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
 from eeg_adhd_epilepsy.metadata.schema import (
     EPILEPSY_MED_COLS,
     NORMALIZED_PSYCHOSTIMULANT_CATEGORIES,
@@ -327,6 +328,20 @@ DROP_REASON_DISPLAY = {
     "medication_mismatch": "Medication mismatch",
     "diagnosis_changed": "ADHD diagnosis changed between recordings",
 }
+DROP_REASON_TO_EXCLUSION_GROUP: dict[str, str] = {
+    "no_eeg_files": "excl_missing_corrupt_eeg",
+    "missing_or_corrupt_eeg_file": "excl_missing_corrupt_eeg",
+    "non_confirmed_diagnosis": "excl_uncertain_diag",
+    "diagnosis_changed": "excl_uncertain_diag",
+    "missing_diagnosis": "excl_uncertain_diag",
+    "medication_mismatch": "excl_med_mismatch",
+}
+STIMULANT_CATEGORY_TO_KEY: dict[str, str] = {
+    "methylphenidate": "med_mph",
+    "lisdexamfetamine": "med_ldx",
+    "dextroamphetamine": "med_other_stim",
+    "lisdexamfetamine + methylphenidate": "med_other_stim",
+}
 
 
 # === 1. Cohort config + row filtering =========================================
@@ -581,20 +596,51 @@ def _build_medication_summary(df: pd.DataFrame) -> pd.DataFrame:
     return _metric_table(rows)
 
 
-def _patient_id_col(df: pd.DataFrame) -> str:
-    return "patient_group_id" if "patient_group_id" in df.columns else "patient_id"
+def patient_id_col(df: pd.DataFrame) -> str:
+    """Return the canonical child-identifier column present in ``df``."""
+    return next(
+        (c for c in ("patient_group_id", "patient_id", "participant_id") if c in df.columns),
+        "patient_id",
+    )
+
+
+def summarize_demographics(df: pd.DataFrame) -> dict[str, Any]:
+    """Compute child-level age and sex counts/quantiles from canonical metadata columns."""
+    ages = pd.to_numeric(df["age"]).dropna()
+    ag_na = df["age_group"].isna()
+    ag = df.loc[~ag_na, "age_group"].astype(str).str.strip()
+    sex = df.loc[df["sex"].notna(), "sex"].astype(str).str.strip().str.upper()
+    return {
+        "age_median": float(ages.median()) if len(ages) else None,
+        "age_min": float(ages.min()) if len(ages) else None,
+        "age_max": float(ages.max()) if len(ages) else None,
+        "n_age_missing": int(ag_na.sum()),
+        "n_female": int(sex.eq("F").sum()),
+        "n_male": int(sex.eq("M").sum()),
+        **{f"n_age_{b.replace('-', '_')}": int(ag.eq(b).sum()) for b in AGE_GROUP_LABELS},
+    }
+
+
+def summarize_medications(df: pd.DataFrame) -> dict[str, int]:
+    """Count stimulant categories from ``psychostimulant`` and ``psychostimulant_category``."""
+    on_s = pd.to_numeric(df["psychostimulant"]).astype(int)
+    cats = df["psychostimulant_category"].astype(str).str.strip().str.lower()
+    counts = dict.fromkeys(("med_mph", "med_ldx", "med_other_stim", "med_none"), 0)
+    for s, c in zip(on_s, cats, strict=True):
+        counts[STIMULANT_CATEGORY_TO_KEY[c] if s == 1 else "med_none"] += 1
+    return {f"n_{k}": v for k, v in counts.items()}
 
 
 def _n_unique_patients(df: pd.DataFrame) -> int:
     if df.empty:
         return 0
-    return int(df[_patient_id_col(df)].nunique(dropna=True))
+    return int(df[patient_id_col(df)].nunique(dropna=True))
 
 
 def _first_later_patient_sets(df: pd.DataFrame) -> tuple[set[Any], set[Any]]:
     if df.empty or "first_eeg" not in df.columns:
         return set(), set()
-    patient_col = _patient_id_col(df)
+    patient_col = patient_id_col(df)
     first_patients = set(df.loc[df["first_eeg"].eq(1), patient_col].dropna().tolist())
     later_patients = set(df.loc[df["first_eeg"].eq(0), patient_col].dropna().tolist())
     return first_patients, later_patients
@@ -612,7 +658,7 @@ def _build_drug_resistant_overview(df: pd.DataFrame) -> pd.DataFrame:
             df["source_dataset"].eq("drug_resistant") & df["asm_resistant"].eq(1),
         ),
     ]
-    patient_col = _patient_id_col(df)
+    patient_col = patient_id_col(df)
     for label, mask in cohorts:
         subset = df.loc[mask].copy()
         first_patients, later_patients = _first_later_patient_sets(subset)
@@ -664,7 +710,7 @@ def _build_first_later_drug_resistant_summary(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _build_source_overlap_summary(df: pd.DataFrame) -> pd.DataFrame:
-    patient_col = _patient_id_col(df)
+    patient_col = patient_id_col(df)
     source_sets = {
         "cohort_1": set(df.loc[df["source_dataset"].eq("adhd"), patient_col].dropna().tolist()),
         "cohort_2": set(
@@ -705,7 +751,7 @@ def _build_drug_resistant_longitudinal_patients(df: pd.DataFrame) -> pd.DataFram
                 "eeg_dates",
             ]
         )
-    patient_col = _patient_id_col(subset)
+    patient_col = patient_id_col(subset)
     rows = []
     for patient_id, frame in subset.groupby(patient_col, dropna=True):
         first_rows = int(frame["first_eeg"].eq(1).sum())
@@ -1347,7 +1393,7 @@ def build_analysis_opportunities(df: pd.DataFrame, min_group_n: int) -> pd.DataF
                     group_1 = cohort_df.loc[mask_1].copy()
                     group_2 = cohort_df.loc[mask_2].copy()
                     if analysis_spec.name == "DrugResistance_First_vs_Later":
-                        patient_col = _patient_id_col(cohort_df)
+                        patient_col = patient_id_col(cohort_df)
                         paired_patients = set(group_1[patient_col].dropna()) & set(
                             group_2[patient_col].dropna()
                         )

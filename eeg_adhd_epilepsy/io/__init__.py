@@ -7,3 +7,7 @@ Public surface
 - ``ingest``            — raw recording discovery and ``.pnt`` parsing
 - ``readers``           — low-level readers for BIDS and preprocessed EEG data
 """
+
+from eeg_adhd_epilepsy.utils.artifacts import write_table
+
+__all__ = ["write_table"]

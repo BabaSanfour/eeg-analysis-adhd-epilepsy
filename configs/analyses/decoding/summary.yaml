@@ -1,0 +1,19 @@
+# Configuration for child-level decoding summaries, chance bands, and empirical null curves.
+
+coverage_fraction: 0.80
+n_shuffles: 1000
+ba_n_bootstrap: 1000
+window_seconds: 10
+max_dropped_rows: 0
+
+# Matched-pair targets whose within-pair labels need not balance to {0, 1}.
+unbalanced_pair_targets:
+  - sex_separation
+  - age_separation
+
+null_curves:
+  n_points: 22
+  n_shuffles: 4000
+  seed: 20261215
+  grid_min: 12.0
+  grid_max: 1000.0

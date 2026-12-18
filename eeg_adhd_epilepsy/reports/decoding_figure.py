@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -15,25 +14,28 @@ from coco_pipe.io import read_json, read_table
 from matplotlib.figure import Figure
 
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
-    assert_no_identifiers,
+    classify_curve_position,
     classify_guessing_position,
 )
+from eeg_adhd_epilepsy.io.report_paths import parse_report_cli, resolve_report_path
+from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 from eeg_adhd_epilepsy.viz.child_histograms_panel import draw_child_histograms_panel
 from eeg_adhd_epilepsy.viz.cloud_panel import draw_cloud_panel
 from eeg_adhd_epilepsy.viz.cohort_panel import draw_cohort_panel
-from eeg_adhd_epilepsy.viz.decoding_style import MM_PER_INCH, SURFACE, pub_style
-from eeg_adhd_epilepsy.viz.score_panel import draw_score_panel
+from eeg_adhd_epilepsy.viz.decoding_style import (
+    MM_PER_INCH,
+    SURFACE,
+    draw_bottom_legend,
+    draw_cloud_legend,
+    pub_style,
+)
+from eeg_adhd_epilepsy.viz.score_panel import draw_score_panel, resolve_score_panel_entries
 from eeg_adhd_epilepsy.viz.utils import save_fig
 from eeg_adhd_epilepsy.viz.workflow_panel import draw_workflow_panel
 
-__all__ = ["build_decoding_figure", "build_fair_score_figure", "load_figure_tables", "main"]
+__all__ = ["build_decoding_figure", "load_figure_tables", "main"]
 
-_SCOPE_LABELS = {
-    "EC_baseline": "Eyes closed",
-    "EO_baseline": "Eyes open",
-    "pooled": "Both eye states",
-}
 _PANEL_TABLES = {
     "cohort": ("cohort_counts",),
     "workflow": ("schematic_counts",),
@@ -41,102 +43,80 @@ _PANEL_TABLES = {
     "histograms": ("histogram_data",),
     "cloud": ("analysis_summaries", "chance_summary"),
 }
-_SERIES_NAME = {
-    (True, "descriptors"): "matched_eeg",
-    (False, "descriptors"): "unmatched_eeg",
-    (False, "metadata"): "covariates_only",
-}
 
 
-def _resolve(base: Path, raw: str | Path) -> Path:
-    path = Path(str(raw)).expanduser()
-    return path if path.is_absolute() else (base / path).resolve()
+_SCORE_META_COLS = (
+    "panel subpanel scope scope_label row_label group_key series "
+    "series_label matched kind counts_label source_file"
+).split()
+_CLOUD_COLS = (
+    "panel row_type target kind n_cohorts n_analyses_kept n_dropped_rows n_children_min "
+    "n_children_max highest_auc n_above_upper_curve pct_above_upper_curve "
+    "n_below_lower_curve pct_below_lower_curve n_inside_curves pct_inside_curves "
+    "chance_curve_used source_file"
+).split()
 
 
 def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
     """Read each derived table required by ``config['panels']`` once via ``coco_pipe.io``."""
-    needed = {n for p in config["panels"] for n in _PANEL_TABLES.get(str(p["type"]), ())}
-    paths, tables = config["paths"], {}
-    for name in needed:
-        if name not in paths:
-            continue
-        p = Path(paths[name])
+    panels, paths = config["panels"], config["paths"]
+    needed = {n for p in panels for n in _PANEL_TABLES[str(p["type"])]}
+    refs = config["outputs"]["reference_clouds"]
+    if any(i.get("null_curve_key") for i in (*panels, *refs)) or "null_curves" in paths:
+        needed.add("null_curves")
+    labels = config.get("labels") or (
+        load_yaml_config(Path(paths["labels"])) if "histogram_data" in needed else None
+    )
+    tables: dict[str, Any] = {}
+    for name in sorted(needed):
+        raw_path = paths[name]
         if name in ("analysis_summaries", "chance_summary"):
-            df = read_table(p, drop_all_empty=False)
-            if name == "chance_summary" and "matched" in df:
-                df["matched"] = df["matched"].astype(bool)
+            frames = [read_table(Path(item), drop_all_empty=False) for item in raw_path]
+            df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
             if name == "analysis_summaries" and (
                 "guessing_position" not in df or df["guessing_position"].isna().any()
             ):
                 df["guessing_position"] = classify_guessing_position(
                     df["n_children"].to_numpy(float), df["child_auc"].to_numpy(float)
                 )
+            elif name == "chance_summary":
+                df["matched"] = df["matched"].astype(bool)
             tables[name] = df
-        elif name == "cohort_counts":
-            raw = read_json(p)
-            upset = pd.DataFrame(raw["upset"])
-            assert_no_identifiers(upset.columns, str(p))
-            tables[name] = {**raw, "upset": upset, "source_file": str(p)}
+        elif name in ("cohort_counts", "schematic_counts", "null_curves"):
+            p, raw = Path(raw_path), read_json(Path(raw_path))
+            extra = (
+                {"upset": pd.DataFrame(raw["upset"]), "source_file": str(p)}
+                if name == "cohort_counts"
+                else ({"source_file": str(p)} if name == "schematic_counts" else {})
+            )
+            tables[name] = {**raw, **extra} if extra else raw
         elif name == "histogram_data":
-            h_out = {}
+            p, h_out = Path(raw_path), {}
             for k, info in read_json(p).items():
-                assert_no_identifiers(list(info), str(p))
-                h_out[str(k)] = {
+                entry = {
                     **info,
                     "labels": np.asarray(info["labels"], int),
                     "scores": np.asarray(info["scores"], float),
                     "source_file": str(p),
                 }
+                if labels is not None:
+                    sc_l = str(labels["scopes"][str(entry["scope"])])
+                    m_l = str(
+                        labels["histogram_matched"]["matched" if entry["matched"] else "unmatched"]
+                    )
+                    entry.update(scope_label=sc_l, matched_label=m_l, cell_label=f"{sc_l}, {m_l}")
+                h_out[str(k)] = entry
             tables[name] = h_out
-        elif name == "schematic_counts":
-            tables[name] = {**read_json(p), "source_file": str(p)}
     return tables
 
 
-def _score_numbers(
-    pcfg: Mapping[str, Any], chance_df: pd.DataFrame, src: str
-) -> list[dict[str, Any]]:
-    pid = str(pcfg["id"])
-    scopes = [tuple(s) for s in pcfg.get("scopes", list(_SCOPE_LABELS.items()))]
-    idx = chance_df.set_index(["cohort", "target", "matched", "scope", "kind"])
-    rows: list[dict[str, Any]] = []
-    for spec in pcfg["rows"]:
-        coh, tgt, skip = (
-            spec.get("cohort"),
-            str(spec["target"]),
-            set(spec.get("scopes_not_run", ())),
-        )
-        for c_i, (sc, sc_lbl) in enumerate(scopes):
-            if coh is None or sc in skip:
-                continue
-            for (is_mat, kind), s_name in _SERIES_NAME.items():
-                key = (str(coh), tgt, is_mat, sc, kind)
-                if key not in idx.index:
-                    continue
-                hit = idx.loc[key]
-                r = (hit.iloc[0] if isinstance(hit, pd.DataFrame) else hit).to_dict()
-                if kind != "descriptors":
-                    r.update(chance_p95=float("nan"), p_highest=float("nan"), above_chance=False)
-                r.update(
-                    panel=pid,
-                    subpanel=f"{pid}{c_i + 1}",
-                    scope=sc,
-                    scope_label=sc_lbl,
-                    row_label=str(spec["label"]),
-                    group_key=str(spec.get("group_key", "")),
-                    cohort=str(coh),
-                    target=tgt,
-                    series=s_name,
-                    matched=is_mat,
-                    kind=kind,
-                    source_file=src,
-                )
-                rows.append(r)
-    return rows
-
-
 def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) -> pd.DataFrame:
-    paths, rows = config["paths"], []
+    paths, outputs = config["paths"], config["outputs"]
+    num_fmt, max_dropped = str(outputs["numbers_format"]), int(outputs["max_dropped_rows"])
+    null_curves, labels = tables.get("null_curves"), config.get("labels")
+    rows: list[dict[str, Any]] = []
+    cloud_specs: list[tuple[str, str, str, Any]] = []
+
     for pcfg in config["panels"]:
         pid, ptype = str(pcfg["id"]), str(pcfg["type"])
         if ptype == "cohort":
@@ -150,45 +130,94 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                 {"panel": pid, "metric": k, "value": int(v), "source_file": src} for k, v in items
             )
         elif ptype == "workflow":
-            src, skip = str(paths["schematic_counts"]), {"source_file", "coverage_fraction"}
+            src = str(paths["schematic_counts"])
             rows.extend(
                 {"panel": pid, "metric": k, "value": v, "source_file": src}
                 for k, v in tables["schematic_counts"].items()
-                if k not in skip
+                if k not in {"source_file", "coverage_fraction"}
             )
         elif ptype == "score":
-            rows.extend(
-                _score_numbers(pcfg, tables["chance_summary"], str(paths["chance_summary"]))
+            src = "; ".join(map(str, paths["chance_summary"]))
+            s_lbls = (
+                {k: str(v["figure_label"]) for k, v in labels["series"].items()}
+                if labels is not None
+                else {k: str(v) for k, v in pcfg["series_labels"].items()}
             )
+            scopes, cells = resolve_score_panel_entries(pcfg, tables["chance_summary"])
+            rt = {"row_type": "score"} if num_fmt == "cloud_summary" else {}
+            for r_i, spec in enumerate(pcfg["rows"]):
+                gk = "" if spec.get("group_key") is None else str(spec["group_key"])
+                for c_i, (sc, sc_lbl) in enumerate(scopes):
+                    for _, s_name, is_mat, kind, hit in cells[(r_i, sc)]:
+                        r = hit.to_dict()
+                        if kind != "descriptors":
+                            r |= {"chance_p95": np.nan, "p_highest": np.nan, "above_chance": False}
+                        v0 = (pid, f"{pid}{c_i + 1}", sc, sc_lbl, str(spec["label"]), gk)
+                        cnt_s = str(r["counts_label"]).strip().replace(" / ", "/")
+                        v1 = (s_name, s_lbls[s_name], is_mat, kind, cnt_s, src)
+                        rows.append(r | rt | dict(zip(_SCORE_META_COLS, (*v0, *v1), strict=True)))
         elif ptype == "histograms":
             h_map, src = tables["histogram_data"], str(paths["histogram_data"])
             for i, spec in enumerate(pcfg["groups"]):
                 clean = {
                     k: v
                     for k, v in h_map[str(spec["group_key"])].items()
-                    if k not in {"labels", "scores"}
+                    if k not in {"labels", "scores", "matched_label"}
                 }
                 rows.append(
                     {"panel": pid, "subpanel": f"{pid}{i + 1}", **clean, "source_file": src}
                 )
         elif ptype == "cloud":
-            df, src = tables["analysis_summaries"], str(paths["analysis_summaries"])
-            sub = df.loc[
-                (df["target"] == str(pcfg["target"]))
-                & (df["kind"] == str(pcfg.get("kind", "descriptors")))
-            ]
-            n_tot = max(1, len(sub))
-            for pos in ("inside", "above", "below"):
-                cnt = int((sub["guessing_position"] == pos).sum())
-                rows.append(
-                    {
-                        "panel": pid,
-                        "metric": f"n_{pos}_guessing",
-                        "value": cnt,
-                        "pct": round(100.0 * cnt / n_tot, 4),
-                        "source_file": src,
-                    }
+            target, kind = str(pcfg["target"]), str(pcfg["kind"])
+            if num_fmt == "cloud_summary" or pcfg.get("numbers_format") == "cloud_summary":
+                cloud_specs.append((pid, target, kind, pcfg["null_curve_key"]))
+            else:
+                df = tables["analysis_summaries"]
+                src = "; ".join(map(str, paths["analysis_summaries"]))
+                sub = df.loc[(df["target"] == target) & (df["kind"] == kind)]
+                for pos in ("inside", "above", "below"):
+                    cnt = int((sub["guessing_position"] == pos).sum())
+                    pct = round(100.0 * cnt / len(sub), 4)
+                    rows.append(
+                        dict(
+                            panel=pid,
+                            metric=f"n_{pos}_guessing",
+                            value=cnt,
+                            pct=pct,
+                            source_file=src,
+                        )
+                    )
+
+    cloud_specs.extend(
+        (str(ref["id"]), str(ref["target"]), str(ref["kind"]), ref.get("null_curve_key"))
+        for ref in outputs["reference_clouds"]
+    )
+    if cloud_specs:
+        df, src = tables["analysis_summaries"], "; ".join(map(str, paths["analysis_summaries"]))
+        for pid, target, kind, ck in cloud_specs:
+            curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
+            subset = df.loc[(df["target"] == target) & (df["kind"] == kind)]
+            valid = subset[["cohort", "n_children", "child_auc"]].notna().all(axis=1)
+            if (n_drop := int((~valid).sum())) > max_dropped:
+                raise ValueError(
+                    f"Cloud summary {pid!r} dropped {n_drop} rows (max {max_dropped})."
                 )
+            sub = subset.loc[valid]
+            pos = classify_curve_position(
+                sub["n_children"].to_numpy(float), sub["child_auc"].to_numpy(float), curve=curve
+            )
+            n_tot = len(sub)
+            n_a, n_b, n_i = (int(np.sum(pos == k)) for k in ("above", "below", "inside"))
+            p_a, p_b, p_i = (round(100.0 * c / n_tot, 4) for c in (n_a, n_b, n_i))
+            c0 = (pid, "cloud_summary", target, kind, int(sub["cohort"].nunique()), n_tot, n_drop)
+            c1 = (
+                int(sub["n_children"].min()),
+                int(sub["n_children"].max()),
+                float(sub["child_auc"].max()),
+            )
+            ck_used = "analytic_binary" if curve is None else str(curve["kind"])
+            c2 = (n_a, p_a, n_b, p_b, n_i, p_i, ck_used, src)
+            rows.append(dict(zip(_CLOUD_COLS, (*c0, *c1, *c2), strict=True)))
     return pd.DataFrame(rows)
 
 
@@ -197,52 +226,32 @@ def _draw_panel(
     pcfg: Mapping[str, Any],
     tables: Mapping[str, Any],
     by_id: Mapping[str, Mapping[str, Any]],
-    *,
-    show_fair: bool | None = None,
 ) -> None:
     l_x, r_x, t_y, b_y = (float(v) for v in pcfg["box"])
     gs = gridspec.GridSpec(1, 1, figure=fig, left=l_x, right=r_x, top=t_y, bottom=b_y)
-    tx = (
-        0.0
-        if "title_left" not in pcfg
-        else (float(pcfg["title_left"]) - l_x) / max(1e-6, r_x - l_x)
-    )
+    tx = (float(pcfg["title_left"]) - l_x) / max(1e-6, r_x - l_x) if "title_left" in pcfg else 0.0
     ptype = str(pcfg["type"])
     if ptype == "cohort":
         draw_cohort_panel(fig, gs[0, 0], pcfg, tables["cohort_counts"])
     elif ptype == "workflow":
         draw_workflow_panel(fig.add_subplot(gs[0, 0]), pcfg, tables["schematic_counts"])
     elif ptype == "score":
-        draw_score_panel(
-            fig, gs[0, 0], pcfg, tables["chance_summary"], title_x=tx, show_fair=show_fair
-        )
+        draw_score_panel(fig, gs[0, 0], pcfg, tables["chance_summary"], title_x=tx)
     elif ptype == "histograms":
         draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
     elif ptype == "cloud":
-        pk_cfg = by_id.get(str(pcfg.get("peaks_from_panel", "")))
+        pk_id = pcfg.get("peaks_from_panel")
         draw_cloud_panel(
             fig.add_subplot(gs[0, 0]),
             pcfg,
             tables["analysis_summaries"],
             tables.get("chance_summary"),
-            pk_cfg,
+            by_id[str(pk_id)] if pk_id is not None else None,
             title_x=tx,
+            null_curves=tables.get("null_curves"),
         )
     else:
         raise ValueError(f"Unknown panel type: {ptype!r}")
-
-
-def _save_pair(
-    fig: Figure,
-    out_dir: Path,
-    stem: str,
-    *,
-    pdf_dpi: int = 400,
-    png_dpi: int = 300,
-) -> tuple[Path, Path]:
-    pdf_p = save_fig(fig, out_dir / f"{stem}.pdf", dpi=pdf_dpi, bbox_inches=None, close=False)
-    png_p = save_fig(fig, out_dir / f"{stem}.png", dpi=png_dpi, bbox_inches=None, close=True)
-    return pdf_p, png_p
 
 
 def build_decoding_figure(
@@ -251,81 +260,80 @@ def build_decoding_figure(
     """Render every configured panel directly from ``tables`` and write the audit CSV."""
     fcfg, out = config["figure"], config["outputs"]
     figsize = (float(fcfg["width_mm"]) / MM_PER_INCH, float(fcfg["height_mm"]) / MM_PER_INCH)
-    pdf_dpi = int(fcfg.get("pdf_dpi", fcfg.get("dpi", 400)))
-    png_dpi = int(fcfg.get("png_dpi", fcfg.get("dpi", 300)))
     by_id = {str(p["id"]): p for p in config["panels"]}
     with pub_style(fcfg):
         fig = plt.figure(figsize=figsize, facecolor=SURFACE)
         for pcfg in config["panels"]:
             _draw_panel(fig, pcfg, tables, by_id)
-        pdf_p, png_p = _save_pair(
-            fig, out["output_dir"], out["figure_stem"], pdf_dpi=pdf_dpi, png_dpi=png_dpi
+        if fcfg.get("bottom_legend") is not None:
+            draw_bottom_legend(fig, fcfg["bottom_legend"], float(fcfg["width_mm"]))
+        if fcfg.get("cloud_legend") is not None:
+            draw_cloud_legend(fig, fcfg["cloud_legend"])
+        out_dir, stem = Path(out["output_dir"]), str(out["figure_stem"])
+        pdf_p = save_fig(
+            fig, out_dir / f"{stem}.pdf", dpi=int(fcfg["pdf_dpi"]), bbox_inches=None, close=False
+        )
+        png_p = save_fig(
+            fig, out_dir / f"{stem}.png", dpi=int(fcfg["png_dpi"]), bbox_inches=None, close=True
         )
     nums = _build_figure_numbers(config, tables)
     csv_p = Path(out["numbers_csv"])
-    csv_p.parent.mkdir(parents=True, exist_ok=True)
-    assert_no_identifiers(nums.columns, str(csv_p))
     cols = (
         ["panel", *(c for c in nums.columns if c != "panel")]
         if "panel" in nums
         else list(nums.columns)
     )
-    nums[cols].to_csv(csv_p, index=False)
+    write_table(nums[cols], csv_p)
     return pdf_p, png_p, csv_p
-
-
-def build_fair_score_figure(
-    config: Mapping[str, Any], tables: Mapping[str, Any]
-) -> tuple[Path, Path]:
-    """Render all score panels from ``config`` with five-part fair scores and 95% CIs enabled."""
-    panels = [p for p in config["panels"] if str(p["type"]) == "score"]
-    fcfg = config["figure"]
-    w_in = float(fcfg["width_mm"]) / MM_PER_INCH
-    h_in = max(86.0, 26.0 + 12.0 * sum(len(p["rows"]) for p in panels)) / MM_PER_INCH
-    pdf_dpi = int(fcfg.get("pdf_dpi", fcfg.get("dpi", 400)))
-    png_dpi = int(fcfg.get("png_dpi", fcfg.get("dpi", 300)))
-    out = config["outputs"]
-    with pub_style(fcfg):
-        fig = plt.figure(figsize=(w_in, h_in), facecolor=SURFACE)
-        n = max(1, len(panels))
-        span = (0.90 - 0.12 - 0.08 * (n - 1)) / n
-        for i, pcfg in enumerate(panels):
-            top = 0.90 - i * (span + 0.08)
-            box = [float(pcfg["box"][0]), float(pcfg["box"][1]), top, top - span]
-            _draw_panel(fig, {**pcfg, "box": box}, tables, {}, show_fair=True)
-        return _save_pair(
-            fig, out["output_dir"], out["fair_twin_stem"], pdf_dpi=pdf_dpi, png_dpi=png_dpi
-        )
 
 
 def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
     """CLI entry point registered as ``eeg-decoding-figure``."""
-    p = argparse.ArgumentParser(description="Render a decoding summary figure from YAML config.")
-    p.add_argument("--config", type=Path, required=True)
-    cfg_file = Path(p.parse_args(argv).config).expanduser().resolve()
-    raw = load_yaml_config(cfg_file)
-    base = cfg_file.parent
-    out_raw = raw["outputs"]
-    out_dir, stem = _resolve(base, out_raw["output_dir"]), str(out_raw["figure_stem"])
-    nums = out_raw.get("numbers_csv")
-    cfg = {
-        "paths": {k: _resolve(base, v) for k, v in raw["paths"].items() if v is not None},
-        "figure": dict(raw["figure"]),
-        "outputs": {
-            "output_dir": out_dir,
-            "figure_stem": stem,
-            "numbers_csv": _resolve(base, nums) if nums else out_dir / f"{stem}_numbers.csv",
-            "write_fair_twin": bool(out_raw.get("write_fair_twin", False)),
-            "fair_twin_stem": str(out_raw.get("fair_twin_stem") or f"{stem}_fair"),
-        },
-        "panels": list(raw["panels"]),
-    }
-    tables = load_figure_tables(cfg)
-    outputs = build_decoding_figure(cfg, tables)
-    if cfg["outputs"]["write_fair_twin"]:
-        build_fair_score_figure(cfg, tables)
-    return outputs
+    raw, cfg_file, paths, out_dir, has_out = parse_report_cli(argv, "Render a decoding figure.")
+    labels = load_yaml_config(Path(paths["labels"]))
+    scope_labels = labels["scopes"]
+    series_labels = {k: str(v["figure_label"]) for k, v in labels["series"].items()}
+    out_raw = dict(raw["outputs"])
+    stem, raw_nums = str(out_raw["figure_stem"]), out_raw.get("numbers_csv")
+    if not raw_nums:
+        nums_p = out_dir / f"{stem}_numbers.csv"
+    else:
+        nums_p = (
+            out_dir / Path(str(raw_nums)).name
+            if has_out
+            else resolve_report_path(cfg_file.parent, raw_nums)
+        )
+    panels = []
+    for raw_p in raw["panels"]:
+        p = dict(raw_p)
+        if "scopes" in p:
+            p["scopes"] = [
+                (str(s), str(scope_labels[str(s)])) if isinstance(s, str) else tuple(s)
+                for s in p["scopes"]
+            ]
+        if p["type"] == "score":
+            p |= {"series_labels": series_labels, "legend_labels": labels["legend_labels"]}
+        panels.append(p)
+    out_extra = dict(
+        output_dir=out_dir,
+        figure_stem=stem,
+        numbers_csv=nums_p,
+        reference_clouds=list(out_raw["reference_clouds"]),
+    )
+    cfg = dict(
+        paths=dict(paths),
+        labels=labels,
+        figure=dict(raw["figure"]),
+        outputs=out_raw | out_extra,
+        panels=panels,
+    )
+    return build_decoding_figure(cfg, load_figure_tables(cfg))
+
+
+def cli() -> None:
+    """Console entry point registered as ``eeg-decoding-figure``."""
+    main()
 
 
 if __name__ == "__main__":
-    main()
+    cli()
