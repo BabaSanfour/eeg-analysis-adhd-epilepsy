@@ -49,6 +49,11 @@ if [[ -n "${SUBJECTS:-}" ]]; then
     subject_args=(--subjects "${subjects[@]}")
 fi
 
+ubm_args=()
+if [[ -n "${UBM_EPOCHS_ROOT:-}" ]]; then
+    ubm_args=(--ubm_epochs_root "$UBM_EPOCHS_ROOT")
+fi
+
 pids=()
 for process in "${processes[@]}"; do
     model=${process%%:*}
@@ -62,6 +67,7 @@ for process in "${processes[@]}"; do
         --model "$model" \
         --weights "${weights[@]}" \
         --n_jobs "$THREADS" \
+        "${ubm_args[@]}" \
         "${subject_args[@]}" 2>&1 | sed -u "s/^/[$process] /" &
     pids+=("$!")
 done

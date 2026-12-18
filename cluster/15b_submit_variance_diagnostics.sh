@@ -3,7 +3,7 @@
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
-#SBATCH --array=1-6
+#SBATCH --array=1-10
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 
@@ -20,7 +20,7 @@ dra_epochs_variant
 COHORT_CONFIG=${COHORT_CONFIG:-$PROJECT_ROOT/configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml}
 FOUNDATION_ANALYSIS_CONFIG=${FOUNDATION_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/foundation_embeddings.yaml}
 
-read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2}"
+read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2 universal_brain_xtiny universal_brain_tiny universal_brain_small universal_brain_base}"
 
 require_dir "$BIDS_ROOT"
 require_dir "$EMBEDDING_PROJECT_ROOT"

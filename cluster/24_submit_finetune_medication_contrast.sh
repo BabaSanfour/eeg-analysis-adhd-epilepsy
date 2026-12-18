@@ -18,6 +18,8 @@ dra_epochs_variant
 # ST-EEGFormer grid (1 draw per job, SPLIT_DRAWS=1):
 #   --array=1-60 -- MODELS="steegformer_large steegformer_largev2" SPLIT_DRAWS=1 EPOCHS_DESC=base
 #   3 cohorts x 2 models x 2 train modes x 5 draws = 60 tasks per EPOCHS_DESC (120 across both).
+# Universal Brain Model grid (4 sizes, SPLIT_DRAWS=0):
+#   --array=1-24 -- MODELS="universal_brain_xtiny universal_brain_tiny universal_brain_small universal_brain_base" UBM_EPOCHS_ROOT=... EPOCHS_DESC=base
 # Pilot (1 draw, CBraMod full+lora on total/base):
 #   --array=1-2 -- COHORT_CONFIG=configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml MODELS=cbramod N_DRAWS=1 EPOCHS_DESC=base
 
@@ -72,6 +74,9 @@ elif [[ -n ${DRAWS:-} ]]; then
 fi
 if [[ -n ${MATCH:-} ]]; then
     EXTRA_ARGS+=(--match "$MATCH")
+fi
+if [[ -n ${UBM_EPOCHS_ROOT:-} ]]; then
+    EXTRA_ARGS+=(--ubm_epochs_root "$UBM_EPOCHS_ROOT")
 fi
 if [[ "${SUMMARIZE_ONLY:-0}" == 1 ]]; then
     EXTRA_ARGS+=(--summarize_only)

@@ -3,11 +3,11 @@
 #SBATCH --time=08:00:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
-# 1-2: descriptors (epoch, recording); 3: metadata; 4-15: 6 models x 2 representations
-# (4-9 epoch, 10-15 recording). Intended --time per task type when submitting subsets:
+# 1-2: descriptors (epoch, recording); 3: metadata; 4-23: 10 models x 2 representations
+# (4-13 epoch, 14-23 recording). Intended --time per task type when submitting subsets:
 # descriptor tasks 08:00:00, epoch-level embedding tasks 06:00:00,
 # recording-level embedding and metadata tasks 01:00:00.
-#SBATCH --array=1-15
+#SBATCH --array=1-23
 #SBATCH --mail-type=FAIL,END
 #SBATCH --mail-user=hamza.abdelhedi@umontreal.ca
 
@@ -26,7 +26,7 @@ CLASSICAL_ANALYSIS_CONFIG=${CLASSICAL_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/ana
 FOUNDATION_ANALYSIS_CONFIG=${FOUNDATION_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/foundation_embeddings.yaml}
 METADATA_ANALYSIS_CONFIG=${METADATA_ANALYSIS_CONFIG:-$PROJECT_ROOT/configs/analyses/decoding/metadata.yaml}
 
-read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2}"
+read -r -a BASE_MODELS <<< "${BASE_MODELS:-cbramod labram reve luna steegformer_large steegformer_largev2 universal_brain_xtiny universal_brain_tiny universal_brain_small universal_brain_base}"
 REPRESENTATIONS=(${REPRESENTATIONS:-epoch recording})
 
 # Descriptor tables (dataset paths -> supplied here, not in the analysis config).

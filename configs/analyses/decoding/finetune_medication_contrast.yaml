@@ -1,6 +1,6 @@
 # Fine-tuned EEG foundation-model medication contrasts (Stage 22 on GPU).
-# Reuses Stage 17 training regimes (foundation.yaml, steegformer.yaml) and
-# Stage 22 contrast definitions (medication_contrast.yaml).
+# Reuses Stage 17 training regimes (foundation.yaml, steegformer.yaml, universal_brain.yaml)
+# and Stage 22 contrast definitions (medication_contrast.yaml).
 
 target: med_adhd_vs_ctrl
 
@@ -45,6 +45,27 @@ models:
   - {<<: *foundation, model_key: luna}
   - {<<: *steegformer, model_key: steegformer_large}
   - {<<: *steegformer, model_key: steegformer_largev2}
+  - &universal_brain
+    model_key: universal_brain_xtiny
+    segment_duration: 8.0
+    overlap: 0.0
+    use_derivatives: true
+    window_mismatch_policy: raise
+    backend: universal_brain
+    backend_kwargs:
+      already_preprocessed: true
+    units: V
+    lora:
+      r: 16
+      alpha: 32
+      dropout: 0.0
+      target_modules: [wq, wk, wv, wo, w1, w2, w3]
+    trainer:
+      full: {}
+      lora: {}
+  - {<<: *universal_brain, model_key: universal_brain_tiny}
+  - {<<: *universal_brain, model_key: universal_brain_small}
+  - {<<: *universal_brain, model_key: universal_brain_base}
 
 train_modes: [full, lora]
 

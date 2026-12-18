@@ -38,10 +38,28 @@ from coco_pipe.io import (
 )
 from mne_bids import BIDSPath
 
-from eeg_adhd_epilepsy.analysis.dataset import build_container
+from eeg_adhd_epilepsy.analysis.dataset import (
+    build_container,
+    read_ubm_consolidated_epochs,
+    ubm_consolidated_epochs_path,
+)
+from eeg_adhd_epilepsy.analysis.prepare_ubm_epochs import stack_recording_payloads
+from eeg_adhd_epilepsy.analysis.universal_brain_backend import (
+    build_ubm_recording_epochs,
+    is_universal_brain_model,
+    register_universal_brain,
+    validate_ubm_container,
+)
 from eeg_adhd_epilepsy.analysis.utils.subject_resolution import resolve_cohort_subjects
-from eeg_adhd_epilepsy.io.bids import DerivativeStage, get_derivative_root, read_participants
+from eeg_adhd_epilepsy.io.bids import (
+    DerivativeStage,
+    bids_subject,
+    get_derivative_root,
+    read_participants,
+)
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
+
+register_universal_brain()
 
 LOGGER = logging.getLogger(__name__)
 
@@ -86,18 +104,97 @@ def write_dataset(root: Path, model_key: str, bids_root: Path) -> None:
     )
 
 
-def load_recordings(
+def _load_ubm_recordings(
     config: dict[str, Any],
     model_cfg: dict[str, Any],
     subjects: list[str],
     *,
     n_jobs: int,
 ) -> DataContainer | None:
+    """Load pre-adapted 8 s Universal Brain windows for ``subjects``."""
+    bids_root = Path(config["bids_root"])
+    desc = str(config["desc"])
+    task = str(config["task"])
+    conditions = list(config["conditions"])
+    ubm_root = config.get("ubm_epochs_root")
+    if ubm_root:
+        parts: list[DataContainer] = []
+        for condition in conditions:
+            path = ubm_consolidated_epochs_path(Path(ubm_root), desc, condition, task=task)
+            part = read_ubm_consolidated_epochs(
+                path,
+                participants_root=bids_root,
+                subjects=subjects,
+            )
+            if part.X.shape[0] > 0:
+                parts.append(part)
+        if not parts:
+            return None
+        if len(parts) == 1:
+            return parts[0]
+        merged = DataContainer.concat(parts)
+        if all(part.meta.get("ubm_preprocessed") is True for part in parts):
+            merged.meta = {**dict(parts[0].meta), **dict(merged.meta), "ubm_preprocessed": True}
+        return merged
+
+    from joblib import Parallel, delayed
+    from mne_bids import get_entities_from_fname
+
+    preproc_root = get_derivative_root(bids_root, DerivativeStage.PREPROC)
+    wanted = {bids_subject(s) for s in subjects}
+    files = sorted(
+        f
+        for f in preproc_root.rglob("*desc-base_eeg.fif")
+        if get_entities_from_fname(f)["subject"] in wanted
+    )
+    if not files:
+        return None
+    segment_duration = float(model_cfg["segment_duration"])
+    grid = str(model_cfg.get("grid", "match_10s"))
+    window_offset_s = float(model_cfg.get("window_offset_s", 1.0))
+    apply_highpass = bool(model_cfg.get("apply_highpass", True))
+    quantize_float16 = bool(model_cfg.get("quantize_float16", False))
+    payloads = Parallel(n_jobs=n_jobs, backend="loky")(
+        delayed(build_ubm_recording_epochs)(
+            raw_path,
+            desc=desc,
+            conditions=conditions,
+            grid=grid,
+            window_offset_s=window_offset_s,
+            segment_duration=segment_duration,
+            apply_highpass=apply_highpass,
+            quantize_float16=quantize_float16,
+        )
+        for raw_path in files
+    )
+    valid = [item for item in payloads if item is not None]
+    if not valid:
+        return None
+    return stack_recording_payloads(
+        valid,
+        preproc_root=preproc_root,
+        grid=grid,
+        window_offset_s=window_offset_s,
+        apply_highpass=apply_highpass,
+        quantize_float16=quantize_float16,
+    )
+
+
+def load_recordings(
+    config: dict[str, Any],
+    model_cfg: dict[str, Any],
+    subjects: list[str],
+    *,
+    n_jobs: int,
+    model_key: str | None = None,
+) -> DataContainer | None:
     """Every requested condition of ``subjects``, cut at the model's window length.
 
     None when no recording of theirs has one. A recording that cannot be read
     raises: it is not a recording without epochs (audit C4).
     """
+    if is_universal_brain_model(model_key):
+        return _load_ubm_recordings(config, model_cfg, subjects, n_jobs=n_jobs)
     segment_duration = float(model_cfg["segment_duration"])
     try:
         container = build_container(
@@ -161,6 +258,9 @@ def embed_recording(
     if not todo:
         return records
 
+    if any(is_universal_brain_model(extractors[seed].model_key) for seed in todo):
+        validate_ubm_container(recording)
+
     def failed(seed: int | None, error: Exception) -> dict[str, Any]:
         if isinstance(error, torch.cuda.OutOfMemoryError):
             raise error
@@ -220,8 +320,9 @@ def run(
             pretrained=seed is None,
             seed=seed,
             extra_poolings=poolings,
-            store_tokens=True,
+            store_tokens=bool(model_cfg.get("store_tokens", True)),
             batch_size=model_cfg.get("batch_size"),
+            backend_kwargs=model_cfg.get("backend_kwargs"),
         )
         for seed in weights
     }
@@ -233,7 +334,7 @@ def run(
         LOGGER.info(
             "%s: subjects %d-%d of %d", model_key, start + 1, start + len(batch), len(subjects)
         )
-        container = load_recordings(config, model_cfg, batch, n_jobs=n_jobs)
+        container = load_recordings(config, model_cfg, batch, n_jobs=n_jobs, model_key=model_key)
         rows = container.obs_table() if container is not None else None
         found = set(rows["subject"].astype(str)) if rows is not None else set()
         skips = [
@@ -302,12 +403,19 @@ def main() -> None:
         "--subjects", nargs="+", default=None, help="Only these subjects (default: all)."
     )
     parser.add_argument("--n_jobs", type=int, default=1, help="Threads reading recordings.")
+    parser.add_argument(
+        "--ubm_epochs_root",
+        default=None,
+        help="Optional directory holding pre-adapted consolidated 8 s Universal Brain epochs.",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     config = load_yaml_config(args.config)
     config["bids_root"] = args.bids_root
     config["desc"] = args.desc
+    if args.ubm_epochs_root:
+        config["ubm_epochs_root"] = args.ubm_epochs_root
     model_cfg = config["models"][args.model]
     subjects = resolve_cohort_subjects(
         read_participants(Path(args.metadata)), "subject", args.subjects
