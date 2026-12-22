@@ -1,6 +1,6 @@
 # EEG Analysis for ADHD, Epilepsy and Medication Effects
 
-[![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
+[![Python Version](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Analysis code for an EEG study of ADHD, epilepsy, and psychostimulant exposure.
@@ -38,7 +38,7 @@ patient CSVs ─▶ metadata ─▶ cohort report
 ## Quick start
 
 ```bash
-# 1. Install (Python 3.11+). Re-run after pulling changes that touch entry points.
+# 1. Install (Python 3.12+). Re-run after pulling changes that touch entry points.
 python -m venv .venv && source .venv/bin/activate
 pip install -e .
 
@@ -96,7 +96,7 @@ instead of a deep `KeyError`. See [configs/README.md](configs/README.md).
 
 ## Prerequisites
 
-- **Python 3.11+** (required by `coco-pipe`) and the editable install
+- **Python 3.12+** (required by `coco-pipe`) and the editable install
   (`pip install -e .`), which pulls `coco-pipe[decoding,descriptors,foundation]`
   and `mne-denoise` from GitHub `main`, and requires MNE ≥ 1.13.
 - **Foundation models** run on PyTorch and Braindecode ≥ 1.8.1 (from coco-pipe's

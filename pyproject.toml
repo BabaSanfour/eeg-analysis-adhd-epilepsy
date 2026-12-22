@@ -46,7 +46,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/"
+Homepage = "https://github.com/BabaSanfour/eeg-analysis-adhd-epilepsy"
+
+[dependency-groups]
+dev = ["pytest"]
 
 [project.scripts]
 # Producers (dataset-wide, single config / CLI args), in pipeline order.

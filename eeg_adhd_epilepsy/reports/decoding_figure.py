@@ -63,18 +63,6 @@ def _interval_frame(pcfg: Mapping[str, Any], grid: Mapping[str, Any]) -> pd.Data
     )
 
 
-_SCORE_META_COLS = (
-    "panel subpanel scope scope_label row_label group_key series "
-    "series_label matched kind counts_label source_file"
-).split()
-_CLOUD_COLS = (
-    "panel row_type target kind n_cohorts n_analyses_kept n_dropped_rows n_children_min "
-    "n_children_max highest_auc n_above_upper_curve pct_above_upper_curve "
-    "n_below_lower_curve pct_below_lower_curve n_inside_curves pct_inside_curves "
-    "chance_curve_used source_file"
-).split()
-
-
 def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
     """Read each derived table required by ``config['panels']`` once via ``coco_pipe.io``."""
     panels, paths = config["panels"], config["paths"]
@@ -167,10 +155,24 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                         r = hit.to_dict()
                         if kind != "descriptors":
                             r |= {"chance_p95": np.nan, "p_highest": np.nan, "above_chance": False}
-                        v0 = (pid, f"{pid}{c_i + 1}", sc, sc_lbl, str(spec["label"]), gk)
-                        cnt_s = str(r["counts_label"]).strip().replace(" / ", "/")
-                        v1 = (s_name, s_lbls[s_name], is_mat, kind, cnt_s, src)
-                        rec = r | rt | dict(zip(_SCORE_META_COLS, (*v0, *v1), strict=True))
+                        rec = (
+                            r
+                            | rt
+                            | {
+                                "panel": pid,
+                                "subpanel": f"{pid}{c_i + 1}",
+                                "scope": sc,
+                                "scope_label": sc_lbl,
+                                "row_label": str(spec["label"]),
+                                "group_key": gk,
+                                "series": s_name,
+                                "series_label": s_lbls[s_name],
+                                "matched": is_mat,
+                                "kind": kind,
+                                "counts_label": str(r["counts_label"]).strip().replace(" / ", "/"),
+                                "source_file": src,
+                            }
+                        )
                         if bool(pcfg["show_scope_short"]):
                             rec["best_scope_short"] = str(pcfg["scope_short"][str(r["best_scope"])])
                         if pcfg["clamp_below_x"] is not None:
@@ -254,15 +256,26 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
             n_a, n_b, n_i = (int(np.sum(pos == k)) for k in ("above", "below", "inside"))
             p_a, p_b, p_i = (round(100.0 * c / n_tot, 4) for c in (n_a, n_b, n_i))
             tgt_lbl = targets[0] if len(targets) == 1 else ",".join(targets)
-            c0 = (pid, "cloud_summary", tgt_lbl, kind, int(sub["cohort"].nunique()), n_tot, n_drop)
-            c1 = (
-                int(sub["n_children"].min()),
-                int(sub["n_children"].max()),
-                float(sub["child_auc"].max()),
-            )
-            ck_used = "analytic_binary" if curve is None else str(curve["kind"])
-            c2 = (n_a, p_a, n_b, p_b, n_i, p_i, ck_used, src)
-            rec = dict(zip(_CLOUD_COLS, (*c0, *c1, *c2), strict=True))
+            rec = {
+                "panel": pid,
+                "row_type": "cloud_summary",
+                "target": tgt_lbl,
+                "kind": kind,
+                "n_cohorts": int(sub["cohort"].nunique()),
+                "n_analyses_kept": n_tot,
+                "n_dropped_rows": n_drop,
+                "n_children_min": int(sub["n_children"].min()),
+                "n_children_max": int(sub["n_children"].max()),
+                "highest_auc": float(sub["child_auc"].max()),
+                "n_above_upper_curve": n_a,
+                "pct_above_upper_curve": p_a,
+                "n_below_lower_curve": n_b,
+                "pct_below_lower_curve": p_b,
+                "n_inside_curves": n_i,
+                "pct_inside_curves": p_i,
+                "chance_curve_used": "analytic_binary" if curve is None else str(curve["kind"]),
+                "source_file": src,
+            }
             if min_c is not None:
                 rec["n_analyses_dropped_lt_min"] = n_lt
             rows.append(rec)

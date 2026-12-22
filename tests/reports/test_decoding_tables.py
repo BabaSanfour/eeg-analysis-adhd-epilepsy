@@ -88,10 +88,6 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
         cs.usable_subjects_from_features(
             [fp], participants_tsv=p_tsv, classical_config={}, cohort_configs=coh_cfgs
         )
-    with pytest.raises(ValueError, match="non-empty"):
-        cs.usable_subjects_from_features(
-            [fp], participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=[]
-        )
     base_cli = [
         *("--patients-metadata", str(p_tsv), "--removed-json", str(p_tsv)),
         *("--features-parquet", str(fp), "--participants-tsv", str(p_tsv)),
