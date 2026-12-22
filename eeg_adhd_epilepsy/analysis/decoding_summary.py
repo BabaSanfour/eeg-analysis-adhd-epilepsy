@@ -13,7 +13,7 @@ import pandas as pd
 import xarray as xr
 from coco_pipe.decoding import proba_columns
 from coco_pipe.io import read_json, read_table, save_npz, write_json
-from coco_pipe.utils import permute_labels_within_strata, resolve_n_jobs, run_task_batch
+from coco_pipe.utils import resolve_n_jobs, run_task_batch
 from scipy.stats import rankdata
 from sklearn.metrics import roc_auc_score
 
@@ -195,7 +195,12 @@ def drop_incomplete_pairs(
     require_balanced_labels: bool | None = None,
     max_dropped_pairs: int | None = None,
 ) -> xr.DataArray:
-    """Mask incomplete matched pairs within each analysis row and drop all-NaN columns."""
+    """Mask incomplete matched pairs per analysis row and drop all-NaN columns.
+
+    Counts incomplete pairs per row (a missing-key single child counts as one incomplete pair),
+    checks the max across rows against ``max_dropped_pairs``, and stores it in
+    ``attrs["max_incomplete_pairs_per_row"]``.
+    """
     y = np.asarray(scores.coords["y"], dtype=int)
     is_3d = scores.ndim == 3
     arr = (
@@ -245,14 +250,15 @@ def drop_incomplete_pairs(
 
     if max_dropped_pairs is not None and max_row_dropped > int(max_dropped_pairs):
         raise ValueError(
-            f"Dropped {max_row_dropped} incomplete/unbalanced pair(s) (max {max_dropped_pairs})."
+            f"Max incomplete pairs in one analysis row is {max_row_dropped} "
+            f"(max {max_dropped_pairs})."
         )
     if np.any(drop_mask):
         arr = np.where(drop_mask[..., None] if is_3d else drop_mask, np.nan, arr)
     fin_post = np.all(np.isfinite(arr), axis=-1) if is_3d else np.isfinite(arr)
     keep_col = np.any(fin_post, axis=0)
     out = scores.copy(data=arr[0] if scores.ndim == 1 else arr).isel(child=keep_col)
-    out.attrs["n_dropped_pairs"] = max_row_dropped
+    out.attrs["max_incomplete_pairs_per_row"] = max_row_dropped
     return out
 
 
@@ -392,18 +398,15 @@ def _synchronized_null_max(
                 by_p: dict[int, list[int]] = {}
                 for j, pk in enumerate(p_idx):
                     by_p.setdefault(int(pk), []).append(j)
-                if all(len(ms) == 2 for ms in by_p.values()):
-                    partner = np.empty(len(f_cols), dtype=np.intp)
-                    for a_i, b_i in by_p.values():
-                        partner[a_i], partner[b_i] = b_i, a_i
-                    perms = np.where(flips[:, p_idx], y_fin[partner][None, :], y_fin[None, :])
-                else:
-                    perms = np.vstack(
-                        [
-                            permute_labels_within_strata(y_fin, p_idx, random_state=rng)
-                            for _ in range(n_shuffles)
-                        ]
+                sizes = sorted({len(ms) for ms in by_p.values()})
+                if sizes != [2]:
+                    raise ValueError(
+                        f"Matched shuffle requires 2-child pairs; found group sizes {sizes}."
                     )
+                partner = np.empty(len(f_cols), dtype=np.intp)
+                for a_i, b_i in by_p.values():
+                    partner[a_i], partner[b_i] = b_i, a_i
+                perms = np.where(flips[:, p_idx], y_fin[partner][None, :], y_fin[None, :])
                 sc_max = np.fmax(
                     sc_max, np.nanmax(_matrix_aucs(arr[row_ids][:, f_cols], perms), axis=0)
                 )
@@ -579,9 +582,9 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
             require_balanced_labels=bool(task["require_balanced_labels"]),
             max_dropped_pairs=None if max_dp is None else int(max_dp),
         )
-        n_dropped_pairs = int(data.attrs["n_dropped_pairs"])
+        max_incomplete_pairs = int(data.attrs["max_incomplete_pairs_per_row"])
     else:
-        data, n_dropped_pairs = scores_k, 0
+        data, max_incomplete_pairs = scores_k, 0
 
     seed = int(task["seed"])
     chance = chance_band_for_highest_auc(data, n_shuffles=int(task["n_shuffles"]), seed=seed)
@@ -590,7 +593,7 @@ def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
     out = {k: str(best[k]) for k in ("cohort", "target", "scope", "kind")}
     out |= {"matched": matched, "search_variant": str(task["search_variant"])}
     out |= {"n_analyses_total": len(meta), "n_analyses_kept": len(meta_k)}
-    out |= {"n_dropped_rows": n_drop, "n_dropped_pairs": n_dropped_pairs}
+    out |= {"n_dropped_rows": n_drop, "max_incomplete_pairs_per_row": max_incomplete_pairs}
     out |= {"highest_auc": chance["highest_auc"], "chance_p95": chance["chance_p95"]}
     out |= {"p_highest": chance["p_value"], "above_chance": chance["above_chance"]}
     return out | _best_row_summary(
