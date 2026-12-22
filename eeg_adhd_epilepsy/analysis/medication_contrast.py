@@ -33,7 +33,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -932,25 +931,18 @@ def extract_transfer_table(
     schemes: Sequence[Mapping[str, Any]],
 ) -> pd.DataFrame:
     """Extract fully realised transfer & own-test AUC rows from a YAML-configured block spec."""
-    bkey, ckey = str(block_spec["json_key"]), str(block_spec["counts_key"])
-    cfields = block_spec["counts_fields"]
+    bkey = str(block_spec["json_key"])
     src, rows = str(grid["source_file"]), []
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])
         sc = grid["schemes"][sid]
         if not sc["fully_realised"][bkey]:
             raise ValueError(f"Scheme {sid!r} is not fully realised for {bkey!r}.")
-        obj, cnt = sc[bkey], sc[ckey]
-        if "n_trained_adhd" in obj:
-            counts = {
-                k: int(obj[k])
-                for k in ("n_trained_adhd", "n_trained_non_adhd", "n_scored_transfer", "n_draws")
-            }
-        else:
-            counts = {
-                k: int(cnt[str(cfields[k])])
-                for k in ("n_trained_adhd", "n_trained_non_adhd", "n_scored_transfer")
-            } | {"n_draws": int(cnt["n_draws"])}
+        obj = sc[bkey]
+        counts = {
+            k: int(obj[k])
+            for k in ("n_trained_adhd", "n_trained_non_adhd", "n_scored_transfer", "n_draws")
+        }
         base = dict(scheme_order=order, scheme_key=sid, row_label=str(spec["label"]))
         base |= dict(plot_label=str(spec["plot_label"]), **counts, source_file=src)
         for sdef in block_spec["series"]:
@@ -1224,73 +1216,61 @@ def run(config: dict[str, Any]) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> Path:
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    is_grid = bool(raw_argv and raw_argv[0] == "grid")
-    parse_argv = raw_argv[1:] if is_grid else raw_argv
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--cohort_config", required=True, help="Cohort config (configs/cohorts/).")
-    parser.add_argument(
+    """CLI entry point with ``run`` and ``grid`` subcommands."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--cohort_config", required=True, help="Cohort config (configs/cohorts/).")
+    common.add_argument(
         "--analysis_config",
         required=True,
         help="Analysis config (configs/analyses/decoding/medication_contrast.yaml).",
     )
-    parser.add_argument("--bids_root", default=None)
-    parser.add_argument("--metadata", default=None)
-    parser.add_argument("--desc", default="base", choices=["base", "baserejected"])
-    parser.add_argument("--target", default=None, help="Override the config's target eval.")
-    parser.add_argument("--embedding_derivative_root", default=None)
-    parser.add_argument(
-        "--embedding_models",
-        nargs="*",
-        default=None,
-        help=(
-            "Override the config's embedding_models list "
-            "(empty with --descriptor_table_path for descriptors only)."
-        ),
-    )
-    parser.add_argument(
-        "--descriptor_table_path", default=None, help="sensor_recording_features.parquet"
-    )
-    parser.add_argument("--derivative_root", default=None, help="Decoding output root.")
-    parser.add_argument("--n_draws", type=int, default=None)
-    parser.add_argument("--n_jobs", type=int, default=None)
-    parser.add_argument("--exclude_switched_unmedicated", action="store_true", default=None)
-    if is_grid:
-        parser.add_argument("--output", type=Path, required=True)
-        parser.add_argument("--source", default="descriptors")
-        parser.add_argument("--schemes", nargs="*", default=None)
-    else:
-        parser.add_argument(
-            "--match",
-            default=None,
-            help="Covariates the draws are matched on, comma-separated from the config's "
-            "covariates, or 'none' for random draws (default: the config's match).",
-        )
-    args = parser.parse_args(parse_argv)
+    for flag in (
+        "--bids_root",
+        "--metadata",
+        "--target",
+        "--embedding_derivative_root",
+        "--descriptor_table_path",
+        "--derivative_root",
+    ):
+        common.add_argument(flag, default=None)
+    common.add_argument("--desc", default="base", choices=["base", "baserejected"])
+    common.add_argument("--embedding_models", nargs="*", default=None)
+    common.add_argument("--n_draws", type=int, default=None)
+    common.add_argument("--n_jobs", type=int, default=None)
+
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_run = sub.add_parser("run", parents=[common])
+    p_run.add_argument("--match", default=None)
+    p_grid = sub.add_parser("grid", parents=[common])
+    p_grid.add_argument("--output", type=Path, required=True)
+    p_grid.add_argument("--source", default="descriptors")
+    p_grid.add_argument("--schemes", nargs="*", default=None)
+
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
-    overrides: dict[str, Any] = dict(
-        cohort_config=args.cohort_config,
-        analysis_config=args.analysis_config,
-        bids_root=args.bids_root,
-        metadata=args.metadata,
-        desc=args.desc,
-        target=args.target,
-        embedding_derivative_root=args.embedding_derivative_root,
-        embedding_models=args.embedding_models,
-        descriptor_table_path=args.descriptor_table_path,
-        derivative_root=args.derivative_root,
-        n_draws=args.n_draws,
-        n_jobs=args.n_jobs,
+    keys = (
+        "cohort_config",
+        "analysis_config",
+        "bids_root",
+        "metadata",
+        "desc",
+        "target",
+        "embedding_derivative_root",
+        "embedding_models",
+        "descriptor_table_path",
+        "derivative_root",
+        "n_draws",
+        "n_jobs",
     )
-    if args.exclude_switched_unmedicated is not None:
-        overrides["exclude_switched_unmedicated"] = bool(args.exclude_switched_unmedicated)
-    if is_grid:
+    overrides = {k: getattr(args, k) for k in keys}
+    if args.command == "grid":
         cfg = resolve_cli_config(**overrides)
         all_schemes = cfg["grid_schemes"]
         selected = (
-            {str(k): all_schemes[str(k)] for k in args.schemes}
-            if args.schemes is not None
-            else all_schemes
+            all_schemes
+            if args.schemes is None
+            else {str(k): all_schemes[str(k)] for k in args.schemes}
         )
         return build_medication_contrast_grid(
             cfg, schemes=selected, output_path=args.output, source=str(args.source)

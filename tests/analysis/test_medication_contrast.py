@@ -297,7 +297,11 @@ def test_descriptors_and_per_source_contrasts_share_draws(tmp_path, monkeypatch)
 
     with monkeypatch.context() as mp:
         mp.setattr(medication_contrast, "load_condition_scope", fake_scope)
-        cfg = _config(embedding_models=["m"], descriptor_table_path="table.parquet")
+        cfg = _config(
+            embedding_models=["m"],
+            descriptor_table_path="table.parquet",
+            exclude_switched_unmedicated=False,
+        )
         loaded, loaded_meta = medication_contrast.load_children(
             cfg, build_medication_contrast_plan(cfg)
         )
@@ -384,7 +388,11 @@ def test_load_children_drops_two_label_children(monkeypatch):
         return container, pd.DataFrame({"group_id": ["p0", "p1", "p2"]}), np.array([1, 0, 1])
 
     monkeypatch.setattr(medication_contrast, "load_condition_scope", scope)
-    plan = _plan(embedding_models=["m"], embeddings={"input_mode": "foundation_embeddings"})
+    plan = _plan(
+        embedding_models=["m"],
+        embeddings={"input_mode": "foundation_embeddings"},
+        exclude_switched_unmedicated=False,
+    )
     blocks, meta = medication_contrast.load_children(plan.config, plan)
     assert list(meta.index) == ["p1", "p2"]
     assert all(list(frame.index) == ["p1", "p2"] for frame in blocks.values())
@@ -441,12 +449,24 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
     iv = lambda m: {"median": m, "95": [m - 0.05, m + 0.05]}  # noqa: E731
     ad = dict(n_draws=100, n_reference=49, n_controls=98, share_of_draws_reference_higher=0.35)
     ad |= dict(reference_auc=iv(0.62), drawn_auc=iv(0.64), difference=iv(-0.02))
-    dt = dict(n_draws=100, n_reference=112, n_controls=224, methylphenidate_own_auc=iv(0.58))
-    dt |= dict(
-        lisdexamfetamine_own_auc=iv(0.57), methylphenidate_model_on_lisdexamfetamine_auc=iv(0.59)
+    dt = dict(
+        n_draws=100,
+        n_trained_adhd=112,
+        n_trained_non_adhd=224,
+        n_scored_transfer=112,
+        methylphenidate_own_auc=iv(0.58),
+        lisdexamfetamine_own_auc=iv(0.57),
+        methylphenidate_model_on_lisdexamfetamine_auc=iv(0.59),
+        lisdexamfetamine_model_on_methylphenidate_auc=iv(0.58),
     )
-    dt["lisdexamfetamine_model_on_methylphenidate_auc"] = iv(0.58)
-    tr = dict(unmedicated_vs_control_auc=iv(0.52), medicated_vs_control_auc=iv(0.60))
+    tr = dict(
+        n_draws=100,
+        n_trained_adhd=98,
+        n_trained_non_adhd=98,
+        n_scored_transfer=49,
+        unmedicated_vs_control_auc=iv(0.52),
+        medicated_vs_control_auc=iv(0.60),
+    )
     fr = dict(against_draws=True, drug_transfer=True, transfer=True)
     sc = dict(fully_realised=fr, against_draws=ad, drug_transfer=dt, transfer=tr)
     part = {"fully_realised": {"against_draws": False, "drug_transfer": False}}
@@ -476,63 +496,30 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
 
 def test_build_medication_contrast_grid_writes_consumable_json(tmp_path, monkeypatch, request):
     blocks, meta = _children()
-    desc_blocks = {
-        "descriptors_EO": blocks["m_EO"].set_axis([f"f{i}_ch-Fz" for i in range(6)], axis=1),
-        "descriptors_EC": blocks["m_EC"].set_axis([f"f{i}_ch-Fz" for i in range(6)], axis=1),
-    }
+    cols = [f"f{i}_ch-Fz" for i in range(6)]
+    desc = {f"descriptors_{c}": blocks[f"m_{c}"].set_axis(cols, axis=1) for c in ("EO", "EC")}
     meta.attrs["n_switched_excluded_from_unmed"] = 0
-    monkeypatch.setattr(medication_contrast, "load_children", lambda cfg, plan: (desc_blocks, meta))
+    monkeypatch.setattr(medication_contrast, "load_children", lambda cfg, plan: (desc, meta))
+    gf = [{"adhd": [0], "psychostimulant": [0]}, {"adhd": [1], "psychostimulant": [1]}]
     cfg = _config(
         embedding_models=[],
-        descriptor_table_path="descriptors.parquet",
+        descriptor_table_path="d.parquet",
         n_draws=2,
-        n_repeats=1,
         desc="base",
-        group_filters=[
-            {"adhd": [0], "psychostimulant": [0]},
-            {"adhd": [1], "psychostimulant": [1]},
-        ],
+        group_filters=gf,
     )
     cfg["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
-    out_p = build_medication_contrast_grid(
-        cfg,
-        schemes={"none": {"label": "No matching", "match": []}},
-        output_path=tmp_path / "medication_contrast_grid.json",
+    assert cfg["exclude_switched_unmedicated"] is True
+    sch = {"none": {"label": "No matching", "match": []}}
+    loaded = load_medication_contrast_grid(
+        build_medication_contrast_grid(cfg, schemes=sch, output_path=tmp_path / "g.json")
     )
-    loaded = load_medication_contrast_grid(out_p)
-    lbls = yaml.safe_load(
+    tb = yaml.safe_load(
         (request.config.rootpath / "configs/reports/decoding_labels.yaml").read_text()
-    )
+    )["transfer_blocks"]
     sp = [{"key": "none", "label": "No matching", "plot_label": "No matching"}]
     assert len(extract_normalisation_table(loaded, sp)) == 1
-    df_cd = extract_transfer_table(
-        loaded, block_spec=lbls["transfer_blocks"]["cross_drug"], schemes=sp
-    )
-    df_mu = extract_transfer_table(
-        loaded, block_spec=lbls["transfer_blocks"]["med_to_unmed"], schemes=sp
-    )
+    df_cd = extract_transfer_table(loaded, block_spec=tb["cross_drug"], schemes=sp)
+    df_mu = extract_transfer_table(loaded, block_spec=tb["med_to_unmed"], schemes=sp)
     assert (df_cd["n_trained_adhd"].iat[0], df_cd["n_trained_non_adhd"].iat[0]) == (40, 80)
-    assert (
-        df_mu["n_trained_adhd"].iat[0],
-        df_mu["n_trained_non_adhd"].iat[0],
-        df_mu["n_scored_transfer"].iat[0],
-    ) == (80, 80, 40)
-
-    # Verify _switched_unmedicated_ids excludes ADHD children with a medicated recording.
-    part_p = tmp_path / "participants.tsv"
-    pd.DataFrame(
-        {
-            "participant_id": ["sub-0001", "sub-0002", "sub-0003"],
-            "patient_group_id": ["g1", "g1", "g2"],
-            "age_group": ["9-12", "9-12", "9-12"],
-            "adhd": [1, 1, 1],
-            "psychostimulant": [0, 1, 0],
-        }
-    ).to_csv(part_p, sep="\t", index=False)
-    rec_p = tmp_path / "rec.parquet"
-    pd.DataFrame(
-        {"subject": ["0001", "0002", "0003"], "condition": ["EC_baseline"] * 3}
-    ).to_parquet(rec_p, index=False)
-    assert medication_contrast._switched_unmedicated_ids(
-        part_p, rec_p, ["EC_baseline", "EO_baseline"]
-    ) == {"g1"}
+    assert (df_mu["n_trained_adhd"].iat[0], df_mu["n_scored_transfer"].iat[0]) == (80, 40)

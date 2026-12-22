@@ -43,11 +43,7 @@ matching_schemes:
 transfer_blocks:
   cross_drug:
     json_key: "drug_transfer"
-    counts_key: "drug_transfer"
-    counts_fields: {n_trained_adhd: "n_reference", n_trained_non_adhd: "n_controls", n_scored_transfer: "n_reference"}
     series: [{id: "mph_on_ldx", model_group: "methylphenidate", role: "transfer", label: "MPH model on LDX against non-ADHD (transfer)", key: "methylphenidate_model_on_lisdexamfetamine_auc"}, {id: "mph_on_mph", model_group: "methylphenidate", role: "own_test", label: "MPH model on MPH against non-ADHD (own test)", key: "methylphenidate_own_auc"}, {id: "ldx_on_mph", model_group: "lisdexamfetamine", role: "transfer", label: "LDX model on MPH against non-ADHD (transfer)", key: "lisdexamfetamine_model_on_methylphenidate_auc"}, {id: "ldx_on_ldx", model_group: "lisdexamfetamine", role: "own_test", label: "LDX model on LDX against non-ADHD (own test)", key: "lisdexamfetamine_own_auc"}]
   med_to_unmed:
     json_key: "transfer"
-    counts_key: "against_draws"
-    counts_fields: {n_trained_adhd: "n_controls", n_trained_non_adhd: "n_controls", n_scored_transfer: "n_reference"}
     series: [{id: "med_on_unmed", model_group: "medicated", role: "transfer", label: "Medicated model on unmedicated ADHD against non-ADHD (transfer)", key: "unmedicated_vs_control_auc"}, {id: "med_on_med", model_group: "medicated", role: "own_test", label: "Medicated model on medicated ADHD against non-ADHD (own test)", key: "medicated_vs_control_auc"}]

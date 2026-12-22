@@ -12,6 +12,10 @@ unbalanced_pair_targets:
   - sex_separation
   - age_separation
 
+# Within-child paired targets (one child appears once per class, paired by child ID).
+within_child_targets:
+  - condition_separation
+
 null_curves:
   n_points: 22
   n_shuffles: 4000

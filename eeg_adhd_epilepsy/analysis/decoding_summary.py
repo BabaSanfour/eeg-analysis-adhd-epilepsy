@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -463,18 +463,17 @@ def _synchronized_null_max(
 def chance_band_for_highest_auc(
     scores: xr.DataArray,
     *,
+    matched: bool,
     n_shuffles: int = 1000,
     seed: int = 0,
-    matched: bool | None = None,
 ) -> dict[str, Any]:
     """Highest observed AUC, 95th-percentile chance ceiling, and permutation p-value."""
-    use_matched = (MATCH_PAIR_COL in scores.coords) if matched is None else bool(matched)
     y = np.asarray(scores.coords["y"], dtype=np.int8)
     obs = _matrix_aucs(scores.to_numpy(), y)
     best_i = int(np.nanargmax(obs))
     hi = float(obs[best_i])
     null_hi = _synchronized_null_max(
-        [scores], matched=use_matched, n_shuffles=n_shuffles, seed=seed
+        [scores], matched=bool(matched), n_shuffles=n_shuffles, seed=seed
     )
     p95, p_val, above = _chance_stats(hi, null_hi)
     return {
@@ -572,7 +571,7 @@ def _prepare_score_matrix(
     """Filter by coverage, guard non-finite rows, and mask incomplete pairs once."""
     kept = meta["coverage_frac"].to_numpy(float) >= float(coverage_fraction)
     meta_k, scores_k = meta.loc[kept].reset_index(drop=True), scores.isel(analysis=kept)
-    for kcol in ("cohort", "target", "scope", "kind"):
+    for kcol in ("cohort", "target", "scope", "kind", "matched"):
         if int(meta_k[kcol].nunique()) != 1:
             raise ValueError(f"Expected unique {kcol!r} in {label}.")
     vals_arr = scores_k.to_numpy()
@@ -584,12 +583,7 @@ def _prepare_score_matrix(
         meta_k = meta_k.loc[has_fin].reset_index(drop=True)
         scores_k = scores_k.isel(analysis=has_fin)
     has_pair = MATCH_PAIR_COL in scores_k.coords
-    if "matched" in meta_k.columns:
-        if int(meta_k["matched"].nunique()) != 1:
-            raise ValueError(f"Expected unique 'matched' in {label}.")
-        is_matched = bool(meta_k["matched"].iloc[0])
-    else:
-        is_matched = has_pair
+    is_matched = bool(meta_k["matched"].iloc[0])
     if has_pair:
         data = drop_incomplete_pairs(
             scores_k,
@@ -646,9 +640,9 @@ def summarize_cross_scope_chance(
     n_shuffles: int,
     ba_n_bootstrap: int,
     seed: int,
-    max_dropped_rows: int = 0,
-    max_dropped_pairs: int | None = None,
-    require_balanced_labels: bool = True,
+    max_dropped_rows: int,
+    max_dropped_pairs: int | None,
+    require_balanced_labels: bool,
 ) -> dict[str, Any]:
     """Cross-eye-state max AUC, synchronized permutation chance ceiling, and winning cutoff BA."""
     per_scope: dict[str, tuple[xr.DataArray, pd.DataFrame, int, float]] = {}
@@ -723,15 +717,26 @@ def _covariate_block(frame: pd.DataFrame) -> dict[str, int]:
 
 
 def build_score_matrix(
-    fits_df: pd.DataFrame, preds_by_key: Mapping[tuple[str, str], pd.DataFrame], *, matched: bool
+    fits_df: pd.DataFrame,
+    preds_by_key: Mapping[tuple[str, str], pd.DataFrame],
+    *,
+    matched: bool,
+    within_child_targets: Collection[str],
 ) -> tuple[xr.DataArray, pd.DataFrame]:
     """Aggregate fit predictions into an anonymous score matrix (2D binary or 3D multiclass)."""
+    targets = {str(t) for t in fits_df["target"].unique()}
+    if len(targets) != 1:
+        raise ValueError(f"Expected unique 'target' in fits_df, got {sorted(targets)}.")
+    target = next(iter(targets))
+    within_child = target in {str(t) for t in within_child_targets}
     fit_rows, per_fit, row_groups_list, y_map, n_cls = [], [], [], {}, 2
     for _, row in fits_df.iterrows():
         sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
         pcols = active_proba_columns(sub)
         is_mc = len(pcols) > 2
         units = child_unit_predictions(sub)
+        if not within_child and bool(units["child"].duplicated().any()):
+            raise ValueError(f"Duplicated child IDs in fit {row['fit']!r} for target {target!r}.")
         n_cls = max(n_cls, len(pcols)) if is_mc else n_cls
         per_fit.append((units, pcols if is_mc else None))
         fit_rows.append(dict(row))
@@ -739,19 +744,14 @@ def build_score_matrix(
             if ukey in y_map and y_map[ukey] != y_val:
                 raise ValueError("Conflicting target labels for an inference unit across fits.")
             y_map[ukey] = y_val
-        if matched:
-            if "inference_unit" in sub.columns:
-                raw_keys: Any = sub["inference_unit"].astype(str)
-            else:
-                ch_s = sub[child_column(sub)].astype(str)
-                raw_keys = (
-                    zip(ch_s, sub["y_true"].astype(int), strict=True)
-                    if any(isinstance(uk, tuple) for uk in units["unit_key"])
-                    else ch_s
-                )
+        if matched and not within_child:
+            raw_keys = (
+                sub["inference_unit"].astype(str)
+                if "inference_unit" in sub.columns
+                else sub[child_column(sub)].astype(str)
+            )
             row_groups_list.append(dict(zip(raw_keys, sub["Group"].astype(str), strict=True)))
 
-    within_child = any(bool(units["child"].duplicated().any()) for units, _ in per_fit)
     use_pairs = matched or within_child
     unit_keys = sorted(y_map)
     col_idx = {ukey: idx for idx, ukey in enumerate(unit_keys)}
@@ -1033,6 +1033,7 @@ def build_decoding_figure_inputs(
     n_shuf = int(summary_cfg["n_shuffles"])
     cov = float(summary_cfg["coverage_fraction"])
     unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
+    within_child = {str(t) for t in summary_cfg["within_child_targets"]}
     base_task = {
         **{k: int(summary_cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
         "max_dropped_pairs": summary_cfg["max_dropped_pairs"],
@@ -1049,7 +1050,9 @@ def build_decoding_figure_inputs(
         if str(coh) in split_set and str(kind) == "descriptors":
             sub_runs.extend((vg, str(vn)) for vn, vg in grp.groupby("variant", sort=True))
         for sub, sv in sub_runs:
-            scores, meta = build_score_matrix(sub, preds_by_key, matched=is_mat)
+            scores, meta = build_score_matrix(
+                sub, preds_by_key, matched=is_mat, within_child_targets=within_child
+            )
             sfx = "" if sv == "all" else f"__{sv}"
             stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}{sfx}"
             npz_p = mat_dir / f"{stem}.npz"
@@ -1149,6 +1152,7 @@ def build_medication_figure_inputs(
     max_drop_rows = int(summary_cfg["max_dropped_rows"])
     max_drop_pairs = summary_cfg["max_dropped_pairs"]
     unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
+    within_child = {str(t) for t in summary_cfg["within_child_targets"]}
     base_task = {
         "ba_n_bootstrap": ba_boot,
         "max_dropped_rows": max_drop_rows,
@@ -1168,7 +1172,9 @@ def build_medication_figure_inputs(
         chance_src.groupby(["cohort", "target", "matched", "scope", "kind"], sort=True)
     ):
         is_mat = bool(mat)
-        scores, meta = build_score_matrix(grp, preds_by_key, matched=is_mat)
+        scores, meta = build_score_matrix(
+            grp, preds_by_key, matched=is_mat, within_child_targets=within_child
+        )
         stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}"
         npz_p = mat_dir / f"{stem}.npz"
         write_table(meta, mat_dir / f"{stem}_meta.parquet")

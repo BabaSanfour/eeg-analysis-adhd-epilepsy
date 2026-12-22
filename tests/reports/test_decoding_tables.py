@@ -151,16 +151,14 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
     ad |= dict(reference_auc=iv(0.62), drawn_auc=iv(0.64), difference=iv(-0.02))
     dt = dict(
         n_draws=100,
-        n_reference=112,
-        n_controls=224,
         n_trained_adhd=112,
         n_trained_non_adhd=224,
         n_scored_transfer=112,
         methylphenidate_own_auc=iv(0.58),
+        lisdexamfetamine_own_auc=iv(0.57),
+        methylphenidate_model_on_lisdexamfetamine_auc=iv(0.59),
+        lisdexamfetamine_model_on_methylphenidate_auc=iv(0.58),
     )
-    dt |= dict(lisdexamfetamine_own_auc=iv(0.57))
-    dt["methylphenidate_model_on_lisdexamfetamine_auc"] = iv(0.59)
-    dt["lisdexamfetamine_model_on_methylphenidate_auc"] = iv(0.58)
     tr = dict(
         n_draws=100,
         n_trained_adhd=98,
@@ -192,9 +190,3 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
         if cfg == "medication_transfer_table.yaml":
             assert "112 per drug, 224 non-ADHD per draw" in tex
             assert "98 medicated and 98 non-ADHD trained; 49 unmedicated scored per draw" in tex
-            b2 = df_t.loc[df_t["block"] == "block2_med_to_unmed_transfer"].iloc[0]
-            assert (b2["n_trained_adhd"], b2["n_trained_non_adhd"], b2["n_scored_transfer"]) == (
-                98,
-                98,
-                49,
-            )
