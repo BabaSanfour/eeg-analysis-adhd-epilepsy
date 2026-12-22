@@ -262,7 +262,6 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
             r"\bottomrule",
             rf"\end{{{tabular_env}}}",
             r"\endgroup",
-            rf"\caption{{{config['caption']}}}",
             "",
         ]
     )
