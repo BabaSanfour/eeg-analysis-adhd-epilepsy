@@ -18,7 +18,7 @@ tex_template: |
   \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
   \toprule
   \addlinespace[1.5pt]
-  \multicolumn{5}{@{}l}{\textbf{MPH and LDX: model trained on one drug, tested on the other} \textit{(112 per drug, 224 non-ADHD per draw)}} \\
+  \multicolumn{5}{@{}l}{\textbf{MPH and LDX: model trained on one drug, tested on the other} \textit{(__BLOCK1_N_TRAINED_ADHD__ per drug, __BLOCK1_N_TRAINED_NON_ADHD__ non-ADHD per draw)}} \\
   \addlinespace[1.5pt]
   \midrule
    & \textbf{MPH model on} & \textbf{MPH model on} & \textbf{LDX model on} & \textbf{LDX model on} \\
@@ -33,7 +33,7 @@ tex_template: |
   \toprule
   \addlinespace[1.5pt]
   \multicolumn{3}{@{}l}{\textbf{Medicated and unmedicated ADHD: model trained on medicated children, tested on unmedicated children}} \\
-  \multicolumn{3}{@{}l}{\textit{(98 medicated and 98 non-ADHD trained; 49 unmedicated scored per draw)}} \\
+  \multicolumn{3}{@{}l}{\textit{(__BLOCK2_N_TRAINED_ADHD__ medicated and __BLOCK2_N_TRAINED_NON_ADHD__ non-ADHD trained; __BLOCK2_N_SCORED_TRANSFER__ unmedicated scored per draw)}} \\
   \addlinespace[1.5pt]
   \midrule
    & \textbf{Medicated model on unmedicated} & \textbf{Medicated model on new medicated} \\

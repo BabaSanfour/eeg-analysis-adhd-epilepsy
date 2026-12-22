@@ -181,14 +181,6 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
         k: g
         for k, g in ch_all.groupby(["cohort", "target", "scope", "matched", "kind"], sort=False)
     }
-    ba_idx: dict[tuple[str, str, str], pd.Series] | None = None
-    if paths["balanced_accuracy"] is not None:
-        ba_idx = {}
-        for _, r in read_table(Path(paths["balanced_accuracy"]), drop_all_empty=False).iterrows():
-            key = (str(r["cohort"]), str(r["scope"]), str(r["series"]))
-            if key in ba_idx:
-                raise ValueError(f"Duplicate balanced_accuracy row for {key}.")
-            ba_idx[key] = r
     desc_m, sub_m = dc.load_descriptor_label_maps(
         descriptors_yaml=Path(paths["descriptors_yaml"]),
         catalog_cfg=load_yaml_config(Path(paths["descriptor_catalog_table"])),
@@ -222,11 +214,7 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                     if len(hit) != 1:
                         raise ValueError(f"Expected 1 chance_summary row for {ck}, got {len(hit)}.")
                     row = hit.iloc[0]
-                    need_ba = ba_idx is not None and (
-                        "bal_acc_pct" not in row or pd.isna(row["bal_acc_pct"])
-                    )
-                    ba_s = ba_idx[(coh, sc, ser)] if (need_ba and ba_idx is not None) else row
-                    ba_v = tuple(float(ba_s[c]) for c in BALANCED_ACCURACY_COLS)
+                    ba_v = tuple(float(row[c]) for c in BALANCED_ACCURACY_COLS)
                     is_meta = kind == "metadata"
                     if is_meta:
                         c95, pv, abv, wc, win = float("nan"), float("nan"), False, "", _EMPTY_WIN
@@ -315,6 +303,14 @@ def build_medication_contrast_table(config: Mapping[str, Any]) -> tuple[pd.DataF
             df_t = extract_transfer_table(
                 grid, block_spec=tb[str(blk["transfer_block"])], schemes=specs
             )
+            ph_stem = str(blk["placeholder"]).removesuffix("__")
+            for ckey in ("n_trained_adhd", "n_trained_non_adhd", "n_scored_transfer", "n_draws"):
+                vals = df_t[ckey].astype(int).unique()
+                if len(vals) != 1:
+                    raise ValueError(
+                        f"Inconsistent {ckey!r} across schemes in {blk['block_name']}: {vals}."
+                    )
+                tex = tex.replace(f"{ph_stem}_{ckey.upper()}__", f"{int(vals[0]):,}")
             idx = {(str(r["scheme_key"]), str(r["series_id"])): r for _, r in df_t.iterrows()}
             s_order, c_pfxs = list(blk["series_order"]), list(blk["csv_prefixes"])
             wrap_w, wrap_min, rows = blk["wrap_width_mm"], blk["wrap_min_len"], []
@@ -335,8 +331,9 @@ def build_medication_contrast_table(config: Mapping[str, Any]) -> tuple[pd.DataF
                     "scheme_order": ord_i,
                     "scheme_key": sid,
                     "matching_scheme": slbl,
-                    "n_group1_per_draw": int(h0["n_group1_per_draw"]),
-                    "n_non_adhd_per_draw": int(h0["n_non_adhd_per_draw"]),
+                    "n_trained_adhd": int(h0["n_trained_adhd"]),
+                    "n_trained_non_adhd": int(h0["n_trained_non_adhd"]),
+                    "n_scored_transfer": int(h0["n_scored_transfer"]),
                     "n_draws": int(h0["n_draws"]),
                 }
                 for pfx in blk["all_csv_prefixes"]:

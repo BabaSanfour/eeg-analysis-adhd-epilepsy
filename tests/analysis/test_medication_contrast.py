@@ -12,6 +12,7 @@ from eeg_adhd_epilepsy.analysis.dataset import matched_draw
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     _drug_transfer,
     auc,
+    build_medication_contrast_grid,
     contrast_scores,
     contrasts,
     covariate_block,
@@ -418,8 +419,12 @@ def test_scorer_hook_reproduces_default_path():
         "drug_transfer_other",
     }
     dt = expected_summary["drug_transfer"]
+    assert "lisdexamfetamine_own_auc" in dt and "methylphenidate_own_auc" in dt
     assert "lisdexamfetamine_model_on_methylphenidate_auc" in dt
     assert "methylphenidate_model_on_lisdexamfetamine_auc" in dt
+    assert (dt["n_trained_adhd"], dt["n_trained_non_adhd"], dt["n_scored_transfer"]) == (40, 80, 40)
+    tr = expected_summary["transfer"]
+    assert (tr["n_trained_adhd"], tr["n_trained_non_adhd"], tr["n_scored_transfer"]) == (80, 80, 40)
 
 
 def test_descriptors_only_plan_allows_empty_embedding_models():
@@ -452,9 +457,82 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
     sp = [{"key": "none", "label": "No matching", "plot_label": "No matching"}]
     assert extract_normalisation_table(loaded, sp)["diff_unmed_minus_med_median"].iat[0] == -0.02
     df_cd = extract_transfer_table(loaded, block_spec=tb["cross_drug"], schemes=sp)
-    assert len(df_cd) == 4 and "n_group2_per_draw" not in df_cd.columns
-    assert len(extract_transfer_table(loaded, block_spec=tb["med_to_unmed"], schemes=sp)) == 2
+    assert len(df_cd) == 4 and (
+        df_cd["n_trained_adhd"].iat[0],
+        df_cd["n_trained_non_adhd"].iat[0],
+        df_cd["n_scored_transfer"].iat[0],
+    ) == (112, 224, 112)
+    df_mu = extract_transfer_table(loaded, block_spec=tb["med_to_unmed"], schemes=sp)
+    assert len(df_mu) == 2 and (
+        df_mu["n_trained_adhd"].iat[0],
+        df_mu["n_trained_non_adhd"].iat[0],
+        df_mu["n_scored_transfer"].iat[0],
+    ) == (98, 98, 49)
     with pytest.raises(KeyError):
         extract_normalisation_table(loaded, [{"key": "bogus", "label": "B", "plot_label": "B"}])
     with pytest.raises(ValueError, match="not fully realised"):
         extract_normalisation_table(loaded, [{"key": "all_five", "label": "A", "plot_label": "A"}])
+
+
+def test_build_medication_contrast_grid_writes_consumable_json(tmp_path, monkeypatch, request):
+    blocks, meta = _children()
+    desc_blocks = {
+        "descriptors_EO": blocks["m_EO"].set_axis([f"f{i}_ch-Fz" for i in range(6)], axis=1),
+        "descriptors_EC": blocks["m_EC"].set_axis([f"f{i}_ch-Fz" for i in range(6)], axis=1),
+    }
+    meta.attrs["n_switched_excluded_from_unmed"] = 0
+    monkeypatch.setattr(medication_contrast, "load_children", lambda cfg, plan: (desc_blocks, meta))
+    cfg = _config(
+        embedding_models=[],
+        descriptor_table_path="descriptors.parquet",
+        n_draws=2,
+        n_repeats=1,
+        desc="base",
+        group_filters=[
+            {"adhd": [0], "psychostimulant": [0]},
+            {"adhd": [1], "psychostimulant": [1]},
+        ],
+    )
+    cfg["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
+    out_p = build_medication_contrast_grid(
+        cfg,
+        schemes={"none": {"label": "No matching", "match": []}},
+        output_path=tmp_path / "medication_contrast_grid.json",
+    )
+    loaded = load_medication_contrast_grid(out_p)
+    lbls = yaml.safe_load(
+        (request.config.rootpath / "configs/reports/decoding_labels.yaml").read_text()
+    )
+    sp = [{"key": "none", "label": "No matching", "plot_label": "No matching"}]
+    assert len(extract_normalisation_table(loaded, sp)) == 1
+    df_cd = extract_transfer_table(
+        loaded, block_spec=lbls["transfer_blocks"]["cross_drug"], schemes=sp
+    )
+    df_mu = extract_transfer_table(
+        loaded, block_spec=lbls["transfer_blocks"]["med_to_unmed"], schemes=sp
+    )
+    assert (df_cd["n_trained_adhd"].iat[0], df_cd["n_trained_non_adhd"].iat[0]) == (40, 80)
+    assert (
+        df_mu["n_trained_adhd"].iat[0],
+        df_mu["n_trained_non_adhd"].iat[0],
+        df_mu["n_scored_transfer"].iat[0],
+    ) == (80, 80, 40)
+
+    # Verify _switched_unmedicated_ids excludes ADHD children with a medicated recording.
+    part_p = tmp_path / "participants.tsv"
+    pd.DataFrame(
+        {
+            "participant_id": ["sub-0001", "sub-0002", "sub-0003"],
+            "patient_group_id": ["g1", "g1", "g2"],
+            "age_group": ["9-12", "9-12", "9-12"],
+            "adhd": [1, 1, 1],
+            "psychostimulant": [0, 1, 0],
+        }
+    ).to_csv(part_p, sep="\t", index=False)
+    rec_p = tmp_path / "rec.parquet"
+    pd.DataFrame(
+        {"subject": ["0001", "0002", "0003"], "condition": ["EC_baseline"] * 3}
+    ).to_parquet(rec_p, index=False)
+    assert medication_contrast._switched_unmedicated_ids(
+        part_p, rec_p, ["EC_baseline", "EO_baseline"]
+    ) == {"g1"}

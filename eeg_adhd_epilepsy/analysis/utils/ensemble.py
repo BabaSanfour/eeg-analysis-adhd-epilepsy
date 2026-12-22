@@ -14,6 +14,7 @@ from scipy.stats import rankdata
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
 __all__ = [
+    "active_proba_columns",
     "child_column",
     "child_scores",
     "child_unit_predictions",
@@ -22,6 +23,11 @@ __all__ = [
     "late_fusion",
     "ranked_auc",
 ]
+
+
+def active_proba_columns(predictions: pd.DataFrame) -> list[str]:
+    """Return probability columns containing at least one non-NaN value."""
+    return [c for c in proba_columns(predictions.columns) if predictions[c].notna().any()]
 
 
 def child_column(predictions: pd.DataFrame) -> str:
@@ -51,8 +57,10 @@ def _unit_predictions(
         )
         return agg.assign(_unit_key=pd.Series(ukeys, index=agg.index)), agg["InferentialUnitID"]
     unit_col = "inference_unit" if "inference_unit" in predictions.columns else col
+    drop_proba = [c for c in proba_columns(predictions.columns) if c not in proba]
+    frame = predictions.drop(columns=drop_proba) if drop_proba else predictions
     agg = aggregate_predictions_for_inference(
-        predictions,
+        frame,
         metric="roc_auc",
         task="classification",
         unit_of_inference=unit_col,
@@ -70,7 +78,7 @@ def _unit_predictions(
 
 def child_unit_predictions(predictions: pd.DataFrame) -> pd.DataFrame:
     """Return unit-level predictions with explicit ``unit_key``, ``child``, ``y``, and probs."""
-    proba = proba_columns(predictions.columns)
+    proba = active_proba_columns(predictions)
     agg, bare_child = _unit_predictions(predictions, proba)
     return pd.DataFrame(
         {
@@ -85,7 +93,7 @@ def child_unit_predictions(predictions: pd.DataFrame) -> pd.DataFrame:
 
 def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
     """One row per inference unit of a fit's predictions: label and mean positive-class score."""
-    proba = proba_columns(predictions.columns)
+    proba = active_proba_columns(predictions)
     agg, _ = _unit_predictions(predictions, proba)
     return pd.DataFrame(
         {"child": agg["InferentialUnitID"], "y": agg["y_true"], "score": agg[proba[-1]]}

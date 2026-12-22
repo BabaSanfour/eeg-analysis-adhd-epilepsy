@@ -34,8 +34,8 @@ panels:
     block_label_x: 0.514
     header_ratio: 0.219459
     chance_label: null
-    legend_group_rows: [{y: 0.43, items: [[0.000, "mph_vs_ldx", "MPH / LDX"]]}, {y: 0.21, items: [[0.000, "med_vs_unmed", "Medicated / unmedicated ADHD"]]}]
-    blocks: [{start: 0, end: 2, label: "MPH / LDX", auc_header: "AUC (eye)", count_header: "MPH / LDX"}, {start: 3, end: 4, label: "Medicated / unmedicated", auc_header: "AUC (eye)", count_header: "Medicated /\nunmedicated"}]
+    legend_group_rows: [{y: 0.43, items: [[0.000, "mph_vs_ldx", "LDX / MPH"]]}, {y: 0.21, items: [[0.000, "med_vs_unmed", "Medicated / unmedicated ADHD"]]}]
+    blocks: [{start: 0, end: 2, label: "LDX / MPH", auc_header: "AUC (eye)", count_header: "LDX / MPH"}, {start: 3, end: 4, label: "Medicated / unmedicated", auc_header: "AUC (eye)", count_header: "Medicated /\nunmedicated"}]
     rows:
       - {label: "All children", cohort: "mphldx_01_all_subjects_total", target: "ldx_vs_mph", color: "mph_vs_ldx", group_key: "mph_vs_ldx_all"}
       - {label: "Without\nautism", cohort: "mphldx_03_no_autism_total", target: "ldx_vs_mph", color: "mph_vs_ldx", group_key: "mph_vs_ldx_no_autism"}

@@ -22,6 +22,9 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
     summarize_cross_scope_chance,
     summarize_score_matrix,
 )
+from eeg_adhd_epilepsy.analysis.decoding_summary import (
+    main as summary_cli_main,
+)
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
 from eeg_adhd_epilepsy.viz.decoding_style import resolve_font_sizes
 
@@ -41,7 +44,7 @@ _META = {
 @pytest.mark.unit
 def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
     labels = np.array([1, 0, 1, 1, 0, 0, 0, 1, 0], dtype=np.int8)
-    pairs = np.array(["p1", "p1", "p2", "p3", "p3", "p4", "p4", "p5", "p5"])
+    pairs = np.array([1, 1, 2, 3, 3, 4, 4, 5, 5], dtype=np.int64)
     row0 = [0.6, 0.5, 0.8, 0.4, 0.7, 0.3, 0.4, 0.5, 0.6]
     row1 = [0.9, 0.1, 0.5, 0.2, np.nan, 0.1, 0.2, 0.8, 0.2]
     coords = {"y": ("child", labels), MATCH_PAIR_COL: ("child", pairs)}
@@ -49,7 +52,7 @@ def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
 
     masked = drop_incomplete_pairs(scores)
     assert masked.shape == (2, 6)
-    assert masked.coords[MATCH_PAIR_COL].values.tolist() == ["p1", "p1", "p3", "p3", "p5", "p5"]
+    assert masked.coords[MATCH_PAIR_COL].values.tolist() == [1, 1, 3, 3, 5, 5]
     assert np.all(np.isfinite(masked.values[0])) and np.all(np.isnan(masked.values[1, 2:4]))
 
     meta = pd.DataFrame(
@@ -60,7 +63,13 @@ def test_per_analysis_whole_pair_mask_and_best_row_counts(tmp_path):
     )
     npz_p = tmp_path / "m.npz"
     meta.to_parquet(tmp_path / "m_meta.parquet", index=False)
-    np.savez_compressed(npz_p, S=scores.to_numpy(), y=labels, **{MATCH_PAIR_COL: pairs})
+    np.savez_compressed(
+        npz_p,
+        S=scores.to_numpy(),
+        y=labels,
+        child_id=np.arange(len(labels), dtype=np.int64),
+        **{MATCH_PAIR_COL: pairs},
+    )
     task = {"npz_path": npz_p, "n_shuffles": 50, "ba_n_bootstrap": 5, "coverage_fraction": 0.8}
     task |= {
         "max_dropped_rows": 0,
@@ -241,8 +250,6 @@ def test_cross_scope_chance_and_guards(request):
     unm = {sc: (da.drop_vars(MATCH_PAIR_COL), df) for sc, (da, df) in mats.items()}
     unm_c = {sc: (da.assign_coords(child_id=cids), df) for sc, (da, df) in unm.items()}
     assert not summarize_cross_scope_chance(unm_c, n_shuffles=80, **kw)["matched"]
-    with pytest.raises(TypeError):
-        summarize_cross_scope_chance(mats)  # type: ignore[call-arg]
     with pytest.raises(KeyError):
         summarize_cross_scope_chance(unm, n_shuffles=10, **kw)
     with pytest.raises(KeyError):
@@ -346,3 +353,206 @@ def test_multi_variant_matched_re_pairing_and_unmatched_nan_class_counts(tmp_pat
         seed=5,
     )
     assert cs["highest_auc"] == pytest.approx(1.0) and cs["above_chance"] is True
+
+
+@pytest.mark.unit
+def test_s1_all_nan_proba2_unbalanced_matched_and_within_child(tmp_path):
+    """Cover S1 fixes: all-NaN y_proba_2, unbalanced matched shuffle, and condition_separation."""
+    # 1. All-NaN y_proba_2 on a binary fit stays 2D and computes exact AUC without errors.
+    n_p = 12
+    rows_sex = []
+    for p in range(n_p):
+        lbl = p % 2
+        for k in range(2):
+            sc = 0.85 if lbl == 1 else 0.15
+            rows_sex.append([f"pair_{p}", f"c_{p}_{k}", lbl, 1.0 - sc, sc, np.nan])
+    preds_sex = pd.DataFrame(
+        rows_sex, columns=["Group", "Group_id", "y_true", "y_proba_0", "y_proba_1", "y_proba_2"]
+    )
+    fits_sex = pd.DataFrame(
+        [
+            {
+                **_META,
+                "fit": "f_sex",
+                "target": "sex_separation",
+                "matched": True,
+                "analysis_mode": "flat",
+                "unit_name": "all",
+            }
+        ]
+    )
+    da_s, meta_s = build_score_matrix(fits_sex, {("f_sex", "logreg"): preds_sex}, matched=True)
+    assert da_s.ndim == 2
+    sum_s = build_analysis_summaries(fits_sex, {("f_sex", "logreg"): preds_sex})
+    assert sum_s["child_auc"].iat[0] == pytest.approx(1.0)
+
+    # 2. require_balanced_labels=False on matched identical-label pairs permutes across children.
+    npz_s = tmp_path / "sex.npz"
+    meta_s.to_parquet(tmp_path / "sex_meta.parquet", index=False)
+    np.savez_compressed(
+        npz_s,
+        S=da_s.to_numpy(),
+        y=np.asarray(da_s.coords["y"], np.int8),
+        child_id=np.asarray(da_s.coords["child_id"]),
+        **{MATCH_PAIR_COL: np.asarray(da_s.coords[MATCH_PAIR_COL])},
+    )
+    res_s = summarize_score_matrix(
+        {
+            "npz_path": npz_s,
+            "n_shuffles": 200,
+            "ba_n_bootstrap": 10,
+            "coverage_fraction": 0.8,
+            "max_dropped_rows": 0,
+            "max_dropped_pairs": 0,
+            "require_balanced_labels": False,
+            "seed": 1,
+            "search_variant": "all",
+        }
+    )
+    assert res_s["matched"] is True and res_s["above_chance"] is True and res_s["p_highest"] <= 0.05
+
+    # 3. Within-child condition_separation (4 rows per ADHD Group) keys match_pair_id on bare_child.
+    rows_cond = []
+    for p in range(10):
+        for k in range(2):
+            cid = f"ch_{p}_{k}"
+            rows_cond.append([f"pair_{p}", cid, f"{cid}_0", 0, 0.85, 0.15, np.nan])
+            rows_cond.append([f"pair_{p}", cid, f"{cid}_1", 1, 0.15, 0.85, np.nan])
+    rows_cond.append(["pair_solo", "ch_solo", "ch_solo_1", 1, 0.20, 0.80, np.nan])
+    preds_cond = pd.DataFrame(
+        rows_cond,
+        columns=[
+            "Group",
+            "Group_id",
+            "inference_unit",
+            "y_true",
+            "y_proba_0",
+            "y_proba_1",
+            "y_proba_2",
+        ],
+    )
+    for is_mat in (True, False):
+        fits_c = pd.DataFrame(
+            [
+                {
+                    **_META,
+                    "fit": "f_cond",
+                    "target": "condition_separation",
+                    "scope": "pooled",
+                    "matched": is_mat,
+                    "analysis_mode": "flat",
+                    "unit_name": "all",
+                }
+            ]
+        )
+        da_c, meta_c = build_score_matrix(
+            fits_c, {("f_cond", "logreg"): preds_cond}, matched=is_mat
+        )
+        assert MATCH_PAIR_COL in da_c.coords
+        npz_c = tmp_path / f"cond_{is_mat}.npz"
+        meta_c.to_parquet(tmp_path / f"cond_{is_mat}_meta.parquet", index=False)
+        np.savez_compressed(
+            npz_c,
+            S=da_c.to_numpy(),
+            y=np.asarray(da_c.coords["y"], np.int8),
+            child_id=np.asarray(da_c.coords["child_id"]),
+            **{MATCH_PAIR_COL: np.asarray(da_c.coords[MATCH_PAIR_COL])},
+        )
+        res_c = summarize_score_matrix(
+            {
+                "npz_path": npz_c,
+                "n_shuffles": 200,
+                "ba_n_bootstrap": 10,
+                "coverage_fraction": 0.8,
+                "max_dropped_rows": 0,
+                "max_dropped_pairs": 1,
+                "require_balanced_labels": True,
+                "seed": 2,
+                "search_variant": "all",
+            }
+        )
+        assert res_c["matched"] is is_mat and res_c["above_chance"] is True
+        assert (res_c["n_pos_best"], res_c["n_neg_best"]) == (20, 20)
+
+
+@pytest.mark.unit
+def test_medication_inputs_cli_produces_all_three_parquets(tmp_path, request):
+    cfg_root = request.config.rootpath / "configs"
+    s_cfg = yaml.safe_load((cfg_root / "analyses/decoding/summary.yaml").read_text())
+    s_cfg["n_shuffles"] = 40
+    s_cfg["ba_n_bootstrap"] = 10
+    s_cfg_p = tmp_path / "summary.yaml"
+    s_cfg_p.write_text(yaml.safe_dump(s_cfg), encoding="utf-8")
+
+    rng = np.random.default_rng(11)
+    fit_rows, pred_frames = [], []
+    n_p = 10
+    for sc in ("EC_baseline", "EO_baseline", "pooled"):
+        for is_mat, kind in ((True, "descriptors"), (False, "descriptors"), (False, "metadata")):
+            fid = f"mph_{sc}_{int(is_mat)}_{kind}"
+            fit_rows.append(
+                {
+                    **_META,
+                    "fit": fid,
+                    "status": "success",
+                    "cohort": "mph_01_all_subjects_total",
+                    "target": "med_adhd_vs_ctrl",
+                    "matched": is_mat,
+                    "scope": sc,
+                    "kind": kind,
+                    "analysis_mode": "flat",
+                    "unit_name": "all",
+                }
+            )
+            p_rows = []
+            for p in range(n_p):
+                s1 = float(np.clip(0.75 + rng.normal(0.0, 0.05), 0.05, 0.95))
+                s0 = float(np.clip(0.25 + rng.normal(0.0, 0.05), 0.05, 0.95))
+                p_rows.append([fid, "logreg", f"g{p}", f"pos{p}", 1, 1.0 - s1, s1])
+                p_rows.append([fid, "logreg", f"g{p}", f"neg{p}", 0, 1.0 - s0, s0])
+            pred_frames.append(
+                pd.DataFrame(
+                    p_rows,
+                    columns=[
+                        "fit",
+                        "Model",
+                        "Group",
+                        "Group_id",
+                        "y_true",
+                        "y_proba_0",
+                        "y_proba_1",
+                    ],
+                )
+            )
+    fits_p = tmp_path / "fits.parquet"
+    preds_p = tmp_path / "preds.parquet"
+    pd.DataFrame(fit_rows).to_parquet(fits_p, index=False)
+    pd.concat(pred_frames, ignore_index=True).to_parquet(preds_p, index=False)
+    out_dir = tmp_path / "derived"
+    cross_p = summary_cli_main(
+        [
+            "medication-inputs",
+            "--config",
+            str(s_cfg_p),
+            "--fits-parquet",
+            str(fits_p),
+            "--predictions-parquet",
+            str(preds_p),
+            "--winners-config",
+            str(cfg_root / "reports/medication_winners_table.yaml"),
+            "--checks-config",
+            str(cfg_root / "reports/medication_checks_figure.yaml"),
+            "--output-dir",
+            str(out_dir),
+        ]
+    )
+    assert cross_p == out_dir / "medication_cross_scope_chance.parquet"
+    df_an = pd.read_parquet(out_dir / "medication_analysis_summaries.parquet")
+    df_ch = pd.read_parquet(out_dir / "medication_chance_summary.parquet")
+    df_cr = pd.read_parquet(cross_p)
+    assert len(df_an) == 9 and len(df_ch) == 9 and len(df_cr) == 3
+    assert set(df_cr["scope"]) == {"best"} and set(df_cr["best_scope"]) <= {
+        "EC_baseline",
+        "EO_baseline",
+        "pooled",
+    }

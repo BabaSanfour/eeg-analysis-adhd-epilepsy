@@ -10,7 +10,6 @@ paths:
   chance_summary: "derived/chance_summary.parquet"
   descriptors_yaml: "../descriptors.yaml"
   descriptor_catalog_table: "descriptor_catalog_table.yaml"
-  balanced_accuracy: null
 
 outputs:
   output_dir: "tables"

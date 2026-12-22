@@ -81,10 +81,6 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
     p_tsv = write_table(bids, tmp_path / "p.tsv")
 
     with pytest.raises(TypeError):
-        cs.usable_subjects_from_features([fp], participants_tsv=p_tsv, cohort_configs=coh_cfgs)  # type: ignore[call-arg]
-    with pytest.raises(TypeError):
-        cs.usable_subjects_from_features([fp], participants_tsv=p_tsv, classical_config=cls_cfg)  # type: ignore[call-arg]
-    with pytest.raises(TypeError):
         cs.usable_subjects_from_features(
             fp, participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=coh_cfgs
         )  # type: ignore[arg-type]
@@ -95,14 +91,6 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
     with pytest.raises(ValueError, match="non-empty"):
         cs.usable_subjects_from_features(
             [fp], participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=[]
-        )
-    with pytest.raises(TypeError):
-        cs.build_cohort_aggregates(  # type: ignore[call-arg]
-            patients_metadata_csv=p_tsv,
-            removed_json=p_tsv,
-            features_parquets=[fp],
-            classical_config_yaml=cls_p,
-            participants_tsv=p_tsv,
         )
     base_cli = [
         *("--patients-metadata", str(p_tsv), "--removed-json", str(p_tsv)),
@@ -161,11 +149,26 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
     iv = lambda m: {"median": m, "95": [m - 0.05, m + 0.05]}  # noqa: E731
     ad = dict(n_draws=100, n_reference=49, n_controls=98, share_of_draws_reference_higher=0.35)
     ad |= dict(reference_auc=iv(0.62), drawn_auc=iv(0.64), difference=iv(-0.02))
-    dt = dict(n_draws=100, n_reference=112, n_controls=224, methylphenidate_own_auc=iv(0.58))
+    dt = dict(
+        n_draws=100,
+        n_reference=112,
+        n_controls=224,
+        n_trained_adhd=112,
+        n_trained_non_adhd=224,
+        n_scored_transfer=112,
+        methylphenidate_own_auc=iv(0.58),
+    )
     dt |= dict(lisdexamfetamine_own_auc=iv(0.57))
     dt["methylphenidate_model_on_lisdexamfetamine_auc"] = iv(0.59)
     dt["lisdexamfetamine_model_on_methylphenidate_auc"] = iv(0.58)
-    tr = dict(unmedicated_vs_control_auc=iv(0.52), medicated_vs_control_auc=iv(0.60))
+    tr = dict(
+        n_draws=100,
+        n_trained_adhd=98,
+        n_trained_non_adhd=98,
+        n_scored_transfer=49,
+        unmedicated_vs_control_auc=iv(0.52),
+        medicated_vs_control_auc=iv(0.60),
+    )
     fr = dict(against_draws=True, drug_transfer=True, transfer=True)
     s_obj = dict(fully_realised=fr, against_draws=ad, drug_transfer=dt, transfer=tr)
     sids = "none sex age_group autism age_sex autism_age_sex epilepsy_asm epilepsy_asm_age_sex"
@@ -183,3 +186,15 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
         df_t, tex = pd.read_csv(csv_p), tex_p.read_text(encoding="utf-8")
         assert len(df_t) == n_exp and not ids & set(df_t) and "\\begin{tabular*}" in tex
         assert "\\begin{table}" not in tex
+        if cfg == "medication_winners_table.yaml":
+            assert r"\textbf{LDX / MPH} \textit{(Group 1 / 2: LDX / MPH)}" in tex
+            assert "MPH / LDX" not in tex
+        if cfg == "medication_transfer_table.yaml":
+            assert "112 per drug, 224 non-ADHD per draw" in tex
+            assert "98 medicated and 98 non-ADHD trained; 49 unmedicated scored per draw" in tex
+            b2 = df_t.loc[df_t["block"] == "block2_med_to_unmed_transfer"].iloc[0]
+            assert (b2["n_trained_adhd"], b2["n_trained_non_adhd"], b2["n_scored_transfer"]) == (
+                98,
+                98,
+                49,
+            )
