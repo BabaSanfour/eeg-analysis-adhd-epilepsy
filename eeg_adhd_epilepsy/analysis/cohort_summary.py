@@ -48,16 +48,6 @@ ALL_GROUPS = (
 _REP_COLS = ("age", "age_group", "sex", "psychostimulant", "psychostimulant_category")
 
 
-def _parquet_rep(fp: Path, cls_cfg: Mapping[str, Any]) -> str:
-    return "epoch" if "epoch" in pq.read_schema(fp).names else str(cls_cfg["representation"])
-
-
-def _add_qc_subjects(container: Any, cfg: Mapping[str, Any], out: set[str]) -> None:
-    if container.X.shape[0] > 0:
-        kept, _ = apply_unit_qc(container, container, cfg)
-        out.update(bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str))
-
-
 def _base_qc_cfg(cls_cfg: Mapping[str, Any], p_path: Path) -> dict[str, Any]:
     return {
         **cls_cfg,
@@ -73,10 +63,14 @@ def _collect_qc_ec_eo(
 ) -> tuple[set[str], set[str]]:
     ec_s, eo_s = set(), set()
     for fp in pqs:
-        rep = _parquet_rep(fp, cls_cfg)
+        rep = "epoch" if "epoch" in pq.read_schema(fp).names else str(cls_cfg["representation"])
         for cond, tgt in (("EC_baseline", ec_s), ("EO_baseline", eo_s)):
             for container, cfg in loader_fn(fp, rep, cond):
-                _add_qc_subjects(container, cfg, tgt)
+                if container.X.shape[0] > 0:
+                    kept, _ = apply_unit_qc(container, container, cfg)
+                    tgt.update(
+                        bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str)
+                    )
     return ec_s, eo_s
 
 
@@ -211,18 +205,15 @@ def build_cohort_aggregates(
     *,
     patients_metadata_csv: Path,
     removed_json: Path,
+    participants_tsv: Path,
     features_parquets: Sequence[Path],
     classical_config_yaml: Path,
     cohort_config_yamls: Sequence[Path],
-    participants_tsv: Path | None = None,
-    bids_root: Path | None = None,
 ) -> dict[str, Any]:
     """Compute mutually exclusive child-level cohort and exclusion aggregates (zero IDs)."""
     raw_df = read_table(Path(patients_metadata_csv).expanduser(), drop_all_empty=False)
     rem_df = pd.DataFrame(read_json(Path(removed_json).expanduser())["removed_rows"])
-    if participants_tsv is None and bids_root is None:
-        raise ValueError("One of participants_tsv or bids_root is required.")
-    p_path = Path(participants_tsv) if participants_tsv else Path(bids_root) / "participants.tsv"  # type: ignore[arg-type]
+    p_path = Path(participants_tsv).expanduser()
     bids_df, pqs = read_participants(p_path), [Path(p).expanduser() for p in features_parquets]
     cls_cfg = load_yaml_config(Path(classical_config_yaml).expanduser().resolve())
     coh_cfgs = [load_yaml_config(Path(cp).expanduser().resolve()) for cp in cohort_config_yamls]
@@ -319,20 +310,21 @@ def build_cohort_aggregates(
 def main(argv: Sequence[str] | None = None) -> Path:
     """CLI entry point registered as ``eeg-cohort-summary``."""
     p = argparse.ArgumentParser(description="Build zero-ID cohort characteristics JSON.")
-    for f in ("--patients-metadata", "--removed-json", "--classical-config", "--output"):
+    for f in (
+        "--patients-metadata",
+        "--removed-json",
+        "--participants-tsv",
+        "--classical-config",
+        "--output",
+    ):
         p.add_argument(f, type=Path, required=True)
     for f in ("--features-parquet", "--cohort-config"):
         p.add_argument(f, type=Path, action="extend", nargs="+", required=True)
-    for f in ("--participants-tsv", "--bids-root"):
-        p.add_argument(f, type=Path, default=None)
     a = p.parse_args(argv)
-    if a.participants_tsv is None and a.bids_root is None:
-        p.error("One of --participants-tsv or --bids-root is required.")
     res = build_cohort_aggregates(
         patients_metadata_csv=a.patients_metadata,
         removed_json=a.removed_json,
         participants_tsv=a.participants_tsv,
-        bids_root=a.bids_root,
         features_parquets=a.features_parquet,
         classical_config_yaml=a.classical_config,
         cohort_config_yamls=a.cohort_config,

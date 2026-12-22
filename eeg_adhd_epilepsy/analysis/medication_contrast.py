@@ -63,7 +63,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     two_label_children,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import late_fusion
-from eeg_adhd_epilepsy.io.bids import read_participants
+from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
 from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
 from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
@@ -321,19 +321,6 @@ def auc(y: pd.Series, score: pd.Series) -> float:
     if y[keep].nunique() < 2:
         return float("nan")
     return float(roc_auc_score(y[keep], score[keep]))
-
-
-def axis_scores(
-    blocks: dict[str, pd.DataFrame],
-    y: pd.Series,
-    others: pd.Index,
-    plan: MedicationContrastPlan,
-    *,
-    groups: pd.Series | None = None,
-) -> pd.Series:
-    """Out-of-fold scores of ``y``'s children and, averaged over the folds' models, of the
-    ``others`` (never in training), late-fused over blocks."""
-    return _score_contrast(blocks, y, plan, {"": list(blocks)}, groups=groups, outside=others)[""]
 
 
 def normalisation_index(score: pd.Series, control, unmedicated, medicated) -> float:
@@ -896,6 +883,15 @@ def load_medication_contrast_grid(path: Path) -> dict[str, Any]:
     return {**dict(read_json(src)), "source_file": str(src)}
 
 
+def _require_fully_realised(sid: str, block_name: str, sc: Mapping[str, Any]) -> None:
+    req_key = _match_key(sc["requested_match"])
+    shares = sc[block_name]["realised_match_shares"]
+    for role in ("controls", "drawn"):
+        role_shares = shares[role]
+        if req_key not in role_shares or float(role_shares[req_key]) < 1.0 - 1e-6:
+            raise ValueError(f"Scheme {sid!r} is not fully realised for {block_name!r}.")
+
+
 def extract_normalisation_table(
     grid: Mapping[str, Any], schemes: Sequence[Mapping[str, Any]]
 ) -> pd.DataFrame:
@@ -904,8 +900,7 @@ def extract_normalisation_table(
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])
         sc = grid["schemes"][sid]
-        if not sc["fully_realised"]["against_draws"]:
-            raise ValueError(f"Scheme {sid!r} is not fully realised for 'against_draws'.")
+        _require_fully_realised(sid, "against_draws", sc)
         ad = sc["against_draws"]
         ref, drw, diff = ad["reference_auc"], ad["drawn_auc"], ad["difference"]
         share = float(ad["share_of_draws_reference_higher"])
@@ -936,8 +931,7 @@ def extract_transfer_table(
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])
         sc = grid["schemes"][sid]
-        if not sc["fully_realised"][bkey]:
-            raise ValueError(f"Scheme {sid!r} is not fully realised for {bkey!r}.")
+        _require_fully_realised(sid, bkey, sc)
         obj = sc[bkey]
         counts = {
             k: int(obj[k])
@@ -959,27 +953,16 @@ def extract_transfer_table(
 
 
 def _switched_unmedicated_ids(
-    participants_tsv: Path, descriptor_table_path: Path, conditions: Sequence[str]
+    participants_tsv: Path, descriptor_table_path: Path, plan: MedicationContrastPlan
 ) -> set[str]:
     """Child IDs that also have a medicated ADHD recording in ``descriptor_table_path``."""
     part = read_participants(participants_tsv)
-    id_col = patient_id_col(part)
-    part = part.assign(
-        _sub=part["subject"].astype(str).str.removeprefix("sub-").str.strip(),
-        _gid=part[id_col].astype(str).str.strip(),
-    )
     raw = pd.read_parquet(descriptor_table_path, columns=["subject", "condition"])
-    raw = raw.loc[raw["condition"].isin(conditions)].assign(
-        _sub=raw["subject"].astype(str).str.removeprefix("sub-").str.strip()
-    )
-    merged = raw.merge(
-        part[["_sub", "_gid", "age_group", "adhd", "psychostimulant"]], on="_sub", how="inner"
-    )
-    merged = merged.loc[merged["age_group"].astype(str).isin(AGE_GROUP_LABELS[1:])]
-    med_mask = (pd.to_numeric(merged["adhd"], errors="coerce") == 1) & (
-        pd.to_numeric(merged["psychostimulant"], errors="coerce") == 1
-    )
-    return set(merged.loc[med_mask, "_gid"].unique())
+    subs = set(raw.loc[raw["condition"].isin(plan.conditions), "subject"].map(bids_subject))
+    in_age = part["age_group"].astype(str).isin(AGE_GROUP_LABELS[1:])
+    cand = part.loc[part["subject"].map(bids_subject).isin(subs) & in_age]
+    med = rows_matching(cand, plan.groups["medicated"], len(cand))
+    return set(cand.loc[med, patient_id_col(part)].astype(str).str.strip())
 
 
 def load_children(
@@ -1060,7 +1043,7 @@ def load_children(
         ever_med = _switched_unmedicated_ids(
             Path(config["metadata"]).expanduser(),
             Path(config["descriptor_table_path"]).expanduser(),
-            plan.conditions,
+            plan,
         )
         switched = members_raw["unmedicated"].intersection(pd.Index(sorted(ever_med)))
         n_switched = len(switched)
@@ -1073,13 +1056,6 @@ def load_children(
     deduped.attrs["n_children_two_labels"] = len(two_labels)
     deduped.attrs["n_switched_excluded_from_unmed"] = n_switched
     return blocks, deduped
-
-
-def _is_fully_realised(requested: Sequence[str], shares: Mapping[str, Mapping[str, float]]) -> bool:
-    req_key = _match_key(requested)
-    ctrl_sh = shares["controls"][req_key] if req_key in shares["controls"] else 0.0
-    drawn_sh = shares["drawn"][req_key] if req_key in shares["drawn"] else 0.0
-    return float(ctrl_sh) >= 1.0 - 1e-6 and float(drawn_sh) >= 1.0 - 1e-6
 
 
 def build_medication_contrast_grid(
@@ -1115,68 +1091,24 @@ def build_medication_contrast_grid(
         "n_features": len(feat_names),
     }
 
+    grid_contrasts = ("unmedicated_vs_control", "transfer", "drug_transfer")
     scheme_payload: dict[str, Any] = {}
     for sid, spec in schemes.items():
         match_cols = [str(c) for c in spec["match"]]
         plan = build_medication_contrast_plan(
             {**cfg, "match": match_cols}, require_embedding_models=not desc_only
         )
-        _, (_, ag_by_src, _) = _against_draws(
-            blocks,
-            meta,
-            members["unmedicated"],
-            members["medicated"],
-            members["control"],
-            plan,
-            n_jobs,
-        )
-        _, (_, ax_by_src, _) = _axis(
-            blocks,
-            meta,
-            members["unmedicated"],
-            members["medicated"],
-            members["control"],
-            plan,
-            n_jobs,
-        )
-        _, (_, tr_by_src, _) = _transfer(
-            blocks,
-            meta,
-            members["unmedicated"],
-            members["medicated"],
-            members["control"],
-            plan,
-            n_jobs,
-        )
-        _, (_, dt_by_src, _) = _drug_transfer(
-            blocks,
-            meta,
-            members[ref_name],
-            members[other_name],
-            members["control"],
-            plan,
-            n_jobs,
-            (ref_name, other_name),
-        )
-        ag, ax, tr, dt = (
-            ag_by_src[source],
-            ax_by_src[source],
-            tr_by_src[source],
-            dt_by_src[source],
-        )
+        summary, _ = contrasts(blocks, meta, plan, n_jobs=n_jobs, include=grid_contrasts)
+        by_src = summary["by_source"][source]
+        for cname in grid_contrasts:
+            if "skipped" in by_src[cname]:
+                raise RuntimeError(f"Scheme {sid!r} skipped {cname!r}: {by_src[cname]['skipped']}")
         scheme_payload[str(sid)] = {
             "label": str(spec["label"]),
             "requested_match": match_cols,
-            "against_draws": ag,
-            "axis": ax,
-            "transfer": tr,
-            "drug_transfer": dt,
-            "fully_realised": {
-                "against_draws": _is_fully_realised(match_cols, ag["realised_match_shares"]),
-                "axis": _is_fully_realised(match_cols, ax["realised_match_shares"]),
-                "transfer": _is_fully_realised(match_cols, tr["realised_match_shares"]),
-                "drug_transfer": _is_fully_realised(match_cols, dt["realised_match_shares"]),
-            },
+            "against_draws": by_src["unmedicated_vs_control"],
+            "transfer": by_src["transfer"],
+            "drug_transfer": by_src["drug_transfer"],
         }
 
     payload = {

@@ -32,7 +32,7 @@ from eeg_adhd_epilepsy.analysis.utils.ensemble import (
 )
 from eeg_adhd_epilepsy.io.bids import read_participants
 from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
-from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP, AGE_GROUP_LABELS
+from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
@@ -44,21 +44,18 @@ __all__ = [
     "build_cohort_counts",
     "build_decoding_figure_inputs",
     "build_histogram_data",
-    "build_medication_figure_inputs",
+    "build_medication_chance_tables",
     "build_null_curves",
     "build_schematic_counts",
     "build_score_matrix",
-    "chance_band_for_highest_auc",
     "classify_curve_position",
     "classify_guessing_position",
     "drop_incomplete_pairs",
     "eval_log_interp_bounds",
     "guessing_bounds_auc",
-    "highest_score_over_analyses",
     "summarize_binary_cutoff_accuracy",
-    "summarize_cross_scope_chance",
+    "summarize_chance",
     "summarize_histogram_group",
-    "summarize_score_matrix",
 ]
 
 ANALYSIS_KEY_COLS = (
@@ -184,16 +181,26 @@ def _anon_key(value: Any) -> int:
     return 1 if raw == -1 else raw
 
 
-def _missing_pair_mask(values: np.ndarray) -> np.ndarray:
-    if not np.issubdtype(values.dtype, np.integer):
-        raise TypeError(f"Expected integer pair keys, got dtype {values.dtype}.")
-    return values == -1
+def _row_buckets(
+    arr: np.ndarray, pair_keys: np.ndarray | None = None
+) -> list[tuple[list[int], np.ndarray]]:
+    """Group analysis rows sharing the exact finite-child mask (and pair keys when given)."""
+    fin = np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
+    buckets: dict[Any, list[int]] = {}
+    for r in range(arr.shape[0]):
+        key = (
+            (fin[r].tobytes(), pair_keys[r].tobytes())
+            if pair_keys is not None
+            else fin[r].tobytes()
+        )
+        buckets.setdefault(key, []).append(r)
+    return [(row_ids, np.flatnonzero(fin[row_ids[0]])) for row_ids in buckets.values()]
 
 
 def drop_incomplete_pairs(
     scores: xr.DataArray,
     *,
-    require_balanced_labels: bool | None = None,
+    require_balanced_labels: bool,
     max_dropped_pairs: int | None = None,
 ) -> xr.DataArray:
     """Mask incomplete matched pairs per analysis row and drop all-NaN columns.
@@ -204,32 +211,19 @@ def drop_incomplete_pairs(
     """
     y = np.asarray(scores.coords["y"], dtype=int)
     is_3d = scores.ndim == 3
-    arr = (
-        scores.to_numpy().astype(np.float64, copy=True)
-        if is_3d
-        else np.atleast_2d(scores.to_numpy().astype(np.float64, copy=True))
-    )
+    arr = scores.to_numpy().astype(np.float64, copy=True)
     n_rows, n_ch = arr.shape[:2]
     mp_raw = np.asarray(scores.coords[MATCH_PAIR_COL])
     mp_2d = mp_raw if mp_raw.ndim == 2 else np.broadcast_to(mp_raw, (n_rows, n_ch))
-    is_multiclass = is_3d or not np.all(np.isin(y, [0, 1]))
-    balanced = (
-        (not is_multiclass) if require_balanced_labels is None else bool(require_balanced_labels)
-    )
-    fin = np.all(np.isfinite(arr), axis=-1) if is_3d else np.isfinite(arr)
+    balanced = bool(require_balanced_labels)
     drop_mask = np.zeros((n_rows, n_ch), dtype=bool)
-    buckets: dict[tuple[bytes, bytes], list[int]] = {}
-    for r in range(n_rows):
-        buckets.setdefault((fin[r].tobytes(), mp_2d[r].tobytes()), []).append(r)
 
     max_row_dropped = 0
-    for row_ids in buckets.values():
-        r0 = row_ids[0]
-        f_cols = np.flatnonzero(fin[r0])
+    for row_ids, f_cols in _row_buckets(arr, mp_2d):
         if len(f_cols) == 0:
             continue
-        p_vals, y_vals = mp_2d[r0, f_cols], y[f_cols]
-        missing = _missing_pair_mask(p_vals)
+        p_vals, y_vals = mp_2d[row_ids[0], f_cols], y[f_cols]
+        missing = p_vals == -1
         bad_local = missing.copy()
         n_bad = int(missing.sum())
         groups: dict[Any, list[int]] = {}
@@ -258,7 +252,7 @@ def drop_incomplete_pairs(
         arr = np.where(drop_mask[..., None] if is_3d else drop_mask, np.nan, arr)
     fin_post = np.all(np.isfinite(arr), axis=-1) if is_3d else np.isfinite(arr)
     keep_col = np.any(fin_post, axis=0)
-    out = scores.copy(data=arr[0] if scores.ndim == 1 else arr).isel(child=keep_col)
+    out = scores.copy(data=arr).isel(child=keep_col)
     out.attrs["max_incomplete_pairs_per_row"] = max_row_dropped
     return out
 
@@ -274,85 +268,6 @@ def _matrix_aucs(arr: np.ndarray, labels: np.ndarray) -> np.ndarray:
         total += ranked_auc(arr[:, :, cls_idx], (lab == cls_idx).astype(np.float64))
     out = total / float(n_cls)
     return out[:, 0] if np.asarray(labels).ndim == 1 else out
-
-
-def highest_score_over_analyses(
-    summary_df: pd.DataFrame,
-    *,
-    cohort: str,
-    target: str,
-    matched: bool,
-    scope: str,
-    kind: str,
-    coverage_fraction: float = 0.80,
-    max_dropped_rows: int = 0,
-) -> dict[str, Any]:
-    """Highest per-child AUC over analyses covering at least ``coverage_fraction``."""
-    m = (
-        (summary_df["cohort"] == cohort)
-        & (summary_df["target"] == target)
-        & (summary_df["matched"].astype(bool) == bool(matched))
-        & (summary_df["scope"] == scope)
-        & (summary_df["kind"] == kind)
-    )
-    sub = summary_df.loc[m]
-    kept = sub.loc[sub["n_children"] >= coverage_fraction * float(sub["n_children"].max())]
-    n_dropped_rows = int(kept["child_auc"].isna().sum())
-    if n_dropped_rows > max_dropped_rows:
-        raise ValueError(
-            f"Dropped {n_dropped_rows} analysis row(s) with NaN child_auc (max {max_dropped_rows})."
-        )
-    kept = kept.dropna(subset=["child_auc"])
-    best = kept.loc[kept["child_auc"].idxmax()]
-    return {
-        "cohort": cohort,
-        "target": target,
-        "matched": bool(matched),
-        "scope": scope,
-        "kind": kind,
-        "n_total": int(len(sub)),
-        "n_kept": int(len(kept)),
-        "n_dropped_rows": n_dropped_rows,
-        "n_children_best": int(best["n_children"]),
-        "n_pos_best": int(best["n_pos"]),
-        "n_neg_best": int(best["n_neg"]),
-        "highest_auc": float(best["child_auc"]),
-        "highest_analysis": analysis_key(best),
-    }
-
-
-def _chance_stats(hi: float, null_hi: np.ndarray) -> tuple[float, float, bool]:
-    if len(null_hi) == 0:
-        return float("nan"), float("nan"), False
-    p95 = float(np.percentile(null_hi, 95, method="higher"))
-    return p95, float((int(np.sum(null_hi >= hi)) + 1) / (len(null_hi) + 1)), bool(hi > p95)
-
-
-def _best_row_summary(
-    data: xr.DataArray, best: pd.Series, b_i: int, *, matched: bool, ba_n_bootstrap: int, seed: int
-) -> dict[str, Any]:
-    b_row = data.to_numpy()[b_i]
-    fin = np.isfinite(b_row) if b_row.ndim == 1 else np.all(np.isfinite(b_row), axis=-1)
-    y_all = np.asarray(data.coords["y"], int)
-    y_best = y_all[fin]
-    if data.ndim == 3:
-        cc = [int(np.sum(y_best == c)) for c in range(int(data.sizes["class"]))]
-        n_pos, n_neg, cnt_lbl = cc[1], cc[0], "/".join(map(str, cc))
-        cutoff = dict.fromkeys(BALANCED_ACCURACY_COLS, float("nan"))
-    else:
-        n_pos, n_neg = int(np.sum(y_best == 1)), int(np.sum(y_best == 0))
-        cnt_lbl = f"{n_pos}/{n_neg}"
-        mp = np.asarray(data.coords[MATCH_PAIR_COL]) if matched else None
-        groups = (mp[b_i] if mp.ndim == 2 else mp) if mp is not None else None
-        cutoff = summarize_binary_cutoff_accuracy(
-            y_all, b_row, groups=groups, n_bootstrap=ba_n_bootstrap, seed=seed
-        )
-    row = dict(variant=str(best["variant"]), n_children_best=len(y_best), n_pos_best=n_pos)
-    return (
-        row
-        | dict(n_neg_best=n_neg, counts_label=cnt_lbl, best_analysis=analysis_key(best))
-        | cutoff
-    )
 
 
 def _synchronized_null_max(
@@ -374,17 +289,11 @@ def _synchronized_null_max(
             n_rows, n_ch = arr.shape[:2]
             mp_raw = np.asarray(data.coords[MATCH_PAIR_COL])
             mp_2d = mp_raw if mp_raw.ndim == 2 else np.broadcast_to(mp_raw, (n_rows, n_ch))
-            fin = np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
-            buckets: dict[tuple[bytes, bytes], list[int]] = {}
-            for r in range(n_rows):
-                buckets.setdefault((fin[r].tobytes(), mp_2d[r].tobytes()), []).append(r)
             b_list = []
-            for row_ids in buckets.values():
-                r0 = row_ids[0]
-                f_cols = np.flatnonzero(fin[r0])
+            for row_ids, f_cols in _row_buckets(arr, mp_2d):
                 if len(f_cols) < 2 or len(np.unique(y[f_cols])) < 2:
                     continue
-                p_keys = [str(v) for v in mp_2d[r0, f_cols]]
+                p_keys = [str(v) for v in mp_2d[row_ids[0], f_cols]]
                 union_p.update(p_keys)
                 b_list.append((row_ids, f_cols, p_keys))
             prepared.append((arr, y, b_list))
@@ -419,17 +328,11 @@ def _synchronized_null_max(
     for data in datasets:
         arr = data.to_numpy()
         y = np.asarray(data.coords["y"], dtype=np.int8)
-        n_rows, _ = arr.shape[:2]
         cids = [str(v) for v in data.coords["child_id"].values]
         union_c.update(cids)
-        fin = np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
-        buckets_u: dict[bytes, list[int]] = {}
-        for r in range(n_rows):
-            buckets_u.setdefault(fin[r].tobytes(), []).append(r)
         b_list_u = [
             (row_ids, f_cols)
-            for row_ids in buckets_u.values()
-            for f_cols in (np.flatnonzero(fin[row_ids[0]]),)
+            for row_ids, f_cols in _row_buckets(arr)
             if len(f_cols) >= 2 and len(np.unique(y[f_cols])) >= 2
         ]
         prepared_u.append((arr, y, cids, b_list_u))
@@ -458,32 +361,6 @@ def _synchronized_null_max(
             )
         scope_nulls.append(sc_max)
     return np.maximum.reduce(scope_nulls)
-
-
-def chance_band_for_highest_auc(
-    scores: xr.DataArray,
-    *,
-    matched: bool,
-    n_shuffles: int = 1000,
-    seed: int = 0,
-) -> dict[str, Any]:
-    """Highest observed AUC, 95th-percentile chance ceiling, and permutation p-value."""
-    y = np.asarray(scores.coords["y"], dtype=np.int8)
-    obs = _matrix_aucs(scores.to_numpy(), y)
-    best_i = int(np.nanargmax(obs))
-    hi = float(obs[best_i])
-    null_hi = _synchronized_null_max(
-        [scores], matched=bool(matched), n_shuffles=n_shuffles, seed=seed
-    )
-    p95, p_val, above = _chance_stats(hi, null_hi)
-    return {
-        "highest_auc": hi,
-        "best_index": best_i,
-        "chance_p95": p95,
-        "p_value": p_val,
-        "above_chance": above,
-        "null_highest": null_hi,
-    }
 
 
 def summarize_histogram_group(
@@ -558,81 +435,7 @@ def _load_score_matrix(npz_path: Path) -> xr.DataArray:
         return xr.DataArray(s_raw, dims=dims, coords=coords)
 
 
-def _prepare_score_matrix(
-    scores: xr.DataArray,
-    meta: pd.DataFrame,
-    *,
-    coverage_fraction: float,
-    max_dropped_rows: int,
-    max_dropped_pairs: int | None,
-    require_balanced_labels: bool,
-    label: str = "score matrix",
-) -> tuple[xr.DataArray, pd.DataFrame, bool, bool, int, int]:
-    """Filter by coverage, guard non-finite rows, and mask incomplete pairs once."""
-    kept = meta["coverage_frac"].to_numpy(float) >= float(coverage_fraction)
-    meta_k, scores_k = meta.loc[kept].reset_index(drop=True), scores.isel(analysis=kept)
-    for kcol in ("cohort", "target", "scope", "kind", "matched"):
-        if int(meta_k[kcol].nunique()) != 1:
-            raise ValueError(f"Expected unique {kcol!r} in {label}.")
-    vals_arr = scores_k.to_numpy()
-    has_fin = np.any(np.isfinite(vals_arr), axis=tuple(range(1, vals_arr.ndim)))
-    n_drop, max_drop = int((~has_fin).sum()), int(max_dropped_rows)
-    if n_drop > max_drop:
-        raise ValueError(f"{label}: {n_drop} non-finite analysis row(s) (max {max_drop}).")
-    if n_drop:
-        meta_k = meta_k.loc[has_fin].reset_index(drop=True)
-        scores_k = scores_k.isel(analysis=has_fin)
-    has_pair = MATCH_PAIR_COL in scores_k.coords
-    is_matched = bool(meta_k["matched"].iloc[0])
-    if has_pair:
-        data = drop_incomplete_pairs(
-            scores_k,
-            require_balanced_labels=require_balanced_labels,
-            max_dropped_pairs=None if max_dropped_pairs is None else int(max_dropped_pairs),
-        )
-        max_incomplete = int(data.attrs["max_incomplete_pairs_per_row"])
-    else:
-        data, max_incomplete = scores_k, 0
-    return data, meta_k, is_matched, has_pair, n_drop, max_incomplete
-
-
-def summarize_score_matrix(task: Mapping[str, Any]) -> dict[str, Any]:
-    """Highest AUC, chance band, best-row counts, and cutoff balanced accuracy."""
-    npz_path = Path(task["npz_path"])
-    scores = _load_score_matrix(npz_path)
-    meta = read_table(npz_path.with_name(f"{npz_path.stem}_meta.parquet"), drop_all_empty=False)
-    require_balanced = bool(task["require_balanced_labels"])
-    data, meta_k, is_matched, has_pair, n_drop, max_incomplete_pairs = _prepare_score_matrix(
-        scores,
-        meta,
-        coverage_fraction=float(task["coverage_fraction"]),
-        max_dropped_rows=int(task["max_dropped_rows"]),
-        max_dropped_pairs=task["max_dropped_pairs"],
-        require_balanced_labels=require_balanced,
-        label=str(npz_path),
-    )
-
-    seed = int(task["seed"])
-    chance = chance_band_for_highest_auc(
-        data,
-        n_shuffles=int(task["n_shuffles"]),
-        seed=seed,
-        matched=has_pair and require_balanced,
-    )
-    b_i = chance["best_index"]
-    best = meta_k.iloc[b_i]
-    out = {k: str(best[k]) for k in ("cohort", "target", "scope", "kind")}
-    out |= {"matched": is_matched, "search_variant": str(task["search_variant"])}
-    out |= {"n_analyses_total": len(meta), "n_analyses_kept": len(meta_k)}
-    out |= {"n_dropped_rows": n_drop, "max_incomplete_pairs_per_row": max_incomplete_pairs}
-    out |= {"highest_auc": chance["highest_auc"], "chance_p95": chance["chance_p95"]}
-    out |= {"p_highest": chance["p_value"], "above_chance": chance["above_chance"]}
-    return out | _best_row_summary(
-        data, best, b_i, matched=has_pair, ba_n_bootstrap=int(task["ba_n_bootstrap"]), seed=seed
-    )
-
-
-def summarize_cross_scope_chance(
+def summarize_chance(
     matrices_by_scope: Mapping[str, tuple[xr.DataArray, pd.DataFrame]],
     *,
     required_scopes: Sequence[str],
@@ -643,32 +446,57 @@ def summarize_cross_scope_chance(
     max_dropped_rows: int,
     max_dropped_pairs: int | None,
     require_balanced_labels: bool,
+    search_variant: str = "all",
 ) -> dict[str, Any]:
-    """Cross-eye-state max AUC, synchronized permutation chance ceiling, and winning cutoff BA."""
-    per_scope: dict[str, tuple[xr.DataArray, pd.DataFrame, int, float]] = {}
+    """Highest AUC, synchronized chance ceiling, best-row counts, and cutoff BA over 1+ scopes."""
+    per_scope: dict[str, tuple[xr.DataArray, pd.DataFrame, int, float, int, int, int]] = {}
     ids_seen: set[tuple[str, str, str, bool, bool]] = set()
     for sc in required_scopes:
         scores, meta = matrices_by_scope[sc]
-        data, meta_k, is_mat, has_pair, _, _ = _prepare_score_matrix(
-            scores,
-            meta,
-            coverage_fraction=coverage_fraction,
-            max_dropped_rows=max_dropped_rows,
-            max_dropped_pairs=max_dropped_pairs,
-            require_balanced_labels=require_balanced_labels,
-            label=f"scope {sc!r}",
-        )
+        kept = meta["coverage_frac"].to_numpy(float) >= float(coverage_fraction)
+        meta_k, scores_k = meta.loc[kept].reset_index(drop=True), scores.isel(analysis=kept)
+        for kcol in ("cohort", "target", "scope", "kind", "matched"):
+            if int(meta_k[kcol].nunique()) != 1:
+                raise ValueError(f"Expected unique {kcol!r} in scope {sc!r}.")
+        vals_arr = scores_k.to_numpy()
+        has_fin = np.any(np.isfinite(vals_arr), axis=tuple(range(1, vals_arr.ndim)))
+        n_drop, max_drop = int((~has_fin).sum()), int(max_dropped_rows)
+        if n_drop > max_drop:
+            raise ValueError(f"scope {sc!r}: {n_drop} non-finite analysis row(s) (max {max_drop}).")
+        if n_drop:
+            meta_k = meta_k.loc[has_fin].reset_index(drop=True)
+            scores_k = scores_k.isel(analysis=has_fin)
+        has_pair = MATCH_PAIR_COL in scores_k.coords
+        is_mat = bool(meta_k["matched"].iloc[0])
+        if has_pair:
+            data = drop_incomplete_pairs(
+                scores_k,
+                require_balanced_labels=require_balanced_labels,
+                max_dropped_pairs=None if max_dropped_pairs is None else int(max_dropped_pairs),
+            )
+            max_incomplete = int(data.attrs["max_incomplete_pairs_per_row"])
+        else:
+            data, max_incomplete = scores_k, 0
         ids_seen.add(
             (*(str(meta_k[c].iloc[0]) for c in ("cohort", "target", "kind")), is_mat, has_pair)
         )
         obs = _matrix_aucs(data.to_numpy(), np.asarray(data.coords["y"], dtype=np.int8))
         best_i = int(np.nanargmax(obs))
-        per_scope[sc] = (data, meta_k, best_i, float(obs[best_i]))
+        per_scope[sc] = (
+            data,
+            meta_k,
+            best_i,
+            float(obs[best_i]),
+            len(meta),
+            n_drop,
+            max_incomplete,
+        )
+
     if len(ids_seen) != 1:
         raise ValueError(f"Cross-scope matrices disagree on identity: {ids_seen}.")
     cohort, target, kind, matched, has_pair = next(iter(ids_seen))
     best_scope = max(required_scopes, key=lambda sc: per_scope[sc][3])
-    b_data, b_meta, b_idx, hi = per_scope[best_scope]
+    b_data, b_meta, b_idx, hi, n_total, n_drop, max_inc = per_scope[best_scope]
 
     null_hi = (
         _synchronized_null_max(
@@ -680,18 +508,82 @@ def summarize_cross_scope_chance(
         if kind == "descriptors"
         else np.array([], np.float64)
     )
-    p95, p_val, above = _chance_stats(hi, null_hi)
+    if len(null_hi) == 0:
+        p95, p_val, above = float("nan"), float("nan"), False
+    else:
+        p95 = float(np.percentile(null_hi, 95, method="higher"))
+        p_val = float((int(np.sum(null_hi >= hi)) + 1) / (len(null_hi) + 1))
+        above = bool(hi > p95)
 
-    out = dict(cohort=cohort, target=target, scope="best", best_scope=best_scope, kind=kind)
-    out |= dict(matched=matched, search_variant="all", highest_auc=hi, chance_p95=p95)
-    out |= dict(p_highest=p_val, above_chance=above)
-    return out | _best_row_summary(
-        b_data,
-        b_meta.iloc[b_idx],
-        b_idx,
-        matched=has_pair,
-        ba_n_bootstrap=ba_n_bootstrap,
-        seed=seed,
+    best = b_meta.iloc[b_idx]
+    b_row = b_data.to_numpy()[b_idx]
+    fin = np.isfinite(b_row) if b_row.ndim == 1 else np.all(np.isfinite(b_row), axis=-1)
+    y_all = np.asarray(b_data.coords["y"], int)
+    y_best = y_all[fin]
+    if b_data.ndim == 3:
+        cc = [int(np.sum(y_best == c)) for c in range(int(b_data.sizes["class"]))]
+        n_pos, n_neg, cnt_lbl = cc[1], cc[0], "/".join(map(str, cc))
+        cutoff = dict.fromkeys(BALANCED_ACCURACY_COLS, float("nan"))
+    else:
+        n_pos, n_neg = int(np.sum(y_best == 1)), int(np.sum(y_best == 0))
+        cnt_lbl = f"{n_pos}/{n_neg}"
+        mp = np.asarray(b_data.coords[MATCH_PAIR_COL]) if has_pair else None
+        groups = (mp[b_idx] if mp.ndim == 2 else mp) if mp is not None else None
+        cutoff = summarize_binary_cutoff_accuracy(
+            y_all, b_row, groups=groups, n_bootstrap=ba_n_bootstrap, seed=seed
+        )
+
+    if len(required_scopes) == 1:
+        out: dict[str, Any] = {
+            "cohort": cohort,
+            "target": target,
+            "scope": str(best["scope"]),
+            "kind": kind,
+            "matched": matched,
+            "search_variant": str(search_variant),
+            "n_analyses_total": n_total,
+            "n_analyses_kept": len(b_meta),
+            "n_dropped_rows": n_drop,
+            "max_incomplete_pairs_per_row": max_inc,
+        }
+    else:
+        out = {
+            "cohort": cohort,
+            "target": target,
+            "scope": "best",
+            "best_scope": best_scope,
+            "kind": kind,
+            "matched": matched,
+            "search_variant": str(search_variant),
+        }
+    out |= {"highest_auc": hi, "chance_p95": p95, "p_highest": p_val, "above_chance": above}
+    out |= {
+        "variant": str(best["variant"]),
+        "n_children_best": len(y_best),
+        "n_pos_best": n_pos,
+        "n_neg_best": n_neg,
+        "counts_label": cnt_lbl,
+        "best_analysis": analysis_key(best),
+    }
+    return out | cutoff
+
+
+def _summarize_shard_task(task: Mapping[str, Any]) -> dict[str, Any]:
+    npz_path = Path(task["npz_path"])
+    scores = _load_score_matrix(npz_path)
+    meta = read_table(npz_path.with_name(f"{npz_path.stem}_meta.parquet"), drop_all_empty=False)
+    sc = str(meta["scope"].iloc[0])
+    return summarize_chance(
+        {sc: (scores, meta)},
+        required_scopes=(sc,),
+        coverage_fraction=float(task["coverage_fraction"]),
+        n_shuffles=int(task["n_shuffles"]),
+        ba_n_bootstrap=int(task["ba_n_bootstrap"]),
+        seed=int(task["seed"]),
+        max_dropped_rows=int(task["max_dropped_rows"]),
+        max_dropped_pairs=task["max_dropped_pairs"],
+        require_balanced_labels=bool(task["require_balanced_labels"]),
+        search_variant=str(task["search_variant"]),
     )
 
 
@@ -865,52 +757,33 @@ def build_cohort_counts(
     raw_total: int,
     analysed_ids: Sequence[str],
     cohort_ids: Sequence[str],
-    ec_subjects: Sequence[str] | set[str] | None = None,
-    eo_subjects: Sequence[str] | set[str] | None = None,
+    ec_subjects: Sequence[str] | set[str],
+    eo_subjects: Sequence[str] | set[str],
 ) -> dict[str, Any]:
     """Build anonymous cohort exclusion counts, covariates, and UpSet overlap counts."""
     id_col = patient_id_col(participants_df)
-    frame = (
-        _annotate_bids_rest_availability(participants_df, ec_subjects or (), eo_subjects or ())
-        if (ec_subjects is not None or eo_subjects is not None)
-        else participants_df
-    )
+    frame = _annotate_bids_rest_availability(participants_df, ec_subjects, eo_subjects)
     ids_s = frame[id_col].astype(str)
     coh_set, ana_set = set(map(str, cohort_ids)), set(map(str, analysed_ids))
     reps = []
     for _, rows in frame.loc[ids_s.isin(coh_set)].groupby(
         ids_s.loc[ids_s.isin(coh_set)], sort=True
     ):
-        if "has_rest" in rows.columns:
-            _, pool, _, _ = _classify_bids_child_pool(rows)
-        else:
-            age_ok = rows["age_group"].astype(str).str.strip() != AGE_EXCLUDED_GROUP
-            elig = rows.loc[age_ok] if age_ok.any() else rows
-            is_stim = pd.to_numeric(elig["adhd"]).astype(int).eq(1) & pd.to_numeric(
-                elig["psychostimulant"]
-            ).astype(int).eq(1)
-            pool = elig.loc[is_stim] if is_stim.any() else elig
+        _, pool, _, _ = _classify_bids_child_pool(rows)
         reps.append(select_representative_row(pool))
     sub = pd.DataFrame(reps).reset_index(drop=True)
     for col in ("adhd", "epilepsy", "autism", "asm_resistant"):
         sub[col] = pd.to_numeric(sub[col]).astype(int)
-    if "adhd_med" in sub.columns:
-        raw_med = sub["adhd_med"]
-        med_s = raw_med.astype(str).str.strip().str.lower()
-        if raw_med.isna().any() or med_s.eq("").any():
-            raise ValueError("Missing or empty adhd_med values in participants table.")
-        sub["adhd_med"] = med_s
-    else:
-        cat_raw = sub["psychostimulant_category"]
-        med = cat_raw.astype(str).str.strip().str.lower()
-        on_s = pd.to_numeric(sub["psychostimulant"]).astype(int)
-        bad = (on_s == 1) & (cat_raw.isna() | med.isin({"", "no psychostimulant"}))
-        if bad.any():
-            raise ValueError(
-                f"{int(bad.sum())} stimulant-medicated child(ren) have missing or "
-                "'no psychostimulant' category."
-            )
-        sub["adhd_med"] = np.where(on_s == 1, med, "none")
+    cat_raw = sub["psychostimulant_category"]
+    med = cat_raw.astype(str).str.strip().str.lower()
+    on_s = pd.to_numeric(sub["psychostimulant"]).astype(int)
+    bad = (on_s == 1) & (cat_raw.isna() | med.isin({"", "no psychostimulant"}))
+    if bad.any():
+        raise ValueError(
+            f"{int(bad.sum())} stimulant-medicated child(ren) have missing or "
+            "'no psychostimulant' category."
+        )
+    sub["adhd_med"] = np.where(on_s == 1, med, "none")
 
     grp_cols = ["adhd", "epilepsy", "autism", "adhd_med"]
     upset = (
@@ -949,7 +822,7 @@ def build_histogram_data(
         best = pool.loc[pool["highest_auc"].idxmax()]
         scope, matched = str(best["scope"]), bool(best["matched"])
         scores, meta = matrices_by_cell[(cohort, target, matched, scope)]
-        data = drop_incomplete_pairs(scores) if matched else scores
+        data = drop_incomplete_pairs(scores, require_balanced_labels=True) if matched else scores
         keys = [analysis_key(r) for _, r in meta.iterrows()]
         vec = data.to_numpy()[keys.index(str(best["best_analysis"]))]
         ok = np.isfinite(vec)
@@ -1001,6 +874,80 @@ def build_schematic_counts(
     }
 
 
+def _build_chance_matrices(
+    fits_df: pd.DataFrame,
+    preds_by_key: Mapping[tuple[str, str], pd.DataFrame],
+    *,
+    mat_dir: Path,
+    summary_cfg: Mapping[str, Any],
+    split_variants_cohorts: Collection[str] = (),
+) -> tuple[
+    pd.DataFrame,
+    dict[tuple[str, str, bool, str], dict[str, tuple[xr.DataArray, pd.DataFrame]]],
+]:
+    """Build, save (for ``shard``), and summarize per-scope score matrices in memory."""
+    mat_dir.mkdir(parents=True, exist_ok=True)
+    n_shuf = int(summary_cfg["n_shuffles"])
+    cov = float(summary_cfg["coverage_fraction"])
+    ba_boot = int(summary_cfg["ba_n_bootstrap"])
+    max_drop_rows = int(summary_cfg["max_dropped_rows"])
+    max_drop_pairs = summary_cfg["max_dropped_pairs"]
+    unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
+    within_child = {str(t) for t in summary_cfg["within_child_targets"]}
+    split_set = {str(c) for c in split_variants_cohorts}
+
+    by_cell: dict[tuple[str, str, bool, str], dict[str, tuple[xr.DataArray, pd.DataFrame]]] = {}
+    chance_rows: list[dict[str, Any]] = []
+    idx = 0
+    for (coh, tgt, mat, sc, kind), grp in fits_df.groupby(
+        ["cohort", "target", "matched", "scope", "kind"], sort=True
+    ):
+        is_mat = bool(mat)
+        sub_runs = [(grp, "all")]
+        if str(coh) in split_set and str(kind) == "descriptors":
+            sub_runs.extend((vg, str(vn)) for vn, vg in grp.groupby("variant", sort=True))
+        for sub, sv in sub_runs:
+            scores, meta = build_score_matrix(
+                sub, preds_by_key, matched=is_mat, within_child_targets=within_child
+            )
+            sfx = "" if sv == "all" else f"__{sv}"
+            stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}{sfx}"
+            write_table(meta, mat_dir / f"{stem}_meta.parquet")
+            extra = (
+                {MATCH_PAIR_COL: np.asarray(scores.coords[MATCH_PAIR_COL])}
+                if MATCH_PAIR_COL in scores.coords
+                else {}
+            )
+            save_npz(
+                mat_dir / f"{stem}.npz",
+                S=scores.to_numpy().astype(float),
+                y=np.asarray(scores.coords["y"], np.int8),
+                child_id=np.asarray(scores.coords["child_id"]),
+                **extra,
+            )
+            if sv == "all":
+                by_cell.setdefault((str(coh), str(tgt), is_mat, str(kind)), {})[str(sc)] = (
+                    scores,
+                    meta,
+                )
+            chance_rows.append(
+                summarize_chance(
+                    {str(sc): (scores, meta)},
+                    required_scopes=(str(sc),),
+                    coverage_fraction=cov,
+                    n_shuffles=n_shuf if str(kind) == "descriptors" else 0,
+                    ba_n_bootstrap=ba_boot,
+                    seed=idx,
+                    max_dropped_rows=max_drop_rows,
+                    max_dropped_pairs=max_drop_pairs,
+                    require_balanced_labels=str(tgt) not in unbal,
+                    search_variant=sv,
+                )
+            )
+            idx += 1
+    return pd.DataFrame(chance_rows), by_cell
+
+
 def build_decoding_figure_inputs(
     *,
     fits_parquet: Path,
@@ -1015,13 +962,11 @@ def build_decoding_figure_inputs(
     n_window_features: int,
     n_recording_features: int,
     summary_cfg: Mapping[str, Any],
+    ec_subjects: Sequence[str] | set[str],
+    eo_subjects: Sequence[str] | set[str],
     split_variants_cohorts: Sequence[str] = (),
-    ec_subjects: Sequence[str] | set[str] | None = None,
-    eo_subjects: Sequence[str] | set[str] | None = None,
 ) -> dict[str, Path]:
     """Build all derived figure inputs directly from repo decoding outputs and write them."""
-    mat_dir = output_dir / "matrices"
-    mat_dir.mkdir(parents=True, exist_ok=True)
     fits_df = read_table(fits_parquet, drop_all_empty=False)
     preds = read_table(predictions_parquet, drop_all_empty=False)
     p_keys = [preds["fit"].astype(str), preds["Model"].astype(str)]
@@ -1030,59 +975,19 @@ def build_decoding_figure_inputs(
     null_curve_cfg = summary_cfg["null_curves"]
     summaries = build_analysis_summaries(succ, preds_by_key, null_curve_cfg=null_curve_cfg)
 
-    n_shuf = int(summary_cfg["n_shuffles"])
-    cov = float(summary_cfg["coverage_fraction"])
-    unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
-    within_child = {str(t) for t in summary_cfg["within_child_targets"]}
-    base_task = {
-        **{k: int(summary_cfg[k]) for k in ("ba_n_bootstrap", "max_dropped_rows")},
-        "max_dropped_pairs": summary_cfg["max_dropped_pairs"],
-        "coverage_fraction": cov,
+    chance_df, by_cell = _build_chance_matrices(
+        succ,
+        preds_by_key,
+        mat_dir=output_dir / "matrices",
+        summary_cfg=summary_cfg,
+        split_variants_cohorts=split_variants_cohorts,
+    )
+    matrices = {
+        (coh, tgt, is_mat, sc): pair
+        for (coh, tgt, is_mat, kind), sc_map in by_cell.items()
+        if kind == "descriptors"
+        for sc, pair in sc_map.items()
     }
-
-    matrices, chance_rows = {}, []
-    split_set, idx = set(split_variants_cohorts), 0
-    for (coh, tgt, mat, sc, kind), grp in succ.groupby(
-        ["cohort", "target", "matched", "scope", "kind"], sort=True
-    ):
-        is_mat = bool(mat)
-        sub_runs = [(grp, "all")]
-        if str(coh) in split_set and str(kind) == "descriptors":
-            sub_runs.extend((vg, str(vn)) for vn, vg in grp.groupby("variant", sort=True))
-        for sub, sv in sub_runs:
-            scores, meta = build_score_matrix(
-                sub, preds_by_key, matched=is_mat, within_child_targets=within_child
-            )
-            sfx = "" if sv == "all" else f"__{sv}"
-            stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}{sfx}"
-            npz_p = mat_dir / f"{stem}.npz"
-            write_table(meta, mat_dir / f"{stem}_meta.parquet")
-            extra = (
-                {MATCH_PAIR_COL: np.asarray(scores.coords[MATCH_PAIR_COL])}
-                if MATCH_PAIR_COL in scores.coords
-                else {}
-            )
-            save_npz(
-                npz_p,
-                S=scores.to_numpy().astype(float),
-                y=np.asarray(scores.coords["y"], np.int8),
-                child_id=np.asarray(scores.coords["child_id"]),
-                **extra,
-            )
-            if sv == "all" and str(kind) == "descriptors":
-                matrices[(str(coh), str(tgt), is_mat, str(sc))] = (scores, meta)
-            task = {
-                **base_task,
-                "npz_path": npz_p,
-                "n_shuffles": n_shuf if str(kind) == "descriptors" else 0,
-                "require_balanced_labels": str(tgt) not in unbal,
-                "seed": idx,
-                "search_variant": sv,
-            }
-            chance_rows.append(summarize_score_matrix(task))
-            idx += 1
-
-    chance_df = pd.DataFrame(chance_rows)
     targets = {str(g["target"]) for g in group_specs}
     n_tgt = int(((summaries["target"].isin(targets)) & (summaries["kind"] == "descriptors")).sum())
     cohort = build_cohort_counts(
@@ -1100,8 +1005,8 @@ def build_decoding_figure_inputs(
         n_window_features=n_window_features,
         n_recording_features=n_recording_features,
         window_seconds=int(summary_cfg["window_seconds"]),
-        coverage_fraction=cov,
-        n_shuffles=n_shuf,
+        coverage_fraction=float(summary_cfg["coverage_fraction"]),
+        n_shuffles=int(summary_cfg["n_shuffles"]),
     )
     hists = build_histogram_data(matrices, chance_df, group_specs)
     null_curves = build_null_curves(summaries, **null_curve_cfg)
@@ -1117,7 +1022,7 @@ def build_decoding_figure_inputs(
     return out
 
 
-def build_medication_figure_inputs(
+def build_medication_chance_tables(
     *,
     fits_parquet: Path,
     predictions_parquet: Path,
@@ -1129,8 +1034,6 @@ def build_medication_figure_inputs(
     targets: Sequence[str] = (),
 ) -> dict[str, Path]:
     """Build medication analysis summaries, per-scope chance, and cross-scope chance parquets."""
-    mat_dir = output_dir / "matrices"
-    mat_dir.mkdir(parents=True, exist_ok=True)
     fits_df = read_table(fits_parquet, drop_all_empty=False)
     preds = read_table(predictions_parquet, drop_all_empty=False)
     p_keys = [preds["fit"].astype(str), preds["Model"].astype(str)]
@@ -1145,71 +1048,26 @@ def build_medication_figure_inputs(
     summaries = build_analysis_summaries(
         succ, preds_by_key, null_curve_cfg=summary_cfg["null_curves"]
     )
-
-    n_shuf = int(summary_cfg["n_shuffles"])
-    cov = float(summary_cfg["coverage_fraction"])
-    ba_boot = int(summary_cfg["ba_n_bootstrap"])
-    max_drop_rows = int(summary_cfg["max_dropped_rows"])
-    max_drop_pairs = summary_cfg["max_dropped_pairs"]
-    unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
-    within_child = {str(t) for t in summary_cfg["within_child_targets"]}
-    base_task = {
-        "ba_n_bootstrap": ba_boot,
-        "max_dropped_rows": max_drop_rows,
-        "max_dropped_pairs": max_drop_pairs,
-        "coverage_fraction": cov,
-        "search_variant": "all",
-    }
-
     chance_src = (
         succ.loc[succ["cohort"].astype(str).isin({str(c) for c in cross_scope_cohorts})]
         if cross_scope_cohorts is not None
         else succ
     )
-    by_cell: dict[tuple[str, str, bool, str], dict[str, tuple[xr.DataArray, pd.DataFrame]]] = {}
-    chance_rows: list[dict[str, Any]] = []
-    for idx, ((coh, tgt, mat, sc, kind), grp) in enumerate(
-        chance_src.groupby(["cohort", "target", "matched", "scope", "kind"], sort=True)
-    ):
-        is_mat = bool(mat)
-        scores, meta = build_score_matrix(
-            grp, preds_by_key, matched=is_mat, within_child_targets=within_child
-        )
-        stem = f"{coh}__{tgt}__{'m' if is_mat else 'u'}__{sc}__{kind}"
-        npz_p = mat_dir / f"{stem}.npz"
-        write_table(meta, mat_dir / f"{stem}_meta.parquet")
-        extra = (
-            {MATCH_PAIR_COL: np.asarray(scores.coords[MATCH_PAIR_COL])}
-            if MATCH_PAIR_COL in scores.coords
-            else {}
-        )
-        save_npz(
-            npz_p,
-            S=scores.to_numpy().astype(float),
-            y=np.asarray(scores.coords["y"], np.int8),
-            child_id=np.asarray(scores.coords["child_id"]),
-            **extra,
-        )
-        task = {
-            **base_task,
-            "npz_path": npz_p,
-            "n_shuffles": n_shuf if str(kind) == "descriptors" else 0,
-            "require_balanced_labels": str(tgt) not in unbal,
-            "seed": idx,
-        }
-        chance_rows.append(summarize_score_matrix(task))
-        by_cell.setdefault((str(coh), str(tgt), is_mat, str(kind)), {})[str(sc)] = (scores, meta)
-
+    chance_df, by_cell = _build_chance_matrices(
+        chance_src, preds_by_key, mat_dir=output_dir / "matrices", summary_cfg=summary_cfg
+    )
+    n_shuf = int(summary_cfg["n_shuffles"])
+    unbal = {str(t) for t in summary_cfg["unbalanced_pair_targets"]}
     cross_rows = [
-        summarize_cross_scope_chance(
+        summarize_chance(
             by_cell[key],
             required_scopes=req_scopes,
-            coverage_fraction=cov,
+            coverage_fraction=float(summary_cfg["coverage_fraction"]),
             n_shuffles=n_shuf if key[3] == "descriptors" else 0,
-            ba_n_bootstrap=ba_boot,
+            ba_n_bootstrap=int(summary_cfg["ba_n_bootstrap"]),
             seed=c_idx,
-            max_dropped_rows=max_drop_rows,
-            max_dropped_pairs=max_drop_pairs,
+            max_dropped_rows=int(summary_cfg["max_dropped_rows"]),
+            max_dropped_pairs=summary_cfg["max_dropped_pairs"],
             require_balanced_labels=key[1] not in unbal,
         )
         for c_idx, key in enumerate(sorted(by_cell))
@@ -1219,7 +1077,7 @@ def build_medication_figure_inputs(
             summaries, output_dir / "medication_analysis_summaries.parquet"
         ),
         "medication_chance_summary": write_table(
-            pd.DataFrame(chance_rows), output_dir / "medication_chance_summary.parquet"
+            chance_df, output_dir / "medication_chance_summary.parquet"
         ),
         "medication_cross_scope_chance": write_table(
             pd.DataFrame(cross_rows), output_dir / "medication_cross_scope_chance.parquet"
@@ -1289,7 +1147,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
             if i % a.n_shards == a.shard_idx
         ]
         df = pd.DataFrame(
-            run_task_batch(tasks, summarize_score_matrix, max_workers=resolve_n_jobs(a.n_jobs))
+            run_task_batch(tasks, _summarize_shard_task, max_workers=resolve_n_jobs(a.n_jobs))
         )
         out_p = Path(a.output_dir).expanduser().resolve()
         return write_table(df, out_p / f"chance_summary_shard_{a.shard_idx}.parquet")
@@ -1299,7 +1157,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         c_cfg = load_yaml_config(Path(a.checks_config).expanduser().resolve())
         cohorts = [str(g["cohort"]) for sec in w_cfg["sections"] for g in sec["groups"]]
         cloud = next(pnl for pnl in c_cfg["panels"] if pnl["type"] == "cloud")
-        return build_medication_figure_inputs(
+        return build_medication_chance_tables(
             fits_parquet=Path(a.fits_parquet).expanduser().resolve(),
             predictions_parquet=Path(a.predictions_parquet).expanduser().resolve(),
             output_dir=Path(a.output_dir).expanduser().resolve(),

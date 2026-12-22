@@ -143,8 +143,10 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
     pd.DataFrame(s2).to_parquet(drv / "medication_chance_summary.parquet", index=False)
     pd.DataFrame(cloud).to_parquet(drv / "medication_analysis_summaries.parquet", index=False)
     iv = lambda m: {"median": m, "95": [m - 0.05, m + 0.05]}  # noqa: E731
+    sh_ok = {"controls": {"none": 1.0}, "drawn": {"none": 1.0}}
     ad = dict(n_draws=100, n_reference=49, n_controls=98, share_of_draws_reference_higher=0.35)
     ad |= dict(reference_auc=iv(0.62), drawn_auc=iv(0.64), difference=iv(-0.02))
+    ad["realised_match_shares"] = sh_ok
     dt = dict(
         n_draws=100,
         n_trained_adhd=112,
@@ -154,6 +156,7 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
         lisdexamfetamine_own_auc=iv(0.57),
         methylphenidate_model_on_lisdexamfetamine_auc=iv(0.59),
         lisdexamfetamine_model_on_methylphenidate_auc=iv(0.58),
+        realised_match_shares=sh_ok,
     )
     tr = dict(
         n_draws=100,
@@ -162,9 +165,9 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
         n_scored_transfer=49,
         unmedicated_vs_control_auc=iv(0.52),
         medicated_vs_control_auc=iv(0.60),
+        realised_match_shares=sh_ok,
     )
-    fr = dict(against_draws=True, drug_transfer=True, transfer=True)
-    s_obj = dict(fully_realised=fr, against_draws=ad, drug_transfer=dt, transfer=tr)
+    s_obj = dict(requested_match=[], against_draws=ad, drug_transfer=dt, transfer=tr)
     sids = "none sex age_group autism age_sex autism_age_sex epilepsy_asm epilepsy_asm_age_sex"
     grid = {"feature_names": ["band_abs_alpha_ch-Fz"], "schemes": {s: s_obj for s in sids.split()}}
     (drv / "medication_contrast_grid.json").write_text(json.dumps(grid), encoding="utf-8")

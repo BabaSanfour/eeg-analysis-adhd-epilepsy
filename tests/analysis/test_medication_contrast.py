@@ -447,8 +447,10 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
     )
     tb = lbls["transfer_blocks"]
     iv = lambda m: {"median": m, "95": [m - 0.05, m + 0.05]}  # noqa: E731
+    sh_ok = {"controls": {"none": 1.0}, "drawn": {"none": 1.0}}
     ad = dict(n_draws=100, n_reference=49, n_controls=98, share_of_draws_reference_higher=0.35)
     ad |= dict(reference_auc=iv(0.62), drawn_auc=iv(0.64), difference=iv(-0.02))
+    ad["realised_match_shares"] = sh_ok
     dt = dict(
         n_draws=100,
         n_trained_adhd=112,
@@ -458,6 +460,7 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
         lisdexamfetamine_own_auc=iv(0.57),
         methylphenidate_model_on_lisdexamfetamine_auc=iv(0.59),
         lisdexamfetamine_model_on_methylphenidate_auc=iv(0.58),
+        realised_match_shares=sh_ok,
     )
     tr = dict(
         n_draws=100,
@@ -466,10 +469,15 @@ def test_contrast_grid_loaders_and_guards(tmp_path, request):
         n_scored_transfer=49,
         unmedicated_vs_control_auc=iv(0.52),
         medicated_vs_control_auc=iv(0.60),
+        realised_match_shares=sh_ok,
     )
-    fr = dict(against_draws=True, drug_transfer=True, transfer=True)
-    sc = dict(fully_realised=fr, against_draws=ad, drug_transfer=dt, transfer=tr)
-    part = {"fully_realised": {"against_draws": False, "drug_transfer": False}}
+    sc = dict(requested_match=[], against_draws=ad, drug_transfer=dt, transfer=tr)
+    part = {
+        "requested_match": ["sex", "age_group"],
+        "against_draws": {
+            "realised_match_shares": {"controls": {"sex": 1.0}, "drawn": {"sex": 1.0}}
+        },
+    }
     grid = {"feature_names": ["band_abs_alpha_ch-Fz"], "schemes": {"none": sc, "all_five": part}}
     gp = tmp_path / "grid.json"
     gp.write_text(json.dumps(grid), encoding="utf-8")
