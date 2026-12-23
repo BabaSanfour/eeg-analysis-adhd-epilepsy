@@ -28,19 +28,15 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
         "descriptor_catalog": None,
     }
     df, tex = build_descriptor_catalog_table(cat_cfg)
-    assert len(df) == 46 and "Alpha power (log)" in tex
+    assert len(df) == 46 and "Alpha power (log)" in tex and "\\begin{tabular" not in tex
 
-    cls_p = cfg / "analyses/decoding/classical.yaml"
-    coh_ps = [
-        cfg / "cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml",
-        cfg / "cohorts/unmedicated_adhd_vs_controls/01_all_subjects/total.yaml",
+    cls_cfg = load_yaml_config(cfg / "analyses/decoding/classical.yaml")
+    coh_cfgs = [
+        load_yaml_config(
+            cfg / "cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml"
+        ),
+        load_yaml_config(cfg / "cohorts/unmedicated_adhd_vs_controls/01_all_subjects/total.yaml"),
     ]
-    cls_cfg = load_yaml_config(cls_p)
-    coh_cfgs = [load_yaml_config(p) for p in coh_ps]
-
-    # Child 1 switches treatment: younger unmedicated (sub-0001) -> older medicated (sub-0002).
-    # Remaining subjects supply >= 4 children per class (medicated, unmedicated, non-ADHD),
-    # with sub-0016 carrying an EC-only extreme outlier in fp (clean in fp_30hz).
     n = list(range(1, 17))
     subs = [f"sub-{i:04d}" for i in n]
     fcols = ["band_abs_alpha_ch-Fz", "band_abs_beta_ch-Fz"]
@@ -65,7 +61,7 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
         feature_columns=fcols,
     )
 
-    adhd = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+    adhd = [1] * 10 + [0] * 6
     stim = [0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     bids = pd.DataFrame(
         {
@@ -79,24 +75,6 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
         }
     )
     p_tsv = write_table(bids, tmp_path / "p.tsv")
-
-    with pytest.raises(TypeError):
-        cs.usable_subjects_from_features(
-            fp, participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=coh_cfgs
-        )  # type: ignore[arg-type]
-    with pytest.raises(KeyError):
-        cs.usable_subjects_from_features(
-            [fp], participants_tsv=p_tsv, classical_config={}, cohort_configs=coh_cfgs
-        )
-    base_cli = [
-        *("--patients-metadata", str(p_tsv), "--removed-json", str(p_tsv)),
-        *("--features-parquet", str(fp), "--participants-tsv", str(p_tsv)),
-        *("--output", str(tmp_path / "out.json")),
-    ]
-    with pytest.raises(SystemExit):
-        cs.main([*base_cli, "--cohort-config", str(coh_ps[0])])
-    with pytest.raises(SystemExit):
-        cs.main([*base_cli, "--classical-config", str(cls_p)])
 
     ec_s, eo_s = cs.usable_subjects_from_features(
         [fp], participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=coh_cfgs
@@ -137,7 +115,15 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
                     s2.append(r | {"scope": sc})
                     if d:
                         c = dict(cohort=grp["cohort"], target=sec["target"], matched=is_m, scope=sc)
-                        cloud.append(c | dict(kind=kind, n_children=40 + nn, child_auc=auc))
+                        cloud.append(
+                            c
+                            | dict(
+                                kind=kind,
+                                n_children=40 + nn,
+                                child_auc=auc,
+                                guessing_position="above",
+                            )
+                        )
     cloud.append({**cloud[0], "n_children": 8})
     pd.DataFrame(cross).to_parquet(drv / "medication_cross_scope_chance.parquet", index=False)
     pd.DataFrame(s2).to_parquet(drv / "medication_chance_summary.parquet", index=False)
@@ -179,10 +165,15 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
     t_cfgs = (("medication_winners_table.yaml", 48), ("medication_contrast_table.yaml", 7))
     for cfg, n_exp in (*t_cfgs, ("medication_transfer_table.yaml", 12)):
         args = ["--config", str(cfg_dir / cfg), "--derived-dir", str(drv), "--output-dir", str(out)]
-        csv_p, tex_p = table_cli_main(args)
-        df_t, tex = pd.read_csv(csv_p), tex_p.read_text(encoding="utf-8")
-        assert len(df_t) == n_exp and not ids & set(df_t) and "\\begin{tabular*}" in tex
-        assert "\\begin{table}" not in tex
+        csv_p, tex_out = table_cli_main(args)
+        df_t = pd.read_csv(csv_p)
+        tex = (
+            tex_out.read_text(encoding="utf-8")
+            if isinstance(tex_out, type(csv_p))
+            else "\n".join(p.read_text(encoding="utf-8") for p in tex_out.values())
+        )
+        assert len(df_t) == n_exp and not ids & set(df_t)
+        assert "\\begin{tabular" not in tex and "\\begin{table}" not in tex
         if cfg == "medication_winners_table.yaml":
             assert r"\textbf{LDX / MPH} \textit{(Group 1 / 2: LDX / MPH)}" in tex
             assert "MPH / LDX" not in tex

@@ -24,7 +24,7 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     resolve_color,
 )
 
-__all__ = ["draw_cloud_panel"]
+__all__ = ["draw_cloud_panel", "select_cloud_rows"]
 
 _CLOUD_KW: dict[str, Any] = {"s": 2.2, "lw": 0.0, "rasterized": True}
 _PEAK_KW: dict[str, Any] = {"s": 22.0, "ec": INK, "lw": 0.70, "zorder": 5.2}
@@ -52,6 +52,44 @@ def _draw_peaks(
             ax.scatter(sub_u["n_children_best"], sub_u["highest_auc"], **ukw)
 
 
+def select_cloud_rows(
+    summaries: pd.DataFrame,
+    *,
+    targets: Sequence[str],
+    kind: str,
+    cohort_prefixes: Sequence[str] = (),
+    min_children: float | None = None,
+    max_dropped_rows: int = 0,
+    curve: Mapping[str, Any] | None = None,
+    label: str = "cloud",
+) -> tuple[pd.DataFrame, int, int]:
+    """Select, validate, and classify cloud rows shared by plot rendering and numbers CSV."""
+    tgt_list = [str(t) for t in targets]
+    mask = summaries["target"].astype(str).isin(tgt_list) & (summaries["kind"] == str(kind))
+    prefixes = tuple(str(p) for p in cohort_prefixes)
+    if prefixes:
+        mask &= summaries["cohort"].astype(str).str.startswith(prefixes)
+    raw = summaries.loc[mask, ["cohort", "n_children", "child_auc", "guessing_position"]]
+    req_cols = ["cohort", "n_children", "child_auc"] + (
+        [] if curve is not None else ["guessing_position"]
+    )
+    valid = raw[req_cols].notna().all(axis=1)
+    if (n_drop := int((~valid).sum())) > int(max_dropped_rows):
+        raise ValueError(f"{label} dropped {n_drop} rows (max {int(max_dropped_rows)}).")
+    desc = raw.loc[valid]
+    n_lt = 0
+    if min_children is not None:
+        n_lt = int((desc["n_children"] < float(min_children)).sum())
+        desc = desc.loc[desc["n_children"] >= float(min_children)]
+    if curve is not None:
+        desc = desc.assign(
+            guessing_position=classify_curve_position(
+                desc["n_children"].to_numpy(float), desc["child_auc"].to_numpy(float), curve=curve
+            )
+        )
+    return desc, n_drop, n_lt
+
+
 def draw_cloud_panel(
     ax: Axes,
     panel_cfg: Mapping[str, Any],
@@ -64,28 +102,18 @@ def draw_cloud_panel(
 ) -> None:
     """Draw precomputed decoding cloud points, guessing curves, and matched peaks."""
     targets, kind = [str(t) for t in panel_cfg["targets"]], str(panel_cfg["kind"])
-    mask = summaries["target"].astype(str).isin(targets) & (summaries["kind"] == kind)
-    prefixes = tuple(str(p) for p in panel_cfg["cohort_prefixes"])
-    if prefixes:
-        mask &= summaries["cohort"].astype(str).str.startswith(prefixes)
-    cols = ["cohort", "n_children", "child_auc"] + (
-        ["guessing_position"] if "guessing_position" in summaries.columns else []
-    )
-    raw = summaries.loc[mask, cols]
-    valid = raw[["cohort", "n_children", "child_auc"]].notna().all(axis=1)
-    if (n_drop := int((~valid).sum())) > (max_drop := int(panel_cfg["max_dropped_rows"])):
-        raise ValueError(f"Cloud panel ({targets}, {kind}) dropped {n_drop} rows (max {max_drop}).")
-    desc = raw.loc[valid]
-    if (min_ch := panel_cfg["min_children"]) is not None:
-        desc = desc.loc[desc["n_children"] >= float(min_ch)]
     ck = panel_cfg["null_curve_key"]
     curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
-    if curve is not None or "guessing_position" not in desc.columns:
-        desc = desc.assign(
-            guessing_position=classify_curve_position(
-                desc["n_children"].to_numpy(float), desc["child_auc"].to_numpy(float), curve=curve
-            )
-        )
+    desc, _, _ = select_cloud_rows(
+        summaries,
+        targets=targets,
+        kind=kind,
+        cohort_prefixes=panel_cfg["cohort_prefixes"],
+        min_children=panel_cfg["min_children"],
+        max_dropped_rows=int(panel_cfg["max_dropped_rows"]),
+        curve=curve,
+        label=f"Cloud panel ({targets}, {kind})",
+    )
 
     cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg["marker_size"])}
     inside = desc.loc[desc["guessing_position"] == "inside"]

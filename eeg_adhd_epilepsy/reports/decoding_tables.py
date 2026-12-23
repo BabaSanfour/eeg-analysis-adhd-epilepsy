@@ -1,4 +1,4 @@
-"""Render publication CSV and LaTeX tabular bodies from YAML configuration."""
+"""Render publication CSV tables and LaTeX row files from YAML configuration."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from eeg_adhd_epilepsy.analysis.medication_contrast import (
 )
 from eeg_adhd_epilepsy.io.report_paths import parse_report_cli
 from eeg_adhd_epilepsy.utils.artifacts import write_table, write_text_atomic
+from eeg_adhd_epilepsy.utils.formatting import format_interval, tex_escape
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = (
@@ -34,21 +35,12 @@ _WIN_KEYS = (
     "winning_level_cleaning winning_kind winning_model"
 ).split()
 _EMPTY_WIN = {**dict.fromkeys(_WIN_KEYS, "\u2013"), "winning_model_tex": "\u2013"}
-_WIN_COLS = [
-    *"section_order section_title count_groups group_label cohort target".split(),
-    *"eye_state scope analysis_label series series_label matched".split(),
-    *"n_group1 n_group2 n_children highest_auc chance_p95 p_value above_chance".split(),
-    *BALANCED_ACCURACY_COLS[:-2],
-    "group1_correct_pct",
-    "group2_correct_pct",
-    *_WIN_KEYS,
-    "winning_model_short",
-    "winning_analysis_code",
-]
 
 
-def build_cohort_characteristics_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
-    """Build all-children cohort characteristics CSV DataFrame and LaTeX tabular body."""
+def build_cohort_characteristics_table(
+    config: Mapping[str, Any],
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Build all-children cohort characteristics CSV DataFrame and LaTeX row fragments."""
     paths = config["paths"]
     med = read_json(Path(paths["med_subgroups"])) if paths["med_subgroups"] is not None else None
     groups = cs.normalize_cohort_aggregates(read_json(Path(paths["cohort_aggregates"])), med)[
@@ -98,19 +90,21 @@ def build_cohort_characteristics_table(config: Mapping[str, Any]) -> tuple[pd.Da
         upper.append(f"{sp['tex']} & " + " & ".join(cells[k][3] for k in _UPPER) + r" \\")
         lower.append(f"{sp['tex']} & " + " & ".join(cells[k][3] for k in _LOWER) + r" \\")
 
-    tex = str(config["tex_template"])
-    repl = (
-        ("__ANA__", f"{denoms['analysed']:,}"),
-        ("__STIM__", f"{denoms['adhd_stimulant']:,}"),
-        ("__EXC__", f"{denoms['excluded']:,}"),
-        ("__UPPER__", "\n".join(upper)),
-        ("__LOWER__", "\n".join(lower)),
-    )
-    for tok, val in repl:
-        tex = tex.replace(tok, val)
+    counts = {
+        "n_analysed": f"{denoms['analysed']:,}",
+        "n_stimulant": f"{denoms['adhd_stimulant']:,}",
+        "n_excluded": f"{denoms['excluded']:,}",
+    }
+    hdrs = config["header_rows"]
+    tex_parts = {
+        "analysed_header": str(hdrs["analysed"]).format(**counts).rstrip() + "\n",
+        "analysed": "\n".join(upper) + "\n",
+        "excluded_header": str(hdrs["excluded"]).format(**counts).rstrip() + "\n",
+        "excluded": "\n".join(lower) + "\n",
+    }
     sub_c = [x for k in cs.ALL_GROUPS for x in (f"{k}_n", f"{k}_pct")]
     cols = ["row_order", "section", "characteristic", "metric_type", *cs.ALL_GROUPS, *sub_c]
-    return pd.DataFrame(csv_rows, columns=cols), tex
+    return pd.DataFrame(csv_rows, columns=cols), tex_parts
 
 
 def build_descriptor_catalog_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
@@ -128,7 +122,7 @@ def build_descriptor_catalog_table(config: Mapping[str, Any]) -> tuple[pd.DataFr
             raise ValueError("Precomputed descriptor_catalog code_name rows mismatch YAML catalog.")
         cat_df["level"] = cat_c.map(dict(zip(pre_c, pre["level"].astype(str), strict=True)))
 
-    hdrs, lines, cur = cat_df.attrs["group_headers_tex"], [str(config["tex_header"])], None
+    hdrs, lines, cur = cat_df.attrs["group_headers_tex"], [], None
     for _, r in cat_df.iterrows():
         sub = str(r["subfamily_code"])
         if sub != cur:
@@ -139,24 +133,7 @@ def build_descriptor_catalog_table(config: Mapping[str, Any]) -> tuple[pd.DataFr
         lines.append(
             f"{r['tex_name']} & {r['tex_definition']} & {r['tex_parameters']} & {r['level']} \\\\"
         )
-    lines.extend([r"\bottomrule", r"\end{tabular}%", "}%", ""])
-    return cat_df[list(dc.CSV_COLUMNS)].copy(), "\n".join(lines)
-
-
-_ESC_TBL = str.maketrans(
-    {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_"}
-)
-
-
-def _tex_escape(text: str) -> str:
-    return (
-        str(text)
-        .translate(_ESC_TBL)
-        .replace("\u2013", "--")
-        .replace("\u2014", "---")
-        .replace("\u2212", "$-$")
-        .replace(" Hz", "~Hz")
-    )
+    return cat_df[list(dc.CSV_COLUMNS)].copy(), "\n".join(lines) + "\n"
 
 
 def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
@@ -187,10 +164,10 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
         labels=labels,
     )
 
-    tex_header, pb_w, n_ana = str(config["tex_header"]), float(config["parbox_width_mm"]), len(anas)
-    show_sec_hdrs, tabular_env = bool(config["show_section_headers"]), str(config["tabular_env"])
+    pb_w, n_ana = float(config["parbox_width_mm"]), len(anas)
+    show_sec_hdrs = bool(config["show_section_headers"])
     win_tex_keys = ("winning_descriptors_kind", "winning_level_cleaning", "winning_model_tex")
-    sections, rows, lines = list(config["sections"]), [], [tex_header]
+    sections, rows, lines = list(config["sections"]), [], []
 
     for sec_idx, sec in enumerate(sections, start=1):
         sec_title, cnt_grps = str(sec["title"]), str(sec["count_groups"])
@@ -198,12 +175,14 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
         if show_sec_hdrs:
             hdr = (
                 r"\multicolumn{12}{@{}l}{\textbf{"
-                + _tex_escape(sec_title)
+                + tex_escape(sec_title)
                 + r"} \textit{(Group 1 / 2: "
-                + _tex_escape(cnt_grps)
+                + tex_escape(cnt_grps)
                 + r")}} \\"
             )
-            lines.extend([r"\addlinespace[1.4pt]", hdr, r"\addlinespace[1.1pt]"])
+            if sec_idx > 1:
+                lines.append(r"\addlinespace[1.4pt]")
+            lines.extend([hdr, r"\addlinespace[1.1pt]"])
         n_pg = len(scopes) * n_ana
         for g_i, gs in enumerate(sec_groups):
             coh, i = str(gs["cohort"]), 0
@@ -214,7 +193,7 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                     if len(hit) != 1:
                         raise ValueError(f"Expected 1 chance_summary row for {ck}, got {len(hit)}.")
                     row = hit.iloc[0]
-                    ba_v = tuple(float(row[c]) for c in BALANCED_ACCURACY_COLS)
+                    ba, blo, bhi, g1_c, g2_c = (float(row[c]) for c in BALANCED_ACCURACY_COLS)
                     is_meta = kind == "metadata"
                     if is_meta:
                         c95, pv, abv, wc, win = float("nan"), float("nan"), False, "", _EMPTY_WIN
@@ -225,15 +204,41 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                         abv, wc = bool(row["above_chance"]), str(row["best_analysis"]).strip()
                         win = dc.parse_winning_analysis(wc, desc_m, sub_m, labels)
                     raw_sc = str(row["best_scope"]) if sc == "best" else sc
-                    sc_lbl, (ba, blo, bhi, g1_c, g2_c) = str(t_sc[raw_sc]), ba_v
+                    sc_lbl = str(t_sc[raw_sc])
                     n1, n2 = int(round(row["n_pos_best"])), int(round(row["n_neg_best"]))
                     n_ch = int(round(row["n_children_best"]))
                     auc = float(row["highest_auc"])
-                    s_lbl = str(ser_cfg[ser]["figure_label"])
-                    meta_t = (sec_idx, sec_title, cnt_grps, str(gs["label"]), coh, tgt)
-                    id_t = (sc_lbl, raw_sc, a_lbl, ser, s_lbl, is_m, n1, n2, n_ch)
-                    wv = (*(win[k] for k in _WIN_KEYS), win["winning_model_tex"], wc)
-                    rows.append((*meta_t, *id_t, auc, c95, pv, abv, *ba_v, *wv))
+                    rows.append(
+                        {
+                            "section_order": sec_idx,
+                            "section_title": sec_title,
+                            "count_groups": cnt_grps,
+                            "group_label": str(gs["label"]),
+                            "cohort": coh,
+                            "target": tgt,
+                            "eye_state": sc_lbl,
+                            "scope": raw_sc,
+                            "analysis_label": a_lbl,
+                            "series": ser,
+                            "series_label": str(ser_cfg[ser]["figure_label"]),
+                            "matched": is_m,
+                            "n_group1": n1,
+                            "n_group2": n2,
+                            "n_children": n_ch,
+                            "highest_auc": auc,
+                            "chance_p95": c95,
+                            "p_value": pv,
+                            "above_chance": abv,
+                            "bal_acc_pct": ba,
+                            "bal_acc_ci95_lo": blo,
+                            "bal_acc_ci95_hi": bhi,
+                            "group1_correct_pct": g1_c,
+                            "group2_correct_pct": g2_c,
+                            **{k: win[k] for k in _WIN_KEYS},
+                            "winning_model_short": win["winning_model_tex"],
+                            "winning_analysis_code": wc,
+                        }
+                    )
                     sub_cell = ""
                     if i == 0:
                         tex_lbl = gs["tex_label"]
@@ -241,14 +246,14 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                             f"\\multirow[t]{{{n_pg}}}{{*}}[0pt]{{\\parbox[t]{{{pb_w:g}mm}}"
                             f"{{\\raggedright {tex_lbl}}}}}"
                             if tex_lbl is not None
-                            else _tex_escape(gs["label"])
+                            else tex_escape(gs["label"])
                         )
-                    ec = _tex_escape(sc_lbl) if (sc == "best" or i % n_ana == 0) else ""
-                    ba_c = f"{ba:.1f} [{blo:.1f}--{bhi:.1f}]" if np.isfinite(ba) else "--"
+                    ec = tex_escape(sc_lbl) if (sc == "best" or i % n_ana == 0) else ""
+                    ba_c = format_interval(ba, blo, bhi, decimals=1) if np.isfinite(ba) else "--"
                     cl_c = f"{g1_c:.1f} / {g2_c:.1f}" if np.isfinite(ba) else "--"
                     t2 = ["--", "--"] if is_meta else [f"{c95:.3f}", f"{pv:.3f}"]
-                    t3 = ["--"] * 3 if is_meta else [_tex_escape(win[k]) for k in win_tex_keys]
-                    c_t = [sub_cell, ec, _tex_escape(a_lbl), f"{n1} / {n2}", f"{auc:.3f}", *t2]
+                    t3 = ["--"] * 3 if is_meta else [tex_escape(win[k]) for k in win_tex_keys]
+                    c_t = [sub_cell, ec, tex_escape(a_lbl), f"{n1} / {n2}", f"{auc:.3f}", *t2]
                     lines.append(" & ".join([*c_t, ba_c, cl_c, *t3]) + r" \\")
                     if len(scopes) > 1 and (i + 1) % n_ana == 0 and i < n_pg - 1:
                         lines.append(r"\addlinespace[0.8pt]")
@@ -257,32 +262,23 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                 lines.append(r"\midrule" if len(scopes) > 1 else r"\addlinespace[0.55pt]")
         if sec_idx < len(sections):
             lines.extend([r"\addlinespace[0.7pt]", r"\midrule"])
-    lines.extend(
-        [
-            r"\bottomrule",
-            rf"\end{{{tabular_env}}}",
-            r"\endgroup",
-            "",
-        ]
-    )
-    return pd.DataFrame(rows, columns=_WIN_COLS), "\n".join(lines)
+    return pd.DataFrame(rows), "\n".join(lines) + "\n"
 
 
-def _fmt_iv(r: Mapping[str, Any], pfx: str = "auc", *, signed: bool = False) -> str:
-    med, lo, hi = float(r[f"{pfx}_median"]), float(r[f"{pfx}_lo95"]), float(r[f"{pfx}_hi95"])
-    if not signed:
-        return f"{med:.3f} [{lo:.3f}--{hi:.3f}]"
-    s = lambda v: f"$-${abs(v):.3f}" if v < 0 else (f"+{v:.3f}" if v > 0 else "0.000")  # noqa: E731
-    return f"{s(med)} [{s(lo)} to {s(hi)}]"
+def _row_iv(r: Mapping[str, Any], pfx: str = "auc", *, signed: bool = False) -> str:
+    return format_interval(r[f"{pfx}_median"], r[f"{pfx}_lo95"], r[f"{pfx}_hi95"], signed=signed)
 
 
-def build_medication_contrast_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
-    """Build YAML-driven medication contrast or transfer CSV and LaTeX tabular body."""
+def build_medication_contrast_table(
+    config: Mapping[str, Any],
+) -> tuple[pd.DataFrame, str | dict[str, str]]:
+    """Build YAML-driven medication contrast or transfer CSV and LaTeX row fragment(s)."""
     paths = config["paths"]
     labels = load_yaml_config(Path(paths["labels"]))
     ms, tb = labels["matching_schemes"], labels["transfer_blocks"]
     grid = load_medication_contrast_grid(Path(paths["medication_contrast"]))
-    tex, csv_frames = str(config["tex_template"]), []
+    csv_frames: list[pd.DataFrame] = []
+    tex_parts: dict[str, str] = {}
 
     for blk in config["blocks"]:
         specs, b_lines = [{"key": str(k), **ms[str(k)]} for k in blk["scheme_keys"]], []
@@ -290,60 +286,63 @@ def build_medication_contrast_table(config: Mapping[str, Any]) -> tuple[pd.DataF
             df = extract_normalisation_table(grid, specs)
             for _, r in df.iterrows():
                 cells = [
-                    _tex_escape(r["row_label"]),
-                    _fmt_iv(r, "unmed_auc"),
-                    _fmt_iv(r, "med_auc"),
-                    _fmt_iv(r, "diff_unmed_minus_med", signed=True),
+                    tex_escape(r["row_label"]),
+                    _row_iv(r, "unmed_auc"),
+                    _row_iv(r, "med_auc"),
+                    _row_iv(r, "diff_unmed_minus_med", signed=True),
                     f"{float(r['share_unmed_higher_pct']):.1f}",
                 ]
                 b_lines.append(" & ".join(cells) + r" \\")
             csv_frames.append(df[list(blk["csv_columns"])].copy())
-        else:
-            df_t = extract_transfer_table(
-                grid, block_spec=tb[str(blk["transfer_block"])], schemes=specs
-            )
-            ph_stem = str(blk["placeholder"]).removesuffix("__")
-            for ckey in ("n_trained_adhd", "n_trained_non_adhd", "n_scored_transfer", "n_draws"):
-                vals = df_t[ckey].astype(int).unique()
-                if len(vals) != 1:
-                    raise ValueError(
-                        f"Inconsistent {ckey!r} across schemes in {blk['block_name']}: {vals}."
-                    )
-                tex = tex.replace(f"{ph_stem}_{ckey.upper()}__", f"{int(vals[0]):,}")
-            idx = {(str(r["scheme_key"]), str(r["series_id"])): r for _, r in df_t.iterrows()}
-            s_order, c_pfxs = list(blk["series_order"]), list(blk["csv_prefixes"])
-            wrap_w, wrap_min, rows = blk["wrap_width_mm"], blk["wrap_min_len"], []
-            stat_k = ("median", "lo95", "hi95")
-            for ord_i, sp in enumerate(specs, start=1):
-                sid, slbl = str(sp["key"]), str(sp["label"])
-                hits = [idx[(sid, s)] for s in s_order]
-                esc = _tex_escape(slbl)
-                s_tex = (
-                    f"\\parbox[t]{{{int(wrap_w)}mm}}{{\\raggedright {esc}}}"
-                    if wrap_w is not None and len(slbl) > int(wrap_min)
-                    else esc
-                )
-                b_lines.append(" & ".join([s_tex, *(_fmt_iv(h) for h in hits)]) + r" \\")
-                h0 = hits[0]
-                row: dict[str, Any] = {
-                    "block": str(blk["block_name"]),
-                    "scheme_order": ord_i,
-                    "scheme_key": sid,
-                    "matching_scheme": slbl,
-                    "n_trained_adhd": int(h0["n_trained_adhd"]),
-                    "n_trained_non_adhd": int(h0["n_trained_non_adhd"]),
-                    "n_scored_transfer": int(h0["n_scored_transfer"]),
-                    "n_draws": int(h0["n_draws"]),
-                }
-                for pfx in blk["all_csv_prefixes"]:
-                    row |= {f"{pfx}_{k}": float("nan") for k in stat_k}
-                for pfx, h in zip(c_pfxs, hits, strict=True):
-                    row |= {f"{pfx}_{k}": float(h[f"auc_{k}"]) for k in stat_k}
-                rows.append(row | {"source_file": str(h0["source_file"])})
-            csv_frames.append(pd.DataFrame(rows))
-        tex = tex.replace(str(blk["placeholder"]), "\n".join(b_lines))
+            return pd.concat(csv_frames, ignore_index=True), "\n".join(b_lines) + "\n"
 
-    return pd.concat(csv_frames, ignore_index=True), tex
+        df_t = extract_transfer_table(
+            grid, block_spec=tb[str(blk["transfer_block"])], schemes=specs
+        )
+        counts: dict[str, str] = {}
+        for ckey in ("n_trained_adhd", "n_trained_non_adhd", "n_scored_transfer", "n_draws"):
+            vals = df_t[ckey].astype(int).unique()
+            if len(vals) != 1:
+                raise ValueError(
+                    f"Inconsistent {ckey!r} across schemes in {blk['block_name']}: {vals}."
+                )
+            counts[ckey] = f"{int(vals[0]):,}"
+        idx = {(str(r["scheme_key"]), str(r["series_id"])): r for _, r in df_t.iterrows()}
+        s_order, c_pfxs = list(blk["series_order"]), list(blk["csv_prefixes"])
+        wrap_w, wrap_min, rows = blk["wrap_width_mm"], blk["wrap_min_len"], []
+        stat_k = ("median", "lo95", "hi95")
+        for ord_i, sp in enumerate(specs, start=1):
+            sid, slbl = str(sp["key"]), str(sp["label"])
+            hits = [idx[(sid, s)] for s in s_order]
+            esc = tex_escape(slbl)
+            s_tex = (
+                f"\\parbox[t]{{{int(wrap_w)}mm}}{{\\raggedright {esc}}}"
+                if wrap_w is not None and len(slbl) > int(wrap_min)
+                else esc
+            )
+            b_lines.append(" & ".join([s_tex, *(_row_iv(h) for h in hits)]) + r" \\")
+            h0 = hits[0]
+            row: dict[str, Any] = {
+                "block": str(blk["block_name"]),
+                "scheme_order": ord_i,
+                "scheme_key": sid,
+                "matching_scheme": slbl,
+                "n_trained_adhd": int(h0["n_trained_adhd"]),
+                "n_trained_non_adhd": int(h0["n_trained_non_adhd"]),
+                "n_scored_transfer": int(h0["n_scored_transfer"]),
+                "n_draws": int(h0["n_draws"]),
+            }
+            for pfx in blk["all_csv_prefixes"]:
+                row |= {f"{pfx}_{k}": float("nan") for k in stat_k}
+            for pfx, h in zip(c_pfxs, hits, strict=True):
+                row |= {f"{pfx}_{k}": float(h[f"auc_{k}"]) for k in stat_k}
+            rows.append(row | {"source_file": str(h0["source_file"])})
+        csv_frames.append(pd.DataFrame(rows))
+        tkey = str(blk["transfer_block"])
+        tex_parts[f"{tkey}_header"] = str(blk["header_rows"]).format(**counts).rstrip() + "\n"
+        tex_parts[tkey] = "\n".join(b_lines) + "\n"
+
+    return pd.concat(csv_frames, ignore_index=True), tex_parts
 
 
 _BUILDERS = {
@@ -354,16 +353,23 @@ _BUILDERS = {
 }
 
 
-def build_decoding_table(config: Mapping[str, Any]) -> tuple[Path, Path]:
-    """Build and write configured CSV and LaTeX tabular files."""
+def build_decoding_table(config: Mapping[str, Any]) -> tuple[Path, Path | dict[str, Path]]:
+    """Build and write configured CSV and LaTeX row file(s)."""
     csv_df, tex_body = _BUILDERS[str(config["table_type"])](config)
     out = config["outputs"]
     csv_p, tex_p = write_table(csv_df, Path(out["csv_path"])), Path(out["tex_path"])
-    write_text_atomic(tex_p, tex_body)
-    return csv_p, tex_p
+    if isinstance(tex_body, str):
+        write_text_atomic(tex_p, tex_body)
+        return csv_p, tex_p
+    tex_paths: dict[str, Path] = {}
+    for suffix, body in tex_body.items():
+        part_p = tex_p.with_name(f"{tex_p.stem}_{suffix}{tex_p.suffix}")
+        write_text_atomic(part_p, body)
+        tex_paths[suffix] = part_p
+    return csv_p, tex_paths
 
 
-def main(argv: Sequence[str] | None = None) -> tuple[Path, Path]:
+def main(argv: Sequence[str] | None = None) -> tuple[Path, Path | dict[str, Path]]:
     """CLI entry point registered as ``eeg-decoding-table``."""
     raw, _, paths, out_dir, _ = parse_report_cli(argv, "Render a CSV/LaTeX table.")
     stem = str(raw["outputs"]["table_stem"])

@@ -15,11 +15,11 @@ model_tex: {logreg: "logistic", random_forest: "random forest"}
 winning_name_overrides: {}
 
 cohort_groups:
-  all: {code: "01_all_subjects", cohort: "pooled_01_all_subjects_total", label: "All children", hist_label: "All children", tex_label: 'All\\children', color: "all"}
-  no_autism: {code: "03_no_autism", cohort: "pooled_03_no_autism_total", label: "Without autism", hist_label: "Without autism", tex_label: 'Without\\autism', color: "no_autism"}
-  with_epilepsy: {code: "07_epilepsy_only", cohort: "pooled_07_epilepsy_only_total", label: "With epilepsy", hist_label: "With epilepsy", tex_label: 'With\\epilepsy', color: "with_epilepsy"}
-  no_epilepsy: {code: "02_no_epilepsy", cohort: "pooled_02_no_epilepsy_total", label: "Without epilepsy", hist_label: "Without epilepsy", tex_label: 'Without\\epilepsy', color: "no_epilepsy"}
-  neither: {code: "04_no_comorbidities", cohort: "pooled_04_no_comorbidities_total", label: "Neither epilepsy nor autism", hist_label: "Neither epilepsy\nnor autism", tex_label: 'Neither\\epilepsy\\nor autism', color: "neither"}
+  all: {code: "01_all_subjects", cohort: "pooled_01_all_subjects_total", label: "All children", tex_label: 'All\\children', color: "all"}
+  no_autism: {code: "03_no_autism", cohort: "pooled_03_no_autism_total", label: "Without autism", tex_label: 'Without\\autism', color: "no_autism"}
+  with_epilepsy: {code: "07_epilepsy_only", cohort: "pooled_07_epilepsy_only_total", label: "With epilepsy", tex_label: 'With\\epilepsy', color: "with_epilepsy"}
+  no_epilepsy: {code: "02_no_epilepsy", cohort: "pooled_02_no_epilepsy_total", label: "Without epilepsy", tex_label: 'Without\\epilepsy', color: "no_epilepsy"}
+  neither: {code: "04_no_comorbidities", cohort: "pooled_04_no_comorbidities_total", label: "Neither epilepsy nor autism", tex_label: 'Neither\\epilepsy\\nor autism', color: "neither"}
 
 series:
   matched_eeg: {figure_label: "EEG, matched", table_label: "Matched"}

@@ -13,10 +13,6 @@ import pandas as pd
 from coco_pipe.io import read_json, read_table
 from matplotlib.figure import Figure
 
-from eeg_adhd_epilepsy.analysis.decoding_summary import (
-    classify_curve_position,
-    classify_guessing_position,
-)
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     extract_normalisation_table,
     extract_transfer_table,
@@ -26,7 +22,7 @@ from eeg_adhd_epilepsy.io.report_paths import parse_report_cli, resolve_report_p
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 from eeg_adhd_epilepsy.viz.child_histograms_panel import draw_child_histograms_panel
-from eeg_adhd_epilepsy.viz.cloud_panel import draw_cloud_panel
+from eeg_adhd_epilepsy.viz.cloud_panel import draw_cloud_panel, select_cloud_rows
 from eeg_adhd_epilepsy.viz.cohort_panel import draw_cohort_panel
 from eeg_adhd_epilepsy.viz.decoding_style import (
     MM_PER_INCH,
@@ -78,13 +74,7 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
         if name in ("analysis_summaries", "chance_summary"):
             frames = [read_table(Path(item), drop_all_empty=False) for item in raw_path]
             df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
-            if name == "analysis_summaries" and (
-                "guessing_position" not in df or df["guessing_position"].isna().any()
-            ):
-                df["guessing_position"] = classify_guessing_position(
-                    df["n_children"].to_numpy(float), df["child_auc"].to_numpy(float)
-                )
-            elif name == "chance_summary":
+            if name == "chance_summary":
                 df["matched"] = df["matched"].astype(bool)
             tables[name] = df
         elif name == "medication_contrast":
@@ -204,9 +194,19 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                     (pid, targets, kind, pcfg["null_curve_key"], pfxs, pcfg["min_children"])
                 )
             else:
-                df = tables["analysis_summaries"]
                 src = "; ".join(map(str, paths["analysis_summaries"]))
-                sub = df.loc[df["target"].astype(str).isin(targets) & (df["kind"] == kind)]
+                ck = pcfg["null_curve_key"]
+                curve = tables["null_curves"][str(ck)] if ck is not None else None
+                sub, _, _ = select_cloud_rows(
+                    tables["analysis_summaries"],
+                    targets=targets,
+                    kind=kind,
+                    cohort_prefixes=pcfg["cohort_prefixes"],
+                    min_children=pcfg["min_children"],
+                    max_dropped_rows=int(pcfg["max_dropped_rows"]),
+                    curve=curve,
+                    label=f"Cloud panel {pid!r}",
+                )
                 for pos in ("inside", "above", "below"):
                     cnt = int((sub["guessing_position"] == pos).sum())
                     pct = round(100.0 * cnt / len(sub), 4)
@@ -235,23 +235,17 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
         df, src = tables["analysis_summaries"], "; ".join(map(str, paths["analysis_summaries"]))
         for pid, targets, kind, ck, pfxs, min_c in cloud_specs:
             curve = tables["null_curves"][str(ck)] if ck is not None else None
-            mask = df["target"].astype(str).isin(targets) & (df["kind"] == kind)
-            if pfxs:
-                mask &= df["cohort"].astype(str).str.startswith(pfxs)
-            subset = df.loc[mask]
-            valid = subset[["cohort", "n_children", "child_auc"]].notna().all(axis=1)
-            if (n_drop := int((~valid).sum())) > max_dropped:
-                raise ValueError(
-                    f"Cloud summary {pid!r} dropped {n_drop} rows (max {max_dropped})."
-                )
-            sub = subset.loc[valid]
-            n_lt = 0
-            if min_c is not None:
-                n_lt = int((sub["n_children"] < float(min_c)).sum())
-                sub = sub.loc[sub["n_children"] >= float(min_c)]
-            pos = classify_curve_position(
-                sub["n_children"].to_numpy(float), sub["child_auc"].to_numpy(float), curve=curve
+            sub, n_drop, n_lt = select_cloud_rows(
+                df,
+                targets=targets,
+                kind=kind,
+                cohort_prefixes=pfxs,
+                min_children=min_c,
+                max_dropped_rows=max_dropped,
+                curve=curve,
+                label=f"Cloud summary {pid!r}",
             )
+            pos = sub["guessing_position"].to_numpy()
             n_tot = len(sub)
             n_a, n_b, n_i = (int(np.sum(pos == k)) for k in ("above", "below", "inside"))
             p_a, p_b, p_i = (round(100.0 * c / n_tot, 4) for c in (n_a, n_b, n_i))
