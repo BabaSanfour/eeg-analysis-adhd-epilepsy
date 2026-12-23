@@ -55,21 +55,15 @@ def _draw_peaks(
 def select_cloud_rows(
     summaries: pd.DataFrame,
     *,
-    targets: Sequence[str],
-    kind: str,
-    cohort_prefixes: Sequence[str] = (),
-    min_children: float | None = None,
+    query: str,
     max_dropped_rows: int = 0,
     curve: Mapping[str, Any] | None = None,
     label: str = "cloud",
-) -> tuple[pd.DataFrame, int, int]:
+) -> tuple[pd.DataFrame, int]:
     """Select, validate, and classify cloud rows shared by plot rendering and numbers CSV."""
-    tgt_list = [str(t) for t in targets]
-    mask = summaries["target"].astype(str).isin(tgt_list) & (summaries["kind"] == str(kind))
-    prefixes = tuple(str(p) for p in cohort_prefixes)
-    if prefixes:
-        mask &= summaries["cohort"].astype(str).str.startswith(prefixes)
-    raw = summaries.loc[mask, ["cohort", "n_children", "child_auc", "guessing_position"]]
+    raw = summaries.query(query, engine="python")[
+        ["cohort", "target", "kind", "n_children", "child_auc", "guessing_position"]
+    ]
     req_cols = ["cohort", "n_children", "child_auc"] + (
         [] if curve is not None else ["guessing_position"]
     )
@@ -77,17 +71,13 @@ def select_cloud_rows(
     if (n_drop := int((~valid).sum())) > int(max_dropped_rows):
         raise ValueError(f"{label} dropped {n_drop} rows (max {int(max_dropped_rows)}).")
     desc = raw.loc[valid]
-    n_lt = 0
-    if min_children is not None:
-        n_lt = int((desc["n_children"] < float(min_children)).sum())
-        desc = desc.loc[desc["n_children"] >= float(min_children)]
     if curve is not None:
         desc = desc.assign(
             guessing_position=classify_curve_position(
                 desc["n_children"].to_numpy(float), desc["child_auc"].to_numpy(float), curve=curve
             )
         )
-    return desc, n_drop, n_lt
+    return desc, n_drop
 
 
 def draw_cloud_panel(
@@ -101,18 +91,15 @@ def draw_cloud_panel(
     null_curves: Mapping[str, Any] | None = None,
 ) -> None:
     """Draw precomputed decoding cloud points, guessing curves, and matched peaks."""
-    targets, kind = [str(t) for t in panel_cfg["targets"]], str(panel_cfg["kind"])
+    query = str(panel_cfg["query"])
     ck = panel_cfg["null_curve_key"]
     curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
-    desc, _, _ = select_cloud_rows(
+    desc, _ = select_cloud_rows(
         summaries,
-        targets=targets,
-        kind=kind,
-        cohort_prefixes=panel_cfg["cohort_prefixes"],
-        min_children=panel_cfg["min_children"],
+        query=query,
         max_dropped_rows=int(panel_cfg["max_dropped_rows"]),
         curve=curve,
-        label=f"Cloud panel ({targets}, {kind})",
+        label=f"Cloud panel ({query})",
     )
 
     cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg["marker_size"])}
@@ -166,6 +153,7 @@ def draw_cloud_panel(
     ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", zorder=3.0)
     if chance_df is not None and peaks_cfg:
         inc_unm = bool(panel_cfg["include_unmatched_peaks"])
+        kind = str(desc["kind"].iat[0])
         for p_spec in peaks_cfg:
             _draw_peaks(ax, chance_df, p_spec, kind=kind, inc_unm=inc_unm)
 

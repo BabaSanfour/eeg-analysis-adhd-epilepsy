@@ -7,14 +7,18 @@ import pandas as pd
 import pytest
 import xarray as xr
 import yaml
+from coco_pipe.descriptors import save_descriptor_table
 
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
     build_analysis_summaries,
+    build_histogram_data,
     build_null_curves,
     build_score_matrix,
     classify_curve_position,
+    count_qc_descriptor_features,
     drop_incomplete_pairs,
+    load_cell_predictions,
     summarize_binary_cutoff_accuracy,
     summarize_chance,
 )
@@ -90,6 +94,7 @@ def test_per_analysis_whole_pair_mask_coverage_and_best_row_counts():
         require_balanced_labels=True,
     )
     assert (summary["n_analyses_total"], summary["n_analyses_kept"]) == (3, 2)
+    assert summary["scopes_searched"] == "EC_baseline"
     assert summary["highest_auc"] == pytest.approx(0.75)
     assert (summary["n_pos_best"], summary["n_neg_best"], summary["n_children_best"]) == (2, 2, 4)
 
@@ -257,44 +262,106 @@ def test_s1_all_nan_proba2_unbalanced_matched_and_within_child():
 
 
 @pytest.mark.unit
-def test_medication_inputs_cli_produces_all_three_parquets(tmp_path, request):
+def test_chance_tables_sharded_merge_and_missing_shard(tmp_path, request):
     cfg_root = request.config.rootpath / "configs"
-    s_cfg = yaml.safe_load((cfg_root / "analyses/decoding/summary.yaml").read_text())
+    s_cfg = yaml.safe_load((cfg_root / "analyses/decoding/summary.yaml").read_text()) | {
+        "query": "status == 'success' and cohort.str.match('^mph_')",
+        "cross_scope_cohorts": ["mph_01_all_subjects_total"],
+        "n_shuffles": 20,
+        "ba_n_bootstrap": 5,
+    }
     s_cfg_p = tmp_path / "summary.yaml"
-    s_cfg_p.write_text(yaml.safe_dump(s_cfg | {"n_shuffles": 20, "ba_n_bootstrap": 5}), "utf-8")
+    s_cfg_p.write_text(yaml.safe_dump(s_cfg), "utf-8")
 
-    f0 = {**_META, "status": "success", "cohort": "mph_01_all_subjects_total", "matched": True}
-    f0 |= {"target": "med_adhd_vs_ctrl", "analysis_mode": "flat", "unit_name": "all"}
-    scopes = ("EC_baseline", "EO_baseline", "pooled")
-    fits = [f0 | dict(fit=f"f_{sc}", scope=sc) for sc in scopes]
-    preds = []
-    for sc in scopes:
-        for p in range(6):
-            if sc == "EO_baseline":
-                vals = ((0, "n", 0.9, 0.1), (1, "p", 0.1, 0.9))
-            else:
-                # Weak separation in EC/pooled so EO_baseline wins cross-scope
-                vals = (
-                    (0, "n", 0.4 if p < 2 else 0.7, 0.6 if p < 2 else 0.3),
-                    (1, "p", 0.6 if p < 2 else 0.3, 0.4 if p < 2 else 0.7),
+    scopes, preds_dir, fits = ("EC_baseline", "EO_baseline", "pooled"), tmp_path / "predictions", []
+    preds_dir.mkdir()
+    p_cols = "fit Model Group Group_id inference_unit y_true y_proba_0 y_proba_1".split()
+    for coh in ("mph_01_all_subjects_total", "mph_05_extra_total"):
+        f0 = _META | dict(status="success", cohort=coh, matched=True, target="med_adhd_vs_ctrl")
+        f0 |= dict(analysis_mode="flat", unit_name="all")
+        for sc in scopes:
+            fk = f"base__matched__{coh}__run__f_{sc}"
+            fits.append(f0 | {"fit": fk, "scope": sc})
+            rows = [
+                [fk, "logreg", f"g{p}", f"{t}{p}", f"{t}{p}", y, p0, p1]
+                for p in range(6)
+                for hi in (sc == "EO_baseline" or p >= 2,)
+                for y, t, p0, p1 in (
+                    (0, "n", 0.9 if hi else 0.4, 0.1 if hi else 0.6),
+                    (1, "p", 0.1 if hi else 0.6, 0.9 if hi else 0.4),
                 )
-            for y, tag, p0, p1 in vals:
-                preds.append([f"f_{sc}", "logreg", f"g{p}", f"{tag}{p}", y, p0, p1])
-    fits_p, preds_p, out = tmp_path / "fits.parquet", tmp_path / "preds.parquet", tmp_path / "d"
+            ]
+            pd.DataFrame(rows, columns=p_cols).to_parquet(
+                preds_dir / f"{coh}__med_adhd_vs_ctrl__matched__{sc}__descriptors.parquet",
+                index=False,
+            )
+    fits_p, shards, out = tmp_path / "fits.parquet", tmp_path / "shards", tmp_path / "merged"
     pd.DataFrame(fits).to_parquet(fits_p, index=False)
-    p_cols = "fit Model Group Group_id y_true y_proba_0 y_proba_1".split()
-    pd.DataFrame(preds, columns=p_cols).to_parquet(preds_p, index=False)
-    cross_p = summary_cli_main(
+    for sh in (0, 1):
+        summary_cli_main(
+            [
+                "chance-tables",
+                *("--config", str(s_cfg_p), "--fits-parquet", str(fits_p)),
+                *("--predictions-dir", str(preds_dir), "--output-dir", str(shards)),
+                *("--shard-idx", str(sh), "--n-shards", "2"),
+            ]
+        )
+    pd.DataFrame([{"cohort": "stale"}]).to_parquet(shards / "analysis_summaries_shard_9.parquet")
+    merge_argv = [
+        "merge",
+        *("--config", str(s_cfg_p), "--shards-dir", str(shards)),
+        *("--output-dir", str(out), "--n-shards", "2"),
+    ]
+    df_cr = pd.read_parquet(summary_cli_main(merge_argv))
+    assert len(pd.read_parquet(out / "analysis_summaries.parquet")) == 6
+    assert len(pd.read_parquet(out / "chance_summary.parquet")) == 3
+    assert len(df_cr) == 1 and df_cr["best_scope"].iat[0] == "EO_baseline"
+    assert df_cr["scopes_searched"].iat[0] == "EC_baseline,EO_baseline,pooled"
+    assert (df_cr["n_analyses_best_scope"].iat[0], df_cr["n_analyses_kept_total"].iat[0]) == (1, 3)
+
+    (shards / "chance_summary_shard_1.parquet").unlink()
+    with pytest.raises(FileNotFoundError):
+        summary_cli_main(merge_argv)
+    cell = dict(cohort="missing", target="med_adhd_vs_ctrl", matched=True, scope="EC_baseline")
+    with pytest.raises(FileNotFoundError):
+        load_cell_predictions(preds_dir, kind="descriptors", **cell)
+
+
+@pytest.mark.unit
+def test_build_histogram_data_uses_search_variant_all():
+    y, cid = np.array([0, 1, 0, 1, 0, 1], np.int8), np.arange(6, dtype=np.int64)
+    scores = xr.DataArray(
+        np.array([[0.2, 0.8, 0.3, 0.7, 0.4, 0.9]]),
+        dims=("analysis", "child"),
+        coords={"y": ("child", y), "child_id": ("child", cid)},
+    )
+    meta = pd.DataFrame([_META | {"matched": False, "analysis_mode": "flat", "unit_name": "all"}])
+    key = "base|epoch|flat|all|baseline|all_dimensions|logreg"
+    row = _META | {"matched": False, "above_chance": True, "best_analysis": key}
+    chance = pd.DataFrame(
         [
-            "medication-inputs",
-            *("--config", str(s_cfg_p), "--fits-parquet", str(fits_p)),
-            *("--predictions-parquet", str(preds_p), "--output-dir", str(out)),
-            *("--winners-config", str(cfg_root / "reports/medication_winners_table.yaml")),
-            *("--checks-config", str(cfg_root / "reports/medication_checks_figure.yaml")),
+            row | {"search_variant": "base", "highest_auc": 0.99},
+            row | {"search_variant": "all", "highest_auc": 0.80},
         ]
     )
-    assert len(pd.read_parquet(out / "medication_analysis_summaries.parquet")) == 3
-    assert len(pd.read_parquet(out / "medication_chance_summary.parquet")) == 3
-    df_cr = pd.read_parquet(cross_p)
-    assert len(df_cr) == 1 and df_cr["scope"].iat[0] == "best"
-    assert df_cr["best_scope"].iat[0] == "EO_baseline"
+    out = build_histogram_data(
+        {("c1", "t1", False, "EC_baseline"): (scores, meta)},
+        chance,
+        [{"group_key": "g1", "cohort": "c1", "target": "t1"}],
+    )
+    assert out["g1"]["auc"] == pytest.approx(1.0) and out["g1"]["scope"] == "EC_baseline"
+
+
+@pytest.mark.unit
+def test_count_qc_descriptor_features_prunes_high_missingness(tmp_path, request):
+    cls_cfg = yaml.safe_load(
+        (request.config.rootpath / "configs/analyses/decoding/classical.yaml").read_text()
+    )
+    fcols = ["band_abs_alpha_ch-Fz", "band_abs_beta_ch-Fz", "band_abs_theta_ch-Fz"]
+    x = np.linspace(1.0, 2.0, 10)
+    cols = dict(subject=[f"sub-{i:04d}" for i in range(10)], session="01", condition="EC_baseline")
+    cols |= {"location_statistic": "mean", fcols[0]: x, fcols[1]: x + 1.0}
+    cols[fcols[2]] = [np.nan, np.nan, np.nan, *x[:7]]
+    fp = tmp_path / "rec.parquet"
+    save_descriptor_table(pd.DataFrame(cols), fp, feature_columns=fcols)
+    assert count_qc_descriptor_features(fp, classical_config=cls_cfg) == 2

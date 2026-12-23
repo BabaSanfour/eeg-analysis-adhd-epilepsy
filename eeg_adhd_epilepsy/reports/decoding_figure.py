@@ -112,7 +112,7 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
     num_fmt, max_dropped = str(outputs["numbers_format"]), int(outputs["max_dropped_rows"])
     labels = config["labels"]
     rows: list[dict[str, Any]] = []
-    cloud_specs: list[tuple[str, list[str], str, Any, tuple[str, ...], Any]] = []
+    cloud_specs: list[tuple[str, str, Any]] = []
 
     for pcfg in config["panels"]:
         pid, ptype = str(pcfg["id"]), str(pcfg["type"])
@@ -187,22 +187,16 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                     {"panel": pid, "subpanel": f"{pid}{i + 1}", **clean, "source_file": src}
                 )
         elif ptype == "cloud":
-            targets, kind = [str(t) for t in pcfg["targets"]], str(pcfg["kind"])
+            query = str(pcfg["query"])
             if num_fmt == "cloud_summary":
-                pfxs = tuple(str(p) for p in pcfg["cohort_prefixes"])
-                cloud_specs.append(
-                    (pid, targets, kind, pcfg["null_curve_key"], pfxs, pcfg["min_children"])
-                )
+                cloud_specs.append((pid, query, pcfg["null_curve_key"]))
             else:
                 src = "; ".join(map(str, paths["analysis_summaries"]))
                 ck = pcfg["null_curve_key"]
                 curve = tables["null_curves"][str(ck)] if ck is not None else None
-                sub, _, _ = select_cloud_rows(
+                sub, _ = select_cloud_rows(
                     tables["analysis_summaries"],
-                    targets=targets,
-                    kind=kind,
-                    cohort_prefixes=pcfg["cohort_prefixes"],
-                    min_children=pcfg["min_children"],
+                    query=query,
                     max_dropped_rows=int(pcfg["max_dropped_rows"]),
                     curve=curve,
                     label=f"Cloud panel {pid!r}",
@@ -221,26 +215,16 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                     )
 
     cloud_specs.extend(
-        (
-            str(ref["id"]),
-            [str(t) for t in ref["targets"]],
-            str(ref["kind"]),
-            ref["null_curve_key"],
-            tuple(str(p) for p in ref["cohort_prefixes"]),
-            ref["min_children"],
-        )
+        (str(ref["id"]), str(ref["query"]), ref["null_curve_key"])
         for ref in outputs["reference_clouds"]
     )
     if cloud_specs:
         df, src = tables["analysis_summaries"], "; ".join(map(str, paths["analysis_summaries"]))
-        for pid, targets, kind, ck, pfxs, min_c in cloud_specs:
+        for pid, query, ck in cloud_specs:
             curve = tables["null_curves"][str(ck)] if ck is not None else None
-            sub, n_drop, n_lt = select_cloud_rows(
+            sub, n_drop = select_cloud_rows(
                 df,
-                targets=targets,
-                kind=kind,
-                cohort_prefixes=pfxs,
-                min_children=min_c,
+                query=query,
                 max_dropped_rows=max_dropped,
                 curve=curve,
                 label=f"Cloud summary {pid!r}",
@@ -249,12 +233,11 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
             n_tot = len(sub)
             n_a, n_b, n_i = (int(np.sum(pos == k)) for k in ("above", "below", "inside"))
             p_a, p_b, p_i = (round(100.0 * c / n_tot, 4) for c in (n_a, n_b, n_i))
-            tgt_lbl = targets[0] if len(targets) == 1 else ",".join(targets)
             rec = {
                 "panel": pid,
                 "row_type": "cloud_summary",
-                "target": tgt_lbl,
-                "kind": kind,
+                "target": ",".join(dict.fromkeys(sub["target"].astype(str))),
+                "kind": str(sub["kind"].iat[0]),
                 "n_cohorts": int(sub["cohort"].nunique()),
                 "n_analyses_kept": n_tot,
                 "n_dropped_rows": n_drop,
@@ -270,8 +253,6 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                 "chance_curve_used": "analytic_binary" if curve is None else str(curve["kind"]),
                 "source_file": src,
             }
-            if min_c is not None:
-                rec["n_analyses_dropped_lt_min"] = n_lt
             rows.append(rec)
     return pd.DataFrame(rows)
 
