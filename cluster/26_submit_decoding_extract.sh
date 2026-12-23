@@ -10,7 +10,7 @@ PROJECT_ROOT=${PROJECT_ROOT:-$PWD}
 source "$PROJECT_ROOT/cluster/env.sh"
 
 # Extract fits.parquet and per-cell predictions/<cell>.parquet from completed decoding sweeps.
-# Override RESULTS_ROOT, OUTPUT_DIR, CONFIG_PATH, SELECTION_CONFIG, or filter vars after `--`.
+# Override RESULTS_ROOT, OUTPUT_DIR, CONFIG_PATH, or SELECTION_CONFIG after `--`.
 CONFIG_PATH=${CONFIG_PATH:-$PROJECT_ROOT/configs/analyses/decoding/extract.yaml}
 OUTPUT_DIR=${OUTPUT_DIR:-$RESULTS_ROOT/decoding_extract}
 
@@ -26,36 +26,6 @@ EXTRA_ARGS=()
 if [ -n "${SELECTION_CONFIG:-}" ]; then
     require_file "$SELECTION_CONFIG"
     EXTRA_ARGS+=(--selection-config "$SELECTION_CONFIG")
-fi
-if [ -n "${VARIANTS:-}" ]; then
-    read -r -a _vals <<< "$VARIANTS"
-    EXTRA_ARGS+=(--variant "${_vals[@]}")
-fi
-if [ -n "${VARIANT_DIRS:-}" ]; then
-    read -r -a _vals <<< "$VARIANT_DIRS"
-    for _spec in "${_vals[@]}"; do
-        EXTRA_ARGS+=(--variant-dir "$_spec")
-    done
-fi
-if [ -n "${COHORTS:-}" ]; then
-    read -r -a _vals <<< "$COHORTS"
-    EXTRA_ARGS+=(--cohort "${_vals[@]}")
-fi
-if [ -n "${COHORT_PREFIXES:-}" ]; then
-    read -r -a _vals <<< "$COHORT_PREFIXES"
-    EXTRA_ARGS+=(--cohort-prefix "${_vals[@]}")
-fi
-if [ -n "${TARGETS:-}" ]; then
-    read -r -a _vals <<< "$TARGETS"
-    EXTRA_ARGS+=(--target "${_vals[@]}")
-fi
-if [ -n "${SCOPES:-}" ]; then
-    read -r -a _vals <<< "$SCOPES"
-    EXTRA_ARGS+=(--scope "${_vals[@]}")
-fi
-if [ -n "${KINDS:-}" ]; then
-    read -r -a _vals <<< "$KINDS"
-    EXTRA_ARGS+=(--kind "${_vals[@]}")
 fi
 
 echo "Config: $CONFIG_PATH  Results: $RESULTS_ROOT  Output: $OUTPUT_DIR"

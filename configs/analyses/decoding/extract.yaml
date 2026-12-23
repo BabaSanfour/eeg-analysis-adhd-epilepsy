@@ -7,14 +7,12 @@ variants:
   base_30hz: decoding_base_30hz
   baserejected_30hz: decoding_baserejected_30hz
 
-# Run kinds to extract (matched against <kind>_cfg-* directories under each cohort).
-kinds:
-  - descriptors
-  - metadata
-
 # Within-child paired targets that keep one prediction row per child and class (eye state).
 within_child_targets:
   - condition_separation
 
-# Optional default selection dict (same keys as select_decoding_analyses); empty = all runs.
-selection: {}
+# Selection dict (same keys as select_decoding_analyses); omit a key or set null for no filter.
+selection:
+  kinds:
+    - descriptors
+    - metadata

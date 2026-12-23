@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -11,15 +12,13 @@ import numpy as np
 import pandas as pd
 from coco_pipe.decoding import proba_columns, read_sweep
 
-from eeg_adhd_epilepsy.analysis.utils.ensemble import (
-    active_proba_columns,
-    child_unit_predictions,
-)
+from eeg_adhd_epilepsy.analysis.utils.ensemble import active_proba_columns, child_unit_predictions
 from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = [
+    "DEFAULT_KINDS",
     "FIT_COLUMNS",
     "PREDICTION_BASE_COLUMNS",
     "PREDICTIONS_DIRNAME",
@@ -33,59 +32,35 @@ __all__ = [
 ]
 
 PREDICTIONS_DIRNAME = "predictions"
-
+DEFAULT_KINDS: tuple[str, ...] = ("descriptors", "metadata")
 FIT_INT_COLUMNS: tuple[str, ...] = ("n_samples", "n_groups")
-FIT_FLOAT_COLUMNS: tuple[str, ...] = (
-    "roc_auc_mean",
-    "roc_auc_std",
-    "balanced_accuracy_mean",
-    "balanced_accuracy_std",
-    "accuracy_mean",
-    "p_value",
+FIT_FLOAT_COLUMNS: tuple[str, ...] = tuple(
+    "roc_auc_mean roc_auc_std balanced_accuracy_mean balanced_accuracy_std"
+    " accuracy_mean p_value".split()
 )
 FIT_COLUMNS: tuple[str, ...] = (
-    "fit",
-    "variant",
-    "matched",
-    "cohort",
-    "kind",
-    "representation",
-    "run",
-    "scope",
-    "target",
-    "analysis_mode",
-    "unit_name",
-    "family",
-    "subfamily",
-    "selection_mode",
-    "reduction_mode",
-    "primary",
-    "model",
-    "status",
-    "reason",
+    *"fit variant matched cohort kind representation run scope target analysis_mode unit_name"
+    " family subfamily selection_mode reduction_mode primary model status reason".split(),
     *FIT_INT_COLUMNS,
     *FIT_FLOAT_COLUMNS,
 )
-PREDICTION_STRING_COLUMNS: tuple[str, ...] = (
-    "fit",
-    "Model",
-    "Group",
-    "Group_id",
-    "inference_unit",
-)
+PREDICTION_STRING_COLUMNS: tuple[str, ...] = ("fit", "Model", "Group", "Group_id", "inference_unit")
 PREDICTION_BASE_COLUMNS: tuple[str, ...] = (*PREDICTION_STRING_COLUMNS, "y_true")
 
 _EXACT_SELECTION_MAP: dict[str, str] = {
-    "variants": "variant",
-    "cohorts": "cohort",
-    "targets": "target",
-    "scopes": "scope",
-    "kinds": "kind",
-    "representations": "representation",
-    "analysis_modes": "analysis_mode",
-    "selection_modes": "selection_mode",
-    "reduction_modes": "reduction_mode",
-    "models": "model",
+    f"{col}s": col
+    for col in (
+        "variant",
+        "cohort",
+        "target",
+        "scope",
+        "kind",
+        "representation",
+        "analysis_mode",
+        "selection_mode",
+        "reduction_mode",
+        "model",
+    )
 }
 _COHORT_PATTERN_KEYS = frozenset(
     {"cohort_prefixes", "cohort_suffixes", "cohort_substrings", "exclude_substrings"}
@@ -111,13 +86,7 @@ def prediction_cell_filename(
 
 
 def prediction_cell_path(
-    predictions_dir: Path,
-    *,
-    cohort: str,
-    target: str,
-    matched: bool,
-    scope: str,
-    kind: str,
+    predictions_dir: Path, *, cohort: str, target: str, matched: bool, scope: str, kind: str
 ) -> Path:
     """Return the path of one cell parquet inside ``predictions_dir``."""
     return Path(predictions_dir) / prediction_cell_filename(
@@ -128,18 +97,36 @@ def prediction_cell_path(
 def _validate_selection(selection: Mapping[str, Any] | None) -> dict[str, Any]:
     if not selection:
         return {}
-    unknown = set(selection) - SELECTION_KEYS
-    if unknown:
+    if unknown := set(selection) - SELECTION_KEYS:
         raise ValueError(
             f"Unknown selection key(s) {sorted(unknown)}; allowed: {sorted(SELECTION_KEYS)}."
         )
-    return dict(selection)
+    spec: dict[str, Any] = {}
+    for key, val in selection.items():
+        if val is None:
+            continue
+        if key == "min_children":
+            if isinstance(val, bool):
+                raise ValueError("Selection key 'min_children' must be an integer, not bool.")
+            spec[key] = int(val)
+            continue
+        if key == "matched" and isinstance(val, bool):
+            items: list[Any] = [val]
+        elif isinstance(val, str):
+            items = [val] if val else []
+        elif isinstance(val, Collection):
+            items = list(val)
+        else:
+            raise ValueError(f"Invalid value for selection key {key!r}: {val!r}.")
+        if not items:
+            raise ValueError(
+                f"Selection key {key!r} must not be empty; omit it or set null to leave unfiltered."
+            )
+        spec[key] = [bool(v) for v in items] if key == "matched" else [str(v) for v in items]
+    return spec
 
 
-def select_decoding_analyses(
-    df: pd.DataFrame,
-    selection: Mapping[str, Any] | None,
-) -> pd.DataFrame:
+def select_decoding_analyses(df: pd.DataFrame, selection: Mapping[str, Any] | None) -> pd.DataFrame:
     """Filter a decoding fits or summaries DataFrame using one YAML selection dict."""
     spec = _validate_selection(selection)
     if not spec or df.empty:
@@ -147,46 +134,35 @@ def select_decoding_analyses(
 
     mask = pd.Series(True, index=df.index, dtype=bool)
     for key, col in _EXACT_SELECTION_MAP.items():
-        vals = spec.get(key)
-        if vals is None or (isinstance(vals, Sequence) and not isinstance(vals, str) and not vals):
-            continue
-        if col not in df.columns:
-            raise KeyError(f"Selection key {key!r} requires column {col!r}.")
-        allowed = {str(vals)} if isinstance(vals, str) else {str(v) for v in vals}
-        mask &= df[col].astype(str).isin(allowed)
+        if (vals := spec.get(key)) is not None:
+            if col not in df.columns:
+                raise KeyError(f"Selection key {key!r} requires column {col!r}.")
+            mask &= df[col].astype(str).isin(set(vals))
 
-    if any(spec.get(k) for k in _COHORT_PATTERN_KEYS):
+    if any(k in spec for k in _COHORT_PATTERN_KEYS):
         if "cohort" not in df.columns:
             raise KeyError("Cohort pattern selection requires column 'cohort'.")
         cohorts = df["cohort"].astype(str)
         if prefixes := spec.get("cohort_prefixes"):
-            mask &= cohorts.str.startswith(tuple(map(str, prefixes)))
+            mask &= cohorts.str.startswith(tuple(prefixes))
         if suffixes := spec.get("cohort_suffixes"):
-            mask &= cohorts.str.endswith(tuple(map(str, suffixes)))
+            mask &= cohorts.str.endswith(tuple(suffixes))
         if substrings := spec.get("cohort_substrings"):
-            sub_m = pd.Series(False, index=df.index, dtype=bool)
-            for token in substrings:
-                sub_m |= cohorts.str.contains(str(token), regex=False)
-            mask &= sub_m
-        if excludes := spec.get("exclude_substrings"):
-            for token in excludes:
-                mask &= ~cohorts.str.contains(str(token), regex=False)
+            mask &= pd.concat(
+                [cohorts.str.contains(tok, regex=False) for tok in substrings], axis=1
+            ).any(axis=1)
+        for tok in spec.get("exclude_substrings", ()):
+            mask &= ~cohorts.str.contains(tok, regex=False)
 
-    matched_val = spec.get("matched")
-    if matched_val is not None:
+    if (matched_vals := spec.get("matched")) is not None:
         if "matched" not in df.columns:
             raise KeyError("Selection key 'matched' requires column 'matched'.")
-        allowed_m = (
-            {bool(matched_val)} if isinstance(matched_val, bool) else {bool(v) for v in matched_val}
-        )
-        if allowed_m:
-            mask &= df["matched"].astype(bool).isin(allowed_m)
+        mask &= df["matched"].astype(bool).isin(set(matched_vals))
 
-    min_ch = spec.get("min_children")
-    if min_ch is not None:
+    if (min_ch := spec.get("min_children")) is not None:
         if "n_children" not in df.columns:
             raise KeyError("Selection key 'min_children' requires column 'n_children'.")
-        mask &= pd.to_numeric(df["n_children"], errors="coerce") >= int(min_ch)
+        mask &= pd.to_numeric(df["n_children"], errors="coerce") >= min_ch
 
     return df.loc[mask]
 
@@ -227,7 +203,7 @@ def _resolve_child_ids(
     valid_children: set[str],
     run_dir: Path,
 ) -> pd.Series:
-    candidates = (
+    cands = (
         ("Group_id", "group_id", "Subject")
         if matched
         else (
@@ -237,7 +213,7 @@ def _resolve_child_ids(
             "Group",
         )
     )
-    col = next((c for c in candidates if c in preds.columns and preds[c].notna().any()), None)
+    col = next((c for c in cands if c in preds.columns and preds[c].notna().any()), None)
     if col is None:
         raise ValueError(f"No child ID column found in {run_dir / 'predictions.parquet'}.")
     raw = preds[col]
@@ -247,18 +223,15 @@ def _resolve_child_ids(
     unknown: list[str] = []
     for val in pd.unique(raw):
         text = _clean_id(val)
-        if not text:
-            unknown.append(repr(val))
-        elif col == "Subject" or text.startswith("sub-"):
-            key = f"sub-{bids_subject(text)}"
-            if key in sub_to_child:
-                mapping[val] = sub_to_child[key]
-            else:
-                unknown.append(text)
-        elif text in valid_children:
-            mapping[val] = text
+        cid = (
+            sub_to_child.get(f"sub-{bids_subject(text)}")
+            if text and (col == "Subject" or text.startswith("sub-"))
+            else (text if text in valid_children else None)
+        )
+        if cid is not None:
+            mapping[val] = cid
         else:
-            unknown.append(text)
+            unknown.append(text or repr(val))
     if unknown:
         raise ValueError(
             f"Unknown child ID(s) not in participants.tsv patient_group_id "
@@ -269,8 +242,7 @@ def _resolve_child_ids(
 
 def _resolve_pair_values(preds: pd.DataFrame, *, run_dir: Path) -> pd.Series:
     pair_col = next(
-        (c for c in ("match_pair", "Group") if c in preds.columns and preds[c].notna().any()),
-        None,
+        (c for c in ("match_pair", "Group") if c in preds.columns and preds[c].notna().any()), None
     )
     if pair_col is None:
         raise ValueError(f"Matched run {run_dir} is missing a pair column ('match_pair'/'Group').")
@@ -298,9 +270,8 @@ def _normalize_fit_frame(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _normalize_prediction_frame(frame: pd.DataFrame) -> pd.DataFrame:
-    ordered = [*PREDICTION_BASE_COLUMNS, *proba_columns(frame.columns)]
     out = pd.DataFrame(index=frame.index)
-    for col in ordered:
+    for col in (*PREDICTION_BASE_COLUMNS, *proba_columns(frame.columns)):
         series = frame[col] if col in frame.columns else pd.Series(np.nan, index=frame.index)
         if col in PREDICTION_STRING_COLUMNS:
             out[col] = series.astype("string")
@@ -317,11 +288,9 @@ def _resolve_variant_roots(
     results_root: Path | None,
     selected_variants: Sequence[str] | None,
 ) -> dict[str, Path]:
-    wanted = {str(v) for v in selected_variants} if selected_variants else None
-    if wanted is not None:
-        unknown = wanted - {str(k) for k in variants}
-        if unknown:
-            raise ValueError(f"Unknown variant(s) {sorted(unknown)}.")
+    wanted = set(selected_variants) if selected_variants is not None else None
+    if wanted is not None and (unknown := wanted - {str(k) for k in variants}):
+        raise ValueError(f"Unknown variant(s) {sorted(unknown)}.")
     resolved: dict[str, Path] = {}
     for name, folder in variants.items():
         vname = str(name)
@@ -338,31 +307,23 @@ def _resolve_variant_roots(
 
 
 def _discover_run_dirs(
-    variant_roots: Mapping[str, Path],
-    *,
-    kinds: Sequence[str],
-    dir_selection: Mapping[str, Any],
+    variant_roots: Mapping[str, Path], *, kinds: Sequence[str], dir_selection: Mapping[str, Any]
 ) -> dict[tuple[str, bool], list[tuple[str, str, Path]]]:
-    """Return ``(cohort, matched) -> [(variant, kind, run_dir), ...]`` filtered by selection."""
-    rows: list[dict[str, Any]] = []
-    for variant, root in variant_roots.items():
-        for cohort_dir in sorted(root.iterdir()):
-            if not cohort_dir.is_dir():
-                continue
-            is_matched = cohort_dir.name.endswith("_matched")
-            cohort = cohort_dir.name.removesuffix("_matched") if is_matched else cohort_dir.name
-            for kind in kinds:
-                for run_dir in sorted(cohort_dir.glob(f"{kind}_cfg-*")):
-                    if run_dir.is_dir():
-                        rows.append(
-                            {
-                                "variant": variant,
-                                "cohort": cohort,
-                                "matched": is_matched,
-                                "kind": kind,
-                                "run_dir": run_dir,
-                            }
-                        )
+    rows = [
+        {
+            "variant": variant,
+            "cohort": cdir.name.removesuffix("_matched"),
+            "matched": cdir.name.endswith("_matched"),
+            "kind": kind,
+            "run_dir": rdir,
+        }
+        for variant, root in variant_roots.items()
+        for cdir in sorted(root.iterdir())
+        if cdir.is_dir()
+        for kind in kinds
+        for rdir in sorted(cdir.glob(f"{kind}_cfg-*"))
+        if rdir.is_dir()
+    ]
     if not rows:
         return {}
     selected = select_decoding_analyses(pd.DataFrame(rows), dir_selection)
@@ -372,6 +333,58 @@ def _discover_run_dirs(
             (str(rec.variant), str(rec.kind), Path(rec.run_dir))
         )
     return dict(sorted(by_cohort.items()))
+
+
+def _load_verified_sweep(run_dir: Path) -> Any:
+    """Read a sweep and verify it is ``_SUCCESS`` or an accounted finalized ``_PARTIAL`` run."""
+    has_success = (run_dir / "_SUCCESS").is_file()
+    if not has_success and not (run_dir / "_PARTIAL").is_file():
+        raise RuntimeError(f"Run is missing _SUCCESS or _PARTIAL marker: {run_dir}")
+
+    summary: dict[str, Any] | None = None
+    if not has_success:
+        summary_path = run_dir / "runs" / "run_summary.json"
+        if not summary_path.is_file():
+            raise RuntimeError(f"Partial run is missing runs/run_summary.json: {run_dir}")
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        if not isinstance(summary, dict) or summary.get("status") != "PARTIAL":
+            raise RuntimeError(f"Partial run {run_dir} has invalid run_summary.json status.")
+
+    if not (run_dir / "predictions.parquet").is_file():
+        raise FileNotFoundError(f"Missing predictions file: {run_dir / 'predictions.parquet'}")
+
+    sweep = read_sweep(run_dir)
+    if has_success:
+        if sweep.status != "SUCCESS":
+            raise RuntimeError(f"Run {run_dir} has status {sweep.status!r}, expected 'SUCCESS'.")
+        return sweep
+
+    assert summary is not None
+    skipped = summary.get("skipped", [])
+    if sweep.status != "PARTIAL" or not isinstance(skipped, list):
+        raise RuntimeError(f"Partial run {run_dir} has invalid status or skipped list.")
+    statuses = (
+        sweep.results["status"].astype(str)
+        if "status" in sweep.results.columns
+        else pd.Series(dtype="string")
+    )
+    n_total, n_succ, n_fail = (
+        len(sweep.results),
+        int((statuses == "success").sum()),
+        int((statuses == "failed").sum()),
+    )
+    if (
+        summary.get("unit_total") != n_total
+        or summary.get("unit_success") != n_succ
+        or summary.get("unit_failed") != n_fail + len(skipped)
+    ):
+        raise RuntimeError(
+            f"Partial run {run_dir} failed run_summary.json accounting: "
+            f"summary=({summary.get('unit_total')}, {summary.get('unit_success')}, "
+            f"{summary.get('unit_failed')}) vs results=({n_total}, {n_succ}, "
+            f"failed={n_fail}, skipped={len(skipped)})."
+        )
+    return sweep
 
 
 def _extract_run_predictions(
@@ -386,8 +399,7 @@ def _extract_run_predictions(
     run_dir: Path,
 ) -> list[tuple[str, str, pd.DataFrame]]:
     """Aggregate one run's predictions per child/unit; returns ``(target, scope, frame)`` list."""
-    missing = {"fit", "Model", "y_true"} - set(raw_preds.columns)
-    if missing:
+    if missing := {"fit", "Model", "y_true"} - set(raw_preds.columns):
         raise ValueError(f"{run_dir / 'predictions.parquet'} is missing {sorted(missing)}.")
     if raw_preds["y_true"].isna().any():
         raise ValueError(f"Missing 'y_true' label(s) in {run_dir / 'predictions.parquet'}.")
@@ -442,8 +454,6 @@ def _extract_run_predictions(
             raise ValueError(
                 f"No non-null probability columns for ({raw_fit!r}, {model_name!r}) in {run_dir}."
             )
-        # Reuses coco-pipe's aggregate_predictions_for_inference via child_unit_predictions:
-        # averages windows in float64 per inference_unit and raises ValueError if y_true varies.
         units = child_unit_predictions(work)
         group_s = (
             units["unit_key"].map(unit_to_pair).astype(str)
@@ -452,8 +462,8 @@ def _extract_run_predictions(
         )
         frame = pd.DataFrame(
             {
-                "fit": np.full(len(units), raw_to_qualified[raw_fit], dtype=object),
-                "Model": np.full(len(units), model_name, dtype=object),
+                "fit": raw_to_qualified[raw_fit],
+                "Model": model_name,
                 "Group": group_s.to_numpy(dtype=object),
                 "Group_id": units["child"].astype(str).to_numpy(dtype=object),
                 "inference_unit": units["unit_key"].astype(str).to_numpy(dtype=object),
@@ -501,6 +511,36 @@ def _flush_cohort_predictions(
         )
 
 
+def _qualify_and_check_unique(
+    annotated: pd.DataFrame,
+    *,
+    variant: str,
+    matched: bool,
+    cohort: str,
+    run_name: str,
+    seen_fit_models: set[tuple[str, str]],
+) -> dict[str, str]:
+    raw_to_qualified: dict[str, str] = {}
+    raw_fits = annotated["fit"] if "fit" in annotated.columns else [pd.NA] * len(annotated)
+    models = annotated["model"] if "model" in annotated.columns else [pd.NA] * len(annotated)
+    qualified: list[Any] = []
+    for raw_fit, mod in zip(raw_fits, models, strict=True):
+        if pd.isna(raw_fit) or str(raw_fit).strip() == "":
+            qualified.append(pd.NA)
+            continue
+        rf = str(raw_fit)
+        qf = qualify_fit_name(variant=variant, matched=matched, cohort=cohort, run=run_name, fit=rf)
+        raw_to_qualified[rf] = qf
+        qualified.append(qf)
+        if not pd.isna(mod):
+            key = (qf, str(mod))
+            if key in seen_fit_models:
+                raise ValueError(f"Duplicate (fit, Model) pair: {key}")
+            seen_fit_models.add(key)
+    annotated["fit"] = qualified
+    return raw_to_qualified
+
+
 def extract_decoding_runs(
     *,
     variants: Mapping[str, str | Path],
@@ -508,24 +548,27 @@ def extract_decoding_runs(
     output_dir: Path,
     results_root: Path | None = None,
     selection: Mapping[str, Any] | None = None,
-    kinds: Sequence[str] = ("descriptors", "metadata"),
     within_child_targets: Collection[str] = ("condition_separation",),
 ) -> tuple[Path, Path]:
     """Extract ``fits.parquet`` and per-cell ``predictions/*.parquet`` from completed sweeps."""
     spec = _validate_selection(selection)
+    out = Path(output_dir).expanduser().resolve()
+    predictions_dir = out / PREDICTIONS_DIRNAME
+    if predictions_dir.exists() and any(predictions_dir.iterdir()):
+        raise FileExistsError(
+            f"Predictions directory already exists and is non-empty: {predictions_dir}"
+        )
+
     sub_to_child, valid_children = _participant_child_maps(Path(participants_tsv).expanduser())
     variant_roots = _resolve_variant_roots(
         variants, results_root=results_root, selected_variants=spec.get("variants")
     )
-    kind_list = list(dict.fromkeys(str(k) for k in (spec.get("kinds") or kinds)))
+    kind_list = list(dict.fromkeys(spec.get("kinds") or DEFAULT_KINDS))
     dir_spec = {k: v for k, v in spec.items() if k in _DIR_SELECTION_KEYS}
     row_spec = {k: v for k, v in spec.items() if k != "min_children"}
     within_child_set = {str(t) for t in within_child_targets}
 
-    out = Path(output_dir).expanduser().resolve()
-    predictions_dir = out / PREDICTIONS_DIRNAME
     predictions_dir.mkdir(parents=True, exist_ok=True)
-
     runs_by_cohort = _discover_run_dirs(variant_roots, kinds=kind_list, dir_selection=dir_spec)
     fit_frames: list[pd.DataFrame] = []
     seen_fit_models: set[tuple[str, str]] = set()
@@ -533,81 +576,45 @@ def extract_decoding_runs(
     for (cohort_name, is_matched), run_entries in runs_by_cohort.items():
         cell_frames: dict[tuple[str, str, str], list[pd.DataFrame]] = {}
         for variant_name, kind, run_dir in run_entries:
-            if not (run_dir / "_SUCCESS").is_file():
-                raise RuntimeError(f"Run is missing _SUCCESS marker: {run_dir}")
-            pred_path = run_dir / "predictions.parquet"
-            if not pred_path.is_file():
-                raise FileNotFoundError(f"Missing predictions file: {pred_path}")
-
-            sweep = read_sweep(run_dir)
-            if sweep.status != "SUCCESS":
-                raise RuntimeError(
-                    f"Run {run_dir} has status {sweep.status!r}, expected 'SUCCESS'."
-                )
+            sweep = _load_verified_sweep(run_dir)
             if sweep.results.empty:
                 continue
-
             cfg_path = run_dir / "config_used.yaml"
             if not cfg_path.is_file():
                 raise FileNotFoundError(f"Missing run config file: {cfg_path}")
             rep = str(load_yaml_config(cfg_path).get("representation", "recording"))
 
-            annotated = sweep.results.copy()
-            annotated["kind"] = kind
-            annotated["representation"] = rep
-            annotated["run"] = run_dir.name
-            annotated["variant"] = variant_name
-            annotated["matched"] = is_matched
-            annotated["cohort"] = cohort_name
-            annotated = select_decoding_analyses(annotated, row_spec)
+            annotated = select_decoding_analyses(
+                sweep.results.assign(
+                    kind=kind,
+                    representation=rep,
+                    run=run_dir.name,
+                    variant=variant_name,
+                    matched=is_matched,
+                    cohort=cohort_name,
+                ),
+                row_spec,
+            )
             if annotated.empty:
                 continue
 
             succ = annotated.loc[annotated["status"].astype(str) == "success"]
-            if not succ.empty:
-                if (
-                    "fit" not in succ.columns
-                    or succ["fit"].isna().any()
-                    or succ["fit"].astype(str).str.strip().eq("").any()
+            for req_col in ("fit", "model"):
+                if not succ.empty and (
+                    req_col not in succ.columns
+                    or succ[req_col].isna().any()
+                    or succ[req_col].astype(str).str.strip().eq("").any()
                 ):
-                    raise ValueError(f"Successful fit row missing 'fit' in {run_dir}.")
-                if (
-                    "model" not in succ.columns
-                    or succ["model"].isna().any()
-                    or succ["model"].astype(str).str.strip().eq("").any()
-                ):
-                    raise ValueError(f"Successful fit row missing 'model' in {run_dir}.")
+                    raise ValueError(f"Successful fit row missing {req_col!r} in {run_dir}.")
 
-            raw_to_qualified: dict[str, str] = {}
-            qualified_col: list[Any] = []
-            raw_fits = annotated["fit"] if "fit" in annotated.columns else [pd.NA] * len(annotated)
-            for raw_fit in raw_fits:
-                if pd.isna(raw_fit) or str(raw_fit).strip() == "":
-                    qualified_col.append(pd.NA)
-                else:
-                    rf = str(raw_fit)
-                    qf = qualify_fit_name(
-                        variant=variant_name,
-                        matched=is_matched,
-                        cohort=cohort_name,
-                        run=run_dir.name,
-                        fit=rf,
-                    )
-                    raw_to_qualified[rf] = qf
-                    qualified_col.append(qf)
-            annotated["fit"] = qualified_col
-
-            models = (
-                annotated["model"] if "model" in annotated.columns else [pd.NA] * len(annotated)
+            raw_to_qualified = _qualify_and_check_unique(
+                annotated,
+                variant=variant_name,
+                matched=is_matched,
+                cohort=cohort_name,
+                run_name=run_dir.name,
+                seen_fit_models=seen_fit_models,
             )
-            for qf, mod in zip(annotated["fit"], models, strict=True):
-                if pd.isna(qf) or pd.isna(mod):
-                    continue
-                key = (str(qf), str(mod))
-                if key in seen_fit_models:
-                    raise ValueError(f"Duplicate (fit, Model) pair: {key}")
-                seen_fit_models.add(key)
-
             fit_frames.append(_normalize_fit_frame(annotated))
             if not succ.empty:
                 raw_preds = sweep.predictions(succ)
@@ -643,18 +650,6 @@ def extract_decoding_runs(
     return fits_path, predictions_dir
 
 
-def _parse_variant_overrides(items: Sequence[str]) -> dict[str, Path]:
-    overrides: dict[str, Path] = {}
-    for item in items:
-        if "=" not in item:
-            raise ValueError(f"Expected VARIANT=PATH for --variant-dir, got {item!r}.")
-        name, path_str = (part.strip() for part in item.split("=", 1))
-        if not name or not path_str:
-            raise ValueError(f"Invalid --variant-dir specification: {item!r}.")
-        overrides[name] = Path(path_str)
-    return overrides
-
-
 def main(argv: Sequence[str] | None = None) -> tuple[Path, Path]:
     """CLI entry point for extracting ``fits.parquet`` and per-cell ``predictions/*.parquet``."""
     p = argparse.ArgumentParser(
@@ -667,46 +662,21 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path]:
         "--results-root", type=Path, default=None, help="Base dir for relative variants."
     )
     p.add_argument("--selection-config", type=Path, default=None, help="Optional selection YAML.")
-    p.add_argument("--variant-dir", action="append", default=[], metavar="VARIANT=PATH")
-    p.add_argument("--variant", action="extend", nargs="+", default=None)
-    p.add_argument("--cohort", action="extend", nargs="+", default=None)
-    p.add_argument("--cohort-prefix", action="extend", nargs="+", default=None)
-    p.add_argument("--target", action="extend", nargs="+", default=None)
-    p.add_argument("--scope", action="extend", nargs="+", default=None)
-    p.add_argument("--kind", action="extend", nargs="+", default=None)
-    mg = p.add_mutually_exclusive_group()
-    mg.add_argument("--matched-only", action="store_true")
-    mg.add_argument("--unmatched-only", action="store_true")
     args = p.parse_args(argv)
 
     cfg = load_yaml_config(Path(args.config).expanduser().resolve())
-    variants = dict(cfg["variants"]) | _parse_variant_overrides(args.variant_dir)
+    if "kinds" in cfg:
+        raise ValueError("Specify 'kinds' inside 'selection' in the config, not at top level.")
     selection: dict[str, Any] = dict(cfg.get("selection") or {})
     if args.selection_config is not None:
-        selection.update(load_yaml_config(Path(args.selection_config).expanduser().resolve()))
-    for cli_attr, sel_key in (
-        ("variant", "variants"),
-        ("cohort", "cohorts"),
-        ("cohort_prefix", "cohort_prefixes"),
-        ("target", "targets"),
-        ("scope", "scopes"),
-        ("kind", "kinds"),
-    ):
-        val = getattr(args, cli_attr)
-        if val is not None:
-            selection[sel_key] = val
-    if args.matched_only:
-        selection["matched"] = True
-    elif args.unmatched_only:
-        selection["matched"] = False
+        selection.update(load_yaml_config(Path(args.selection_config).expanduser().resolve()) or {})
 
     return extract_decoding_runs(
-        variants=variants,
+        variants=dict(cfg["variants"]),
         participants_tsv=args.participants_tsv,
         output_dir=args.output_dir,
         results_root=args.results_root,
         selection=selection,
-        kinds=cfg.get("kinds", ("descriptors", "metadata")),
         within_child_targets=cfg.get("within_child_targets", ("condition_separation",)),
     )
 
