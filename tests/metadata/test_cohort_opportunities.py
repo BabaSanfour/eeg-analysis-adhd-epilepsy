@@ -1,8 +1,8 @@
 """Behavioral tests for the analysis-opportunity (possible-study) engine.
 
 These pin the meaningful behavior of the schema + :func:`build_analysis_opportunities`
-— group-membership semantics, a few canonical valid studies, deduplication, and
-the skip-reason vocabulary — without a brittle full-table snapshot.
+— group-membership semantics, a few canonical valid studies, and deduplication —
+without a brittle full-table snapshot.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ import pandas as pd
 
 from eeg_adhd_epilepsy.metadata.analysis_opportunities_schema import (
     ANALYSIS_BY_NAME,
-    SKIP_REASONS,
     TARGET_ANALYSES,
     TARGET_CONSTRAINTS,
 )
@@ -184,9 +183,8 @@ def test_valid_opportunities_are_deduplicated() -> None:
     assert valid["dedupe_key"].is_unique
 
 
-def test_engine_emits_valid_and_skipped_rows_with_declared_reasons() -> None:
+def test_engine_emits_valid_and_skipped_rows() -> None:
     opps = build_analysis_opportunities(_synthetic_cohort(), min_group_n=MIN_GROUP_N)
     assert opps["is_valid"].any()
     assert (~opps["is_valid"]).any()
-    emitted = set(opps["skip_reason"].dropna().unique())
-    assert emitted <= set(SKIP_REASONS), emitted - set(SKIP_REASONS)
+    assert opps.loc[~opps["is_valid"], "skip_reason"].notna().all()

@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Sequence
 
 import numpy as np
-
-LOGGER = logging.getLogger(__name__)
 
 
 def select_n_components_dss(

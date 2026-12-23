@@ -20,16 +20,6 @@ def summarize_annotations(raw: mne.io.BaseRaw) -> dict[str, int]:
     return dict(Counter(raw.annotations.description))
 
 
-def compute_special_event_counts(raw: mne.io.BaseRaw) -> dict[str, int]:
-    """
-    Count occurrences of specific events of interest (e.g. eyes open/closed).
-    Logic derived from simplified BIDS annotations.
-    """
-    if raw.annotations is None:
-        return {}
-    return summarize_annotations(raw)
-
-
 def summarize_event_counts(
     raw: mne.io.BaseRaw,
     segments_df: pd.DataFrame,
@@ -127,14 +117,6 @@ class BlockWindow:
         if self.description.startswith("BLOCK_"):
             return self.description[6:]
         return self.description
-
-    @property
-    def family(self) -> str:
-        return parse_block_segment_type(self.name)[0]
-
-    @property
-    def eye_state(self) -> str:
-        return parse_block_segment_type(self.name)[1]
 
 
 def parse_block_segment_type(segment_type: str) -> tuple[str, str]:

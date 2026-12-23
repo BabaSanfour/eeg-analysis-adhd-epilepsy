@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from enum import StrEnum
 from pathlib import Path
@@ -16,9 +15,6 @@ from mne_bids import (
 )
 
 from eeg_adhd_epilepsy.utils.artifacts import write_text_atomic
-
-logger = logging.getLogger(__name__)
-
 
 _ALNUM_RE = re.compile(r"^[A-Za-z0-9]+$")
 

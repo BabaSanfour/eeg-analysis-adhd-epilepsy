@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
 import matplotlib
 import matplotlib.pyplot as plt
 from coco_pipe.viz import save_figure
-
-LOGGER = logging.getLogger(__name__)
 
 matplotlib.use("Agg")
 plt.style.use("seaborn-v0_8-whitegrid")

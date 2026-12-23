@@ -1,42 +1,3 @@
-import os
-
-# ---------------------------------------------------------------------------
-# Environment-based configuration
-# ---------------------------------------------------------------------------
-
-
-def _get_env_path(var_name: str, default: str | None = None) -> str:
-    """Return the path from an environment variable or a default value.
-
-    Args:
-        var_name: Name of the environment variable to read.
-        default: Default path to use if the environment variable is unset.
-
-    Returns:
-        The resolved path as a string.
-
-    Raises:
-        EnvironmentError: If the variable is not set and no default is provided.
-    """
-
-    value = os.environ.get(var_name, default)
-    if value is None:
-        raise OSError(f"Required environment variable '{var_name}' is not set.")
-    return value
-
-
-# Base directory for EEG data (default to repo-local ./data if unset)
-_default_data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-data_dir = _get_env_path("EEG_DATA_DIR", _default_data_dir)
-
-# Subdirectories with sensible defaults that can also be overridden
-results_dir = _get_env_path("EEG_RESULTS_DIR", os.path.join(data_dir, "results"))
-csv_dir = _get_env_path("EEG_CSV_DIR", os.path.join(data_dir, "csv"))
-bids_dir = _get_env_path("EEG_BIDS_DIR", os.path.join(data_dir, "BIDS"))
-derivatives_dir = _get_env_path("EEG_DERIVATIVES_DIR", os.path.join(data_dir, "derivatives"))
-
-source_dirs = {"control": "Controls", "patients": "patients"}
-
 import logging
 import re
 from pathlib import Path
@@ -189,21 +150,6 @@ SEGMENT_COLUMNS = [
     "freq_hz",
 ]
 
-CANONICAL_SEGMENT_TYPES = (
-    "RAW_baseline",
-    "EO_baseline",
-    "EC_baseline",
-    "HV_EO",
-    "HV_EC",
-    "HV_UNKNOWN",
-    "PostHV_EO",
-    "PostHV_EC",
-    "PostHV_UNKNOWN",
-    "PHOTO_EO",
-    "PHOTO_EC",
-    "PHOTO_UNKNOWN",
-)
-
 DEFAULT_ANALYSIS_CONDITIONS = (
     "EO_baseline",
     "EC_baseline",
@@ -215,8 +161,4 @@ DEFAULT_ANALYSIS_CONDITIONS = (
     "PHOTO_EC",
 )
 
-KNOWN_EVENT_LABELS = set(ANNOTATION_INTEREST_MAP.keys()) | set(CLINICAL_COMMENT_LABELS.keys())
-
-AGE_YEARS_PATTERN = re.compile(r"\b\d{1,2}\s*ans\b")
-DIGIT_PATTERN = re.compile(r"\d+")
 PHOTO_FREQ_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*hz", flags=re.IGNORECASE)

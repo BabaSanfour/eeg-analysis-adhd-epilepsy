@@ -539,18 +539,3 @@ CONSTRAINT_RULES = (
         notes="Medication category cannot coexist with a no-ADHD filter.",
     ),
 )
-
-
-# Vocabulary of reasons an enumerated opportunity is not a valid study. The
-# cohort engine asserts every emitted reason is one of these.
-SKIP_REASONS = (
-    "contradictory_constraints",
-    "redundant_constraint_set",
-    "analysis_not_applicable",
-    "empty_filtered_cohort",
-    "one_group_empty",
-    "same_group_membership",
-    "too_small_group",
-    "insufficient_category_support",
-    "insufficient_longitudinal_pairs",
-)

@@ -103,7 +103,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 # Module-level constants imported after conditional/setup code on purpose.
-"eeg_adhd_epilepsy/utils/constants.py" = ["E402"]
 "eeg_adhd_epilepsy/preproc/utils/ica.py" = ["E402"]
 
 [tool.ruff.format]

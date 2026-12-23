@@ -29,17 +29,3 @@ def compute_channel_amplitude_stats(
         "max": float(ptp.max()),
         "per_channel": ptp,
     }
-
-
-def compute_epoch_amplitude_stats(
-    epochs: mne.Epochs | None,
-    picks: list[str] | None = None,
-    units: str = "uV",
-) -> dict[str, float]:
-    """Peak-to-peak amplitude statistics across epochs."""
-    if epochs is None:
-        return {"mean_ptp_uv": float("nan"), "max_ptp_uv": float("nan")}
-    data = epochs.get_data(picks=picks, units=units)
-    ptp = np.ptp(data, axis=2)  # shape (n_epochs, n_channels)
-    ptp_epoch = ptp.mean(axis=1)
-    return {"mean_ptp_uv": float(np.nanmean(ptp_epoch)), "max_ptp_uv": float(np.nanmax(ptp_epoch))}

@@ -54,9 +54,6 @@ from eeg_adhd_epilepsy.reports.decoding import (
 from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
-LOGGER = logging.getLogger(__name__)
-
-
 # ---------------------------------------------------------------------------
 # Foundation unit construction
 # ---------------------------------------------------------------------------

@@ -7,8 +7,6 @@ and visualization helpers under a single importable namespace.
 __all__ = [
     "utils",
     "analysis",
-    "dl",
-    "ml",
     "viz",
 ]
 
