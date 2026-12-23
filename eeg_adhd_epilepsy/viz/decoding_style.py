@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
 __all__ = [
+    "AGE_COLORS",
     "COL_ADHD",
     "COL_BETWEEN_CURVES",
     "COL_CHANCE_CURVE",
@@ -32,6 +33,7 @@ __all__ = [
     "MM_PER_INCH",
     "PANEL_TITLE_PAD_PT",
     "PAPER_RC",
+    "SEX_COLORS",
     "SURFACE",
     "font_pt",
     "pub_style",
@@ -64,9 +66,13 @@ MEDICATION_COLORS = {
     "mph_vs_ldx": "#CC6677",
     "med_vs_unmed": COL_ADHD,
 }
+SEX_COLORS = {"girls": "#A23B2A", "boys": "#1B6B7C"}
+AGE_COLORS = {"age_5_8": "#7E57C2", "age_9_12": "#2D6A4F", "age_13_18": "#B06D3B"}
 _NAMED_COLORS = {
     **COMORBIDITY_COLORS,
     **MEDICATION_COLORS,
+    **SEX_COLORS,
+    **AGE_COLORS,
     "adhd": COL_ADHD,
     "non_adhd": COL_GREY,
     "comorbidity": COL_LIGHT_GREY,

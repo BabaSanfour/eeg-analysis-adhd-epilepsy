@@ -94,6 +94,7 @@ COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets 
 | 22 | `22_submit_medication_contrast.sh` | medication contrasts (unmedicated vs medicated ADHD against controls, normalisation axis, drugs) | array (per pooled family / stratum config × matching scheme) |
 | 25 | `25_submit_decoding_chance.sh` | empirical chance bands (1,000 diagnosis shuffles) and five-part fair scores on saved per-child score matrices | array (sharded across score matrices) |
 | 26 | `26_submit_decoding_extract.sh` | extract `fits.parquet` and per-cell `predictions/*.parquet` from completed decoding sweeps | single |
+| 27 | `27_submit_subgroup_transfer.sh` | subgroup transfer scoring and whole-pair AUC difference tests on winning all-children fits | single |
 
 Stages 01, 03, 04, 07 and 10 end by running the BIDS validator on the dataset they
 wrote (`validate_bids` in `env.sh`); the job fails when it reports an error. Each

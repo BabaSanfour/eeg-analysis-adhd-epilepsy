@@ -2,6 +2,10 @@
 table_type: "decoding_winners"
 parbox_width_mm: 18.0
 show_section_headers: true
+show_count_groups_in_section_header: true
+descriptor_wrap_min_len: null
+descriptor_wrap_width_mm: null
+subgroup_addlinespace_pt: 0.55
 paths: {labels: "decoding_labels.yaml", chance_summary: "derived/medication_cross_scope_chance.parquet", descriptors_yaml: "../descriptors.yaml", descriptor_catalog_table: "descriptor_catalog_table.yaml"}
 outputs: {output_dir: "tables", table_stem: "medication_winners_table"}
 

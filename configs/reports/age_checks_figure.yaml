@@ -1,0 +1,141 @@
+# Configuration for the supplementary age-group eye-state and cloud figure (eeg-decoding-figure).
+paths:
+  labels: "decoding_labels.yaml"
+  chance_summary: ["derived/age_chance_summary.parquet"]
+  analysis_summaries: ["derived/age_analysis_summaries.parquet"]
+
+figure:
+  width_mm: 170.0
+  height_mm: 246.5
+  pdf_dpi: 400
+  png_dpi: 300
+  min_font_pt: 7.0
+  fonts: {base: 7.0, label: 7.2, value: 7.2, subhead: 7.6, title: 8.5}
+  bottom_legend: null
+  cloud_legend:
+    box: [0.533824, 0.986, 0.156592, 0.043002]
+    top_labelspacing: 0.22
+    heading_y: 0.605
+    group_y: 0.480
+    group_ncol: 1
+    group_labelspacing: 0.18
+    group_columnspacing: 1.15
+    top_items:
+      - {kind: "dot", color: "cloud_inside", label: "Between the 95% chance curves"}
+      - {kind: "line", color: "slate", label: "95% chance curves"}
+      - {kind: "ring", color: "ink", label: "Highest AUC of each cell in a and b"}
+    group_heading: "Outside the 95% chance curves"
+    group_items:
+      - {color: "age_5_8", label: "5\u20138 years"}
+      - {color: "age_9_12", label: "9\u201312 years"}
+      - {color: "age_13_18", label: "13\u201318 years"}
+
+outputs:
+  output_dir: "figures"
+  figure_stem: "age_checks_summary"
+  numbers_csv: "figures/age_checks_summary_numbers.csv"
+  numbers_format: "cloud_summary"
+  max_dropped_rows: 0
+  reference_clouds: []
+
+_score_s4: &score_s4
+  type: "score"
+  title_pad: 3.0
+  title_left: 0.018
+  block_label_x: 0.018
+  scopes: ["EC_baseline", "EO_baseline", "pooled"]
+  scope_label_overrides: {}
+  show_scope_short: false
+  include_metadata: true
+  legend_not_above_chance: false
+  legend_marker_size: 3.4
+  legend_ncol: 4
+  legend_bbox_y: 0.95
+  legend_handlelength: 1.10
+  legend_handletextpad: 0.45
+  legend_columnspacing: 1.60
+  legend_group_rows: []
+  col_width_ratios: [1.42, 0.44, 1.44]
+  col_wspace: 0.03
+  scope_wspace: 0.055
+  header_hspace: 0.02
+  clamp_below_x: 0.50
+  color_dot_by_sig: true
+  xlim: [0.488, 0.916]
+  xticks: [0.5, 0.6, 0.7, 0.8, 0.9]
+  xticklabels: null
+  row_mark_labels: null
+  count_header: ""
+  chance_label: "Chance"
+  chance_y_offset: -9.8
+  xlabel: "AUC per child"
+  xlabel_pad: 1.0
+  variant: "all"
+
+panels:
+  - <<: *score_s4
+    id: "a"
+    title: "a   All medicated ADHD against non-ADHD children, by age group and eye state"
+    box: [0.124, 0.986, 0.981339, 0.480527]
+    header_ratio: 0.056
+    header_hspace: 0.04
+    blocks:
+      - {start: 0, end: 2, label: "All children", auc_header: "AUC", count_header: "ADHD /\nnon-ADHD"}
+      - {start: 3, end: 5, label: "Without autism", auc_header: null, count_header: null}
+      - {start: 6, end: 8, label: "With epilepsy", auc_header: null, count_header: null}
+      - {start: 9, end: 10, label: "Without epilepsy", auc_header: null, count_header: null}
+      - {start: 11, end: 12, label: "Neither epilepsy nor autism", auc_header: null, count_header: null}
+    rows:
+      - {label: "5\u20138 yr", cohort: "pooled_01_all_subjects_age_5-8", target: "med_adhd_vs_ctrl", color: "age_5_8", group_key: "all_age_5-8"}
+      - {label: "9\u201312 yr", cohort: "pooled_01_all_subjects_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "all_age_9-12"}
+      - {label: "13\u201318 yr", cohort: "pooled_01_all_subjects_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "all_age_13-18"}
+      - {label: "5\u20138 yr", cohort: "pooled_03_no_autism_age_5-8", target: "med_adhd_vs_ctrl", color: "age_5_8", group_key: "no_autism_age_5-8"}
+      - {label: "9\u201312 yr", cohort: "pooled_03_no_autism_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "no_autism_age_9-12"}
+      - {label: "13\u201318 yr", cohort: "pooled_03_no_autism_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "no_autism_age_13-18"}
+      - {label: "5\u20138 yr", cohort: "pooled_07_epilepsy_only_age_5-8", target: "med_adhd_vs_ctrl", color: "age_5_8", group_key: "with_epilepsy_age_5-8"}
+      - {label: "9\u201312 yr", cohort: "pooled_07_epilepsy_only_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "with_epilepsy_age_9-12"}
+      - {label: "13\u201318 yr", cohort: "pooled_07_epilepsy_only_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "with_epilepsy_age_13-18"}
+      - {label: "9\u201312 yr", cohort: "pooled_02_no_epilepsy_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "no_epilepsy_age_9-12"}
+      - {label: "13\u201318 yr", cohort: "pooled_02_no_epilepsy_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "no_epilepsy_age_13-18"}
+      - {label: "9\u201312 yr", cohort: "pooled_04_no_comorbidities_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "neither_age_9-12"}
+      - {label: "13\u201318 yr", cohort: "pooled_04_no_comorbidities_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "neither_age_13-18"}
+
+  - <<: *score_s4
+    id: "b"
+    title: "b   Each drug against non-ADHD children, by age group and eye state"
+    box: [0.124, 0.986, 0.428195, 0.214604]
+    header_ratio: 0.132
+    header_hspace: 0.08
+    blocks:
+      - {start: 0, end: 2, label: "MPH", auc_header: "AUC", count_header: "ADHD /\nnon-ADHD"}
+      - {start: 3, end: 4, label: "LDX", auc_header: null, count_header: null}
+    rows:
+      - {label: "5\u20138 yr", cohort: "mph_01_all_subjects_age_5-8", target: "med_adhd_vs_ctrl", color: "age_5_8", group_key: "mph_all_age_5-8"}
+      - {label: "9\u201312 yr", cohort: "mph_01_all_subjects_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "mph_all_age_9-12"}
+      - {label: "13\u201318 yr", cohort: "mph_01_all_subjects_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "mph_all_age_13-18"}
+      - {label: "9\u201312 yr", cohort: "lis_01_all_subjects_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "ldx_all_age_9-12"}
+      - {label: "13\u201318 yr", cohort: "lis_01_all_subjects_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "ldx_all_age_13-18"}
+
+  - id: "c"
+    type: "cloud"
+    title: "c   All analyses: age groups"
+    box: [0.072, 0.515000, 0.156592, 0.043002]
+    title_left: 0.018
+    title_pad: 7.5
+    query: "target == 'med_adhd_vs_ctrl' and kind == 'descriptors' and cohort.str.contains('_age_', regex=False) and not cohort.str.contains('9-18', regex=False) and n_children >= 12"
+    null_curve_key: null
+    peaks_from_panel: ["a", "b"]
+    include_unmatched_peaks: false
+    marker_size: 2.6
+    curve_points: 300
+    xlim: [11.0, 1004.64]
+    xticks: [20, 50, 100, 300, 900]
+    ylim: [0.15, 0.98]
+    yticks: [0.20, 0.35, 0.50, 0.65, 0.80, 0.95]
+    axis_label_role: "base"
+    show_ylabel: true
+    ylabel: "AUC per child"
+    xlabel: "Number of children (log scale)"
+    rng_seed: 20261216
+    max_dropped_rows: 0
+    cohort_groups: {"contains:_age_5-8": age_5_8, "contains:_age_9-12": age_9_12, "contains:_age_13-18": age_13_18}

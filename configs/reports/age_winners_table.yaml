@@ -1,0 +1,52 @@
+# Configuration for the age-group-stratified decoding winners CSV and LaTeX table (eeg-decoding-table).
+table_type: "decoding_winners"
+parbox_width_mm: 20.5
+show_section_headers: true
+show_count_groups_in_section_header: false
+descriptor_wrap_min_len: 42
+descriptor_wrap_width_mm: 39.0
+subgroup_addlinespace_pt: 0.35
+paths:
+  labels: "decoding_labels.yaml"
+  chance_summary: "derived/age_cross_scope_chance.parquet"
+  descriptors_yaml: "../descriptors.yaml"
+  descriptor_catalog_table: "descriptor_catalog_table.yaml"
+outputs:
+  output_dir: "tables"
+  table_stem: "age_winners_table"
+
+analyses:
+  - {series: "matched_eeg", matched: true, kind: "descriptors"}
+  - {series: "unmatched_eeg", matched: false, kind: "descriptors"}
+  - {series: "matching_variables_only", matched: false, kind: "metadata"}
+
+sections:
+  - title: "All medicated ADHD against non-ADHD children, by age group"
+    count_groups: "ADHD / non-ADHD"
+    target: "med_adhd_vs_ctrl"
+    scopes: ["best"]
+    groups:
+      - {label: "All children, 5\u20138 yr", tex_label: "All children, 5--8 yr", cohort: "pooled_01_all_subjects_age_5-8"}
+      - {label: "All children, 9\u201312 yr", tex_label: "All children, 9--12 yr", cohort: "pooled_01_all_subjects_age_9-12"}
+      - {label: "All children, 13\u201318 yr", tex_label: "All children, 13--18 yr", cohort: "pooled_01_all_subjects_age_13-18"}
+      - {label: "Without autism, 5\u20138 yr", tex_label: "Without autism, 5--8 yr", cohort: "pooled_03_no_autism_age_5-8"}
+      - {label: "Without autism, 9\u201312 yr", tex_label: "Without autism, 9--12 yr", cohort: "pooled_03_no_autism_age_9-12"}
+      - {label: "Without autism, 13\u201318 yr", tex_label: "Without autism, 13--18 yr", cohort: "pooled_03_no_autism_age_13-18"}
+      - {label: "With epilepsy, 5\u20138 yr", tex_label: "With epilepsy, 5--8 yr", cohort: "pooled_07_epilepsy_only_age_5-8"}
+      - {label: "With epilepsy, 9\u201312 yr", tex_label: "With epilepsy, 9--12 yr", cohort: "pooled_07_epilepsy_only_age_9-12"}
+      - {label: "With epilepsy, 13\u201318 yr", tex_label: "With epilepsy, 13--18 yr", cohort: "pooled_07_epilepsy_only_age_13-18"}
+      - {label: "Without epilepsy, 9\u201312 yr", tex_label: "Without epilepsy, 9--12 yr", cohort: "pooled_02_no_epilepsy_age_9-12"}
+      - {label: "Without epilepsy, 13\u201318 yr", tex_label: "Without epilepsy, 13--18 yr", cohort: "pooled_02_no_epilepsy_age_13-18"}
+      - {label: "Neither epilepsy nor autism, 9\u201312 yr", tex_label: 'Neither epilepsy\\nor autism, 9--12 yr', cohort: "pooled_04_no_comorbidities_age_9-12"}
+      - {label: "Neither epilepsy nor autism, 13\u201318 yr", tex_label: 'Neither epilepsy\\nor autism, 13--18 yr', cohort: "pooled_04_no_comorbidities_age_13-18"}
+
+  - title: "Each drug against non-ADHD children, by age group"
+    count_groups: "ADHD / non-ADHD"
+    target: "med_adhd_vs_ctrl"
+    scopes: ["best"]
+    groups:
+      - {label: "MPH, 5\u20138 yr", tex_label: "MPH, 5--8 yr", cohort: "mph_01_all_subjects_age_5-8"}
+      - {label: "MPH, 9\u201312 yr", tex_label: "MPH, 9--12 yr", cohort: "mph_01_all_subjects_age_9-12"}
+      - {label: "MPH, 13\u201318 yr", tex_label: "MPH, 13--18 yr", cohort: "mph_01_all_subjects_age_13-18"}
+      - {label: "LDX, 9\u201312 yr", tex_label: "LDX, 9--12 yr", cohort: "lis_01_all_subjects_age_9-12"}
+      - {label: "LDX, 13\u201318 yr", tex_label: "LDX, 13--18 yr", cohort: "lis_01_all_subjects_age_13-18"}

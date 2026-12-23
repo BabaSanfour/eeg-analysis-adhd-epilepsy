@@ -180,3 +180,100 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
         if cfg == "medication_transfer_table.yaml":
             assert "112 per drug, 224 non-ADHD per draw" in tex
             assert "98 medicated and 98 non-ADHD trained; 49 unmedicated scored per draw" in tex
+
+
+@pytest.mark.unit
+def test_cohort_summary_and_stratified_cohort_tables(tmp_path, request):
+    cfg_dir, drv, out = request.config.rootpath / "configs/reports", tmp_path / "d", tmp_path / "o"
+    drv.mkdir()
+    g = dict.fromkeys("n_age_0_4 n_age_missing n_adhd_uncertain_missing n_med_none".split(), 0)
+    g |= dict(n_children=10, n_raw_recordings_total=12, raw_recordings_per_child_median=1.0)
+    g |= dict(raw_recordings_per_child_min=1, raw_recordings_per_child_max=2, age_median=11.0)
+    g |= dict(age_min=6.0, age_max=16.0, n_age_5_8=2, n_age_9_12=4, n_age_13_18=4, n_female=5)
+    g |= dict(n_adhd_yes=5, n_adhd_no=5, n_epilepsy_yes=7, n_asm_resistant=1, n_autism_yes=2)
+    g |= dict(n_med_mph=6, n_med_ldx=3, n_med_other_stim=1, n_with_ec=9, n_with_eo=8)
+    s_g = {k: g | {"n_children": 10 + i} for i, k in enumerate(cs.SEX_STRATIFIED_GROUPS)}
+    a_g = {k: g | {"n_children": 10 + i} for i, k in enumerate(cs.AGE_STRATIFIED_GROUPS)}
+    raw = {"dataset_totals": {"raw_unique_children": 100}, "groups": {k: g for k in cs.ALL_GROUPS}}
+    agg = cs.normalize_cohort_aggregates(raw | {"sex_stratified": s_g, "age_stratified": a_g})
+    assert list(agg["sex_stratified"]) == list(cs.SEX_STRATIFIED_GROUPS)
+    assert list(agg["age_stratified"]) == list(cs.AGE_STRATIFIED_GROUPS)
+    (drv / "cohort_aggregates.json").write_text(json.dumps(agg), encoding="utf-8")
+    specs = (
+        ("decoding_cohort_table.yaml", 22, r"\textbf{Analysed (\textit{n} = 10)}"),
+        ("sex_cohort_table.yaml", 12, r"\textbf{Girls (\textit{n} = 21)}"),
+        ("age_cohort_table.yaml", 7, r"\textbf{5--8 years (\textit{n} = 21)}"),
+    )
+    for cfg, n_rows, needle in specs:
+        csv_p, tex_p = table_cli_main(
+            ["--config", str(cfg_dir / cfg), "--derived-dir", str(drv), "--output-dir", str(out)]
+        )
+        tex = "\n".join(p.read_text(encoding="utf-8") for p in tex_p.values())
+        assert len(pd.read_csv(csv_p)) == n_rows and needle in tex
+        if cfg != "decoding_cohort_table.yaml":
+            assert r"\quad MPH & 6 (" in tex and " & --" in tex
+
+
+@pytest.mark.unit
+def test_sex_age_winners_tables_and_figures(tmp_path, request):
+    cfg_dir, drv, out = request.config.rootpath / "configs/reports", tmp_path / "d", tmp_path / "o"
+    drv.mkdir()
+    base = dict(search_variant="all", n_pos_best=30, bal_acc_pct=65.0, bal_acc_ci95_lo=55.0)
+    base |= dict(bal_acc_ci95_hi=75.0, sens_pct=66.0, spec_pct=64.0)
+    win = "base|recording|sensor|O1|sfs|all_dimensions|logreg"
+    kinds = ((True, "descriptors", 0.68), (False, "descriptors", 0.65), (False, "metadata", 0.52))
+    for pfx, tbl in (("sex", "sex_winners_table.yaml"), ("age", "age_winners_table.yaml")):
+        cross, per_sc, cloud = [], [], []
+        for sec in load_yaml_config(cfg_dir / tbl)["sections"]:
+            for grp in sec["groups"]:
+                for is_m, kind, auc in kinds:
+                    nn, d = (30 if is_m else 40), kind == "descriptors"
+                    r = base | dict(cohort=grp["cohort"], target=sec["target"], matched=is_m)
+                    r |= dict(kind=kind, highest_auc=auc, chance_p95=0.60 if d else np.nan)
+                    r |= dict(above_chance=d, p_highest=0.01 if d else np.nan)
+                    r |= dict(best_analysis=win if d else "", n_neg_best=nn)
+                    r |= dict(n_children_best=30 + nn, counts_label=f"30/{nn}")
+                    cross.append(r | {"scope": "best", "best_scope": "EC_baseline"})
+                    for sc in ("EC_baseline", "EO_baseline", "pooled"):
+                        per_sc.append(r | {"scope": sc})
+                        if d:
+                            c_r = dict(cohort=grp["cohort"], target=sec["target"], kind=kind)
+                            c_r |= dict(
+                                n_children=30 + nn, child_auc=auc, guessing_position="above"
+                            )
+                            cloud.append(c_r)
+        if pfx == "age":
+            cloud.append({**cloud[0], "cohort": "pooled_01_all_subjects_age_9-18"})
+        pd.DataFrame(cross).to_parquet(drv / f"{pfx}_cross_scope_chance.parquet", index=False)
+        pd.DataFrame(per_sc).to_parquet(drv / f"{pfx}_chance_summary.parquet", index=False)
+        pd.DataFrame(cloud).to_parquet(drv / f"{pfx}_analysis_summaries.parquet", index=False)
+    cohs = "01_all_subjects 03_no_autism 07_epilepsy_only 02_no_epilepsy".split()
+    t0 = dict(target="med_adhd_vs_ctrl", matched=True, scope="pooled", auc=0.66, chance_p95=0.58)
+    t0 |= dict(p_highest=0.002, above_chance=True, counts_label="30/30")
+    tr = [
+        t0 | dict(cohort=f"pooled_{c}_total", factor=f, subgroup=sg)
+        for c in cohs
+        for f, sgs in (("sex", ("girls", "boys")), ("age_group", ("5-8", "9-12", "13-18")))
+        for sg in sgs
+    ]
+    pd.DataFrame(tr).to_parquet(drv / "subgroup_transfer_scores.parquet", index=False)
+    for tbl, n_exp in (("sex_winners_table.yaml", 42), ("age_winners_table.yaml", 54)):
+        args = ["--config", str(cfg_dir / tbl), "--derived-dir", str(drv), "--output-dir", str(out)]
+        csv_p, tex_p = table_cli_main(args)
+        tex = tex_p.read_text(encoding="utf-8")
+        assert len(pd.read_csv(csv_p)) == n_exp and "Group 1 / 2:" not in tex
+        if tbl == "age_winners_table.yaml":
+            assert (
+                r"\parbox[t]{39.0mm}{\raggedright Electrode O1\\(one electrode, forward selection)}"
+                in tex
+            )
+            assert r"\addlinespace[0.35pt]" in tex
+    f_specs = (("sex_age_figure.yaml", 71), ("sex_checks_figure.yaml", 124))
+    for cfg, n_exp in (*f_specs, ("age_checks_figure.yaml", 163)):
+        args = ["--config", str(cfg_dir / cfg), "--derived-dir", str(drv), "--output-dir", str(out)]
+        pdf_p, png_p, csv_p = figure_cli_main(args)
+        df_f = pd.read_csv(csv_p)
+        assert pdf_p.is_file() and png_p.is_file() and len(df_f) == n_exp
+        if cfg == "age_checks_figure.yaml":
+            cs_df = df_f.loc[df_f["row_type"] == "cloud_summary", "n_analyses_kept"]
+            assert int(cs_df.iat[0]) == 108

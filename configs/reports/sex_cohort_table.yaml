@@ -1,0 +1,46 @@
+# Configuration for the sex-stratified cohort characteristics CSV and LaTeX table (eeg-decoding-table).
+table_type: "stratified_cohort_characteristics"
+stratified_key: "sex_stratified"
+
+paths:
+  labels: "decoding_labels.yaml"
+  cohort_aggregates: "derived/cohort_aggregates.json"
+
+outputs:
+  output_dir: "tables"
+  table_stem: "sex_cohort_table"
+
+column_groups: [girls_med_adhd, girls_non_adhd, boys_med_adhd, boys_non_adhd]
+null_columns:
+  n_med_mph: [girls_non_adhd, boys_non_adhd]
+  n_med_ldx: [girls_non_adhd, boys_non_adhd]
+  n_med_other_stim: [girls_non_adhd, boys_non_adhd]
+header_totals:
+  n_girls: [girls_med_adhd, girls_non_adhd]
+  n_boys: [boys_med_adhd, boys_non_adhd]
+
+header_rows: |2
+   & \multicolumn{{2}}{{c}}{{\textbf{{Girls (\textit{{n}} = {n_girls})}}}} & \multicolumn{{2}}{{c}}{{\textbf{{Boys (\textit{{n}} = {n_boys})}}}} \\
+  \cmidrule(lr){{2-3}}\cmidrule(lr){{4-5}}
+   & Girls with & Girls without & Boys with & Boys without \\
+  \textbf{{Characteristic}} & medicated ADHD (\textit{{n}} = {n_girls_med_adhd}) & ADHD (\textit{{n}} = {n_girls_non_adhd}) & medicated ADHD (\textit{{n}} = {n_boys_med_adhd}) & ADHD (\textit{{n}} = {n_boys_non_adhd}) \\
+
+rows:
+  - {kind: count, section: "Sample size", label: "Number of children", tex: 'Number of children, \textit{n}', field: n_children, with_pct: false}
+  - {kind: midrule}
+  - {kind: header, tex: 'Age group, \textit{n} (\%)'}
+  - {kind: count, section: "Age group", label: "5\u20138 years", tex: '\quad 5--8 years', field: n_age_5_8, with_pct: true}
+  - {kind: count, section: "Age group", label: "9\u201312 years", tex: '\quad 9--12 years', field: n_age_9_12, with_pct: true}
+  - {kind: count, section: "Age group", label: "13\u201318 years", tex: '\quad 13--18 years', field: n_age_13_18, with_pct: true}
+  - {kind: midrule}
+  - {kind: count, section: Diagnoses, label: "Epilepsy", tex: 'Epilepsy, \textit{n} (\%)', field: n_epilepsy_yes, with_pct: true}
+  - {kind: count, section: Diagnoses, label: "Drug-resistant epilepsy", tex: '\quad Drug-resistant epilepsy, \textit{n} (\%)', field: n_asm_resistant, with_pct: true}
+  - {kind: count, section: Diagnoses, label: "Autism", tex: 'Autism, \textit{n} (\%)', field: n_autism_yes, with_pct: true}
+  - {kind: midrule}
+  - {kind: header, tex: 'Stimulant medication, \textit{n} (\%)'}
+  - {kind: count, section: "Stimulant medication", label: "MPH", tex: '\quad MPH', field: n_med_mph, with_pct: true}
+  - {kind: count, section: "Stimulant medication", label: "LDX", tex: '\quad LDX', field: n_med_ldx, with_pct: true}
+  - {kind: count, section: "Stimulant medication", label: "Other stimulant", tex: '\quad Other stimulant', field: n_med_other_stim, with_pct: true}
+  - {kind: midrule}
+  - {kind: count, section: "Resting EEG", label: "Eyes-closed recording available", tex: 'Eyes-closed recording available, \textit{n} (\%)', field: n_with_ec, with_pct: true}
+  - {kind: count, section: "Resting EEG", label: "Eyes-open recording available", tex: 'Eyes-open recording available, \textit{n} (\%)', field: n_with_eo, with_pct: true}

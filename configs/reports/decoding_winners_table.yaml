@@ -3,6 +3,10 @@
 table_type: "decoding_winners"
 parbox_width_mm: 11.5
 show_section_headers: false
+show_count_groups_in_section_header: true
+descriptor_wrap_min_len: null
+descriptor_wrap_width_mm: null
+subgroup_addlinespace_pt: 0.55
 
 paths:
   labels: "decoding_labels.yaml"

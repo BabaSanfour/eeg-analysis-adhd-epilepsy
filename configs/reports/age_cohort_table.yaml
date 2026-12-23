@@ -1,0 +1,41 @@
+# Configuration for the age-group-stratified cohort characteristics CSV and LaTeX table (eeg-decoding-table).
+table_type: "stratified_cohort_characteristics"
+stratified_key: "age_stratified"
+
+paths:
+  labels: "decoding_labels.yaml"
+  cohort_aggregates: "derived/cohort_aggregates.json"
+
+outputs:
+  output_dir: "tables"
+  table_stem: "age_cohort_table"
+
+column_groups: [age_5_8_med_adhd, age_5_8_non_adhd, age_9_12_med_adhd, age_9_12_non_adhd, age_13_18_med_adhd, age_13_18_non_adhd]
+null_columns:
+  n_med_mph: [age_5_8_non_adhd, age_9_12_non_adhd, age_13_18_non_adhd]
+  n_med_ldx: [age_5_8_non_adhd, age_9_12_non_adhd, age_13_18_non_adhd]
+  n_med_other_stim: [age_5_8_non_adhd, age_9_12_non_adhd, age_13_18_non_adhd]
+header_totals:
+  n_age_5_8: [age_5_8_med_adhd, age_5_8_non_adhd]
+  n_age_9_12: [age_9_12_med_adhd, age_9_12_non_adhd]
+  n_age_13_18: [age_13_18_med_adhd, age_13_18_non_adhd]
+
+header_rows: |2
+   & \multicolumn{{2}}{{c}}{{\textbf{{5--8 years (\textit{{n}} = {n_age_5_8})}}}} & \multicolumn{{2}}{{c}}{{\textbf{{9--12 years (\textit{{n}} = {n_age_9_12})}}}} & \multicolumn{{2}}{{c}}{{\textbf{{13--18 years (\textit{{n}} = {n_age_13_18})}}}} \\
+  \cmidrule(lr){{2-3}}\cmidrule(lr){{4-5}}\cmidrule(lr){{6-7}}
+   & Medicated & Without & Medicated & Without & Medicated & Without \\
+   & ADHD & ADHD & ADHD & ADHD & ADHD & ADHD \\
+  \textbf{{Characteristic}} & (\textit{{n}} = {n_age_5_8_med_adhd}) & (\textit{{n}} = {n_age_5_8_non_adhd}) & (\textit{{n}} = {n_age_9_12_med_adhd}) & (\textit{{n}} = {n_age_9_12_non_adhd}) & (\textit{{n}} = {n_age_13_18_med_adhd}) & (\textit{{n}} = {n_age_13_18_non_adhd}) \\
+
+rows:
+  - {kind: count, section: "Sample size", label: "Number of children", tex: 'Number of children, \textit{n}', field: n_children, with_pct: false}
+  - {kind: midrule}
+  - {kind: count, section: Sex, label: "Girls", tex: 'Girls, \textit{n} (\%)', field: n_female, with_pct: true}
+  - {kind: midrule}
+  - {kind: count, section: Diagnoses, label: "Epilepsy", tex: 'Epilepsy, \textit{n} (\%)', field: n_epilepsy_yes, with_pct: true}
+  - {kind: count, section: Diagnoses, label: "Autism", tex: 'Autism, \textit{n} (\%)', field: n_autism_yes, with_pct: true}
+  - {kind: midrule}
+  - {kind: header, tex: 'Stimulant medication, \textit{n} (\%)'}
+  - {kind: count, section: "Stimulant medication", label: "MPH", tex: '\quad MPH', field: n_med_mph, with_pct: true}
+  - {kind: count, section: "Stimulant medication", label: "LDX", tex: '\quad LDX', field: n_med_ldx, with_pct: true}
+  - {kind: count, section: "Stimulant medication", label: "Other stimulant", tex: '\quad Other stimulant', field: n_med_other_stim, with_pct: true}
