@@ -92,7 +92,8 @@ COCO_PIPE_REPORT_ASSET_CACHE=$SCRATCH/eeg-epilepsy-adhd/coco_pipe_report_assets 
 | 19 | `19_submit_child_level.sh` | child-level decoding (mean / attention pooling, descriptor fusion, stacking; each model a resumable unit) | single (after stages 08 and 06) |
 | 20 | `20_submit_main_decoding.sh` | stages 15–18 one-cohort integration runner | single (CPU/GPU branches via `sbatch`) |
 | 22 | `22_submit_medication_contrast.sh` | medication contrasts (unmedicated vs medicated ADHD against controls, normalisation axis, drugs) | array (per pooled family / stratum config × matching scheme) |
-| 25 | `25_submit_decoding_chance.sh` | empirical chance bands (1,000 diagnosis shuffles) and five-part fair scores on saved per-child score matrices | array (sharded across score matrices) |
+| 25 | `25_submit_decoding_chance.sh` | empirical chance bands (1,000 diagnosis shuffles) on saved per-child score matrices | array (sharded across score matrices) |
+| 26 | `26_submit_decoding_extract.sh` | extract `fits.parquet` and per-cell `predictions/*.parquet` from completed decoding sweeps | single (filterable via YAML selection) |
 
 Stages 01, 03, 04, 07 and 10 end by running the BIDS validator on the dataset they
 wrote (`validate_bids` in `env.sh`); the job fails when it reports an error. Each
@@ -131,6 +132,12 @@ stage from 05 runs once per variant (`EPOCHS_DESC`), into its own roots and its
 own reports folder (`$REPORTS_ROOT/$EPOCHS_DESC`), so the two never mix. A model
 that re-epochs the continuous recording drops, with `baserejected`, the same
 epochs stage 04 does.
+
+For 1–30 Hz sensitivity descriptor runs, `cluster/05_submit_extract_descriptors_array.sh`
+takes `CONFIG_PATH=configs/descriptors_30hz.yaml`. Set `DESCRIPTOR_SHARDS_ROOT` as well
+(e.g. `DESCRIPTOR_SHARDS_ROOT=$SCRATCH_ROOT/BIDS/derivatives/signal_features/descriptors_${EPOCHS_DESC}_30hz`)
+so the 1–30 Hz shards do not write into the default 1–45 Hz folder; pass the matching
+`DESCRIPTOR_SHARDS_ROOT` and `DESCRIPTORS_ROOT` to stages 06 and 07.
 
 `BIDS_ROOT` remains the input dataset on project storage. The decoding and
 dimensionality-reduction roots are independent output locations, so moving those
