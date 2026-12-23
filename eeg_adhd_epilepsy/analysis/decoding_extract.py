@@ -1,4 +1,4 @@
-"""Extract fit inventories and child-level per-cell predictions from completed decoding sweeps."""
+"""Prepare data tables from finished decoding runs; computes no statistics."""
 
 from __future__ import annotations
 
