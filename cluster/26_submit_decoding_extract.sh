@@ -2,7 +2,7 @@
 #SBATCH --job-name=eeg_decoding_extract
 #SBATCH --time=04:00:00
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=64G
+#SBATCH --mem=80G
 #SBATCH --mail-type=NONE
 set -euo pipefail
 
