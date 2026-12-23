@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -17,45 +16,10 @@ from eeg_adhd_epilepsy.metadata.schema import (
 )
 from eeg_adhd_epilepsy.viz import utils
 
-logger = logging.getLogger(__name__)
-
 
 def _sorted_age_groups(series: pd.Series) -> list[str]:
     values = [value for value in series.dropna().astype(str).unique().tolist() if value]
     return sorted(values, key=lambda value: int(value.split("-")[0]))
-
-
-def plot_eeg_date_distribution(df: pd.DataFrame, out_path: Path) -> None:
-    """Plot EEG recordings over time, stratified by source dataset."""
-    timeline = df.copy()
-    timeline["eeg_date_dt"] = pd.to_datetime(timeline["eeg_date"], errors="coerce")
-    timeline = timeline.dropna(subset=["eeg_date_dt"])
-    if timeline.empty:
-        return
-
-    timeline["month"] = timeline["eeg_date_dt"].dt.to_period("M").dt.to_timestamp()
-    grouped = (
-        timeline.groupby(["month", "source_dataset"], observed=True)
-        .size()
-        .reset_index(name="count")
-    )
-
-    fig, ax = plt.subplots(figsize=(11, 5))
-    sns.lineplot(
-        data=grouped,
-        x="month",
-        y="count",
-        hue="source_dataset",
-        hue_order=list(SOURCE_DATASETS),
-        marker="o",
-        ax=ax,
-    )
-    ax.set_title("EEG Recording Dates")
-    ax.set_xlabel("Recording Month")
-    ax.set_ylabel("Recordings")
-    ax.legend(title="Source Dataset")
-    sns.despine()
-    utils.save_fig(fig, out_path, dpi=300)
 
 
 def plot_source_dataset_counts(df: pd.DataFrame, out_path: Path) -> None:

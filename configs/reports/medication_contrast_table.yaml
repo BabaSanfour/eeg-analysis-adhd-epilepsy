@@ -1,0 +1,7 @@
+# Configuration for the unmedicated-vs-medicated ADHD equal-draw contrast table (eeg-decoding-table).
+table_type: "medication_contrast"
+paths: {labels: "decoding_labels.yaml", medication_contrast: "derived/medication_contrast_grid.json"}
+outputs: {output_dir: "tables", table_stem: "medication_contrast_table"}
+
+blocks:
+  - {source: "normalisation", scheme_keys: ["none", "sex", "age_group", "autism", "age_sex", "autism_age_sex", "epilepsy_asm"], csv_columns: ["section_order", "row_label", "scheme_key", "unmed_auc_median", "unmed_auc_lo95", "unmed_auc_hi95", "med_auc_median", "med_auc_lo95", "med_auc_hi95", "diff_unmed_minus_med_median", "diff_unmed_minus_med_lo95", "diff_unmed_minus_med_hi95", "share_unmed_higher_pct", "source_file"]}

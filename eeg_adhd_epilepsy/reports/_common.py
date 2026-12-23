@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 from coco_pipe.report import select_subject_alignment_diagnostics
 from coco_pipe.report.core import ImageElement, Section, TableElement
@@ -407,17 +406,3 @@ def family_label(args: Any) -> str:
     if args.input_mode == "descriptors":
         return "all descriptor families"
     return ""
-
-
-def get_feature_names(container) -> list[str] | None:
-    """Return the feature-axis names from a container, or None if unavailable."""
-    if container is None:
-        return None
-    try:
-        feat = (container.coords or {}).get("feature")
-        if feat is not None:
-            names = [str(f) for f in np.asarray(feat)]
-            return names if names else None
-    except Exception:
-        pass
-    return None

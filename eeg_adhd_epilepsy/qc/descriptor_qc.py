@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
@@ -31,8 +30,6 @@ import eeg_adhd_epilepsy.io.report_paths as report_paths
 import eeg_adhd_epilepsy.viz.descriptor_qc as viz_descriptor_qc
 from eeg_adhd_epilepsy.qc.utils import DescriptorQCThresholds
 from eeg_adhd_epilepsy.utils.formatting import reorder_columns_front
-
-LOGGER = logging.getLogger(__name__)
 
 # Descriptor family token -> config sub-key that enables it.
 _FAMILY_CONFIG_KEYS: tuple[tuple[str, str], ...] = (

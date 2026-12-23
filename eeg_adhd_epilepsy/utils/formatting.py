@@ -41,3 +41,43 @@ def format_clock_time(value: object) -> str:
     if pd.isna(timestamp):
         return ""
     return timestamp.strftime("%H:%M:%S")
+
+
+_TEX_ESC_TBL = str.maketrans(
+    {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_"}
+)
+
+
+def tex_escape(text: object) -> str:
+    """Escape plain text for LaTeX table cells."""
+    return (
+        str(text)
+        .translate(_TEX_ESC_TBL)
+        .replace("\u2013", "--")
+        .replace("\u2014", "---")
+        .replace("\u2212", "$-$")
+        .replace(" Hz", "~Hz")
+    )
+
+
+def format_interval(
+    median: float,
+    lo: float,
+    hi: float,
+    *,
+    decimals: int = 3,
+    signed: bool = False,
+) -> str:
+    """Format a central value and 95% interval for LaTeX table cells."""
+    m, lo_v, hi_v = float(median), float(lo), float(hi)
+    if not signed:
+        return f"{m:.{decimals}f} [{lo_v:.{decimals}f}--{hi_v:.{decimals}f}]"
+
+    def _signed(v: float) -> str:
+        if v < 0:
+            return f"$-${abs(v):.{decimals}f}"
+        if v > 0:
+            return f"+{v:.{decimals}f}"
+        return f"{0.0:.{decimals}f}"
+
+    return f"{_signed(m)} [{_signed(lo_v)} to {_signed(hi_v)}]"

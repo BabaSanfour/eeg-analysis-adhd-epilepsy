@@ -55,7 +55,7 @@ if [[ -n ${BASE_MODELS:-} ]]; then
     MODEL_ARGS=(--embedding_models "${_base_models[@]}")
 fi
 
-python -m eeg_adhd_epilepsy.analysis.medication_contrast \
+python -m eeg_adhd_epilepsy.analysis.medication_contrast run \
     --cohort_config "$COHORT_CONFIG" \
     --analysis_config "$ANALYSIS_CONFIG" \
     --bids_root "$BIDS_ROOT" \

@@ -1,0 +1,48 @@
+# Configuration for the medication decoding and transfer summary figure (eeg-decoding-figure).
+paths: {labels: "decoding_labels.yaml", chance_summary: ["derived/medication_cross_scope_chance.parquet"], medication_contrast: "derived/medication_contrast_grid.json"}
+
+figure: {width_mm: 170.0, height_mm: 184.0, pdf_dpi: 400, png_dpi: 300, min_font_pt: 7.0, fonts: {base: 7.0, label: 7.2, value: 7.2, subhead: 7.6, title: 8.5}, bottom_legend: null, cloud_legend: null}
+outputs: {output_dir: "figures", figure_stem: "medication_decoding_summary", numbers_csv: "figures/medication_decoding_summary_numbers.csv", numbers_format: "standard", max_dropped_rows: 0, reference_clouds: []}
+
+_score_med: &score_med {type: "score", title_pad: 3.0, scopes: ["best"], scope_label_overrides: {}, show_scope_short: true, clamp_below_x: null, include_metadata: true, legend_not_above_chance: false, legend_marker_size: 3.3, legend_ncol: 2, legend_bbox_y: 0.96, legend_handlelength: 1.00, legend_handletextpad: 0.38, legend_columnspacing: 1.10, col_width_ratios: [27.5, 16.0, 20.5], col_wspace: 0.04, scope_wspace: 0.11, header_hspace: 0.0, color_dot_by_sig: true, xlim: [0.488, 0.916], xticks: [0.5, 0.6, 0.7, 0.8, 0.9], xticklabels: null, row_mark_labels: null, count_header: "", chance_label: "Chance", chance_y_offset: -13.2, xlabel: "AUC per child", xlabel_pad: 1.8, variant: "all"}
+
+panels:
+  - <<: *score_med
+    id: "a"
+    title: "a   Each medication group against non-ADHD children"
+    box: [0.106, 0.484, 0.966217, 0.386250]
+    title_left: 0.020
+    block_label_x: 0.020
+    header_ratio: 0.149784
+    legend_group_rows: [{y: 0.43, items: [[0.000, "methylphenidate", "MPH ADHD / non-ADHD"], [0.515, "lisdexamfetamine", "LDX ADHD / non-ADHD"]]}, {y: 0.21, items: [[0.000, "none", "Unmedicated ADHD / non-ADHD"]]}]
+    blocks: [{start: 0, end: 2, label: "MPH", auc_header: "AUC (eye)", count_header: "ADHD /\nnon-ADHD"}, {start: 3, end: 5, label: "LDX", auc_header: null, count_header: null}, {start: 6, end: 7, label: "Unmedicated", auc_header: null, count_header: null}]
+    rows:
+      - {label: "All children", cohort: "mph_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "methylphenidate", group_key: "mph_all"}
+      - {label: "Without\nautism", cohort: "mph_03_no_autism_total", target: "med_adhd_vs_ctrl", color: "methylphenidate", group_key: "mph_no_autism"}
+      - {label: "Without\nepilepsy", cohort: "mph_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", color: "methylphenidate", group_key: "mph_no_epilepsy"}
+      - {label: "All children", cohort: "lis_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "lisdexamfetamine", group_key: "lis_all"}
+      - {label: "Without\nautism", cohort: "lis_03_no_autism_total", target: "med_adhd_vs_ctrl", color: "lisdexamfetamine", group_key: "lis_no_autism"}
+      - {label: "Without\nepilepsy", cohort: "lis_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", color: "lisdexamfetamine", group_key: "lis_no_epilepsy"}
+      - {label: "All children", cohort: "unmed_01_all_subjects_total", target: "unmed_adhd_vs_ctrl", color: "none", group_key: "unmed_all"}
+      - {label: "Without\nautism", cohort: "unmed_03_no_autism_total", target: "unmed_adhd_vs_ctrl", color: "none", group_key: "unmed_no_autism"}
+
+  - <<: *score_med
+    id: "b"
+    title: "b   Direct comparisons"
+    box: [0.600, 0.976, 0.966217, 0.570380]
+    title_left: 0.514
+    block_label_x: 0.514
+    header_ratio: 0.219459
+    chance_label: null
+    legend_group_rows: [{y: 0.43, items: [[0.000, "mph_vs_ldx", "LDX / MPH"]]}, {y: 0.21, items: [[0.000, "med_vs_unmed", "Medicated / unmedicated ADHD"]]}]
+    blocks: [{start: 0, end: 2, label: "LDX / MPH", auc_header: "AUC (eye)", count_header: "LDX / MPH"}, {start: 3, end: 4, label: "Medicated / unmedicated", auc_header: "AUC (eye)", count_header: "Medicated /\nunmedicated"}]
+    rows:
+      - {label: "All children", cohort: "mphldx_01_all_subjects_total", target: "ldx_vs_mph", color: "mph_vs_ldx", group_key: "mph_vs_ldx_all"}
+      - {label: "Without\nautism", cohort: "mphldx_03_no_autism_total", target: "ldx_vs_mph", color: "mph_vs_ldx", group_key: "mph_vs_ldx_no_autism"}
+      - {label: "Without\nepilepsy", cohort: "mphldx_02_no_epilepsy_total", target: "ldx_vs_mph", color: "mph_vs_ldx", group_key: "mph_vs_ldx_no_epilepsy"}
+      - {label: "All children", cohort: "medunmed_01_all_subjects_total", target: "med_vs_unmed_adhd", color: "med_vs_unmed", group_key: "med_vs_unmed_all"}
+      - {label: "Without\nautism", cohort: "medunmed_03_no_autism_total", target: "med_vs_unmed_adhd", color: "med_vs_unmed", group_key: "med_vs_unmed_no_autism"}
+
+  - {id: "c", type: "interval", interval_mode: "difference", title: "c   Unmedicated against medicated ADHD,\neach compared with non-ADHD children", title_y: 0.98, title_linespacing: 1.15, subtitle: "Median and 95% range over 100 draws", subtitle_y: 0.34, show_legend: false, box: [0.020, 0.484, 0.312717, 0.074674], height_ratios: [0.347032, 0.652968], col_width_ratios: [30.0, 35.5, 13.1], col_wspace: 0.04, label_x: 0.98, label_linespacing: 1.04, multiline_row_weight: 1.82, ylim_pad: [0.62, 0.56], value_headers: ["Median"], ref_x: 0.0, xlim: [-0.2352566639, 0.1581429613], xticks: [-0.2, -0.1, 0.0, 0.1], xticklabels: ["\u22120.2", "\u22120.1", "0", "+0.1"], chance_label: null, xlabel: "AUC difference (unmedicated \u2212 medicated)", xlabel_x: 0.50, tracks: [{lo_col: "diff_unmed_minus_med_lo95", hi_col: "diff_unmed_minus_med_hi95", med_col: "diff_unmed_minus_med_median", line_color: "slate", dot_color: "#374151"}], scheme_keys: ["none", "sex", "age_group", "autism", "age_sex", "autism_age_sex", "epilepsy_asm"]}
+
+  - {id: "d", type: "interval", interval_mode: "transfer", title: "d   Model trained on one drug, tested on the other", title_y: 0.96, title_linespacing: null, subtitle: null, show_legend: true, box: [0.514, 0.976, 0.499130, 0.074674], height_ratios: [4.6, 14.6, 58.9], col_width_ratios: [27.5, 29.0, 11.2, 10.8], col_wspace: 0.04, label_x: 0.96, label_linespacing: 1.02, multiline_row_weight: 1.0, ylim_pad: [0.50, 0.50], track_pitch_mm: 2.666, ref_x: 0.50, xlim: [0.485, 0.662], xticks: [0.50, 0.55, 0.60, 0.65], xticklabels: ["0.50", "0.55", "0.60", "0.65"], transfer_block: "cross_drug", value_headers: ["Transfer", "Own test"], own_legend_label: "Same model, new children of its own drug", chance_label: "Chance", chance_y_offset: -13.2, xlabel: "AUC per child", xlabel_x: 0.62, tracks: [{color: "methylphenidate", transfer_series: "mph_on_ldx", own_series: "mph_on_mph", legend_label: "MPH model, tested on LDX children"}, {color: "lisdexamfetamine", transfer_series: "ldx_on_mph", own_series: "ldx_on_ldx", legend_label: "LDX model, tested on MPH children"}], scheme_keys: ["none", "sex", "age_group", "autism", "age_sex", "epilepsy_asm", "epilepsy_asm_age_sex"]}

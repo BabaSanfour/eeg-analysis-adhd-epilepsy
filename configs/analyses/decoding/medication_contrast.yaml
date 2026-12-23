@@ -4,6 +4,7 @@
 target: med_adhd_vs_ctrl
 
 embedding_models: [cbramod, labram, reve, luna, steegformer_large, steegformer_largev2]
+descriptor_table_path: null
 
 # How each input is loaded (merged over this config for its scopes).
 embeddings:
@@ -88,3 +89,15 @@ subject_col: subject
 task: clinical
 random_state: 0
 n_jobs: 1
+exclude_switched_unmedicated: true
+
+grid_schemes:
+  none: {label: "No matching (random draws)", match: []}
+  sex: {label: "Sex", match: [sex]}
+  age_group: {label: "Age group", match: [age_group]}
+  autism: {label: "Autism", match: [autism]}
+  age_sex: {label: "Age + sex", match: [age_group, sex]}
+  autism_age_sex: {label: "Autism + age + sex", match: [autism, age_group, sex]}
+  epilepsy_asm: {label: "Epilepsy + drug-resistant", match: [epilepsy, asm_resistant]}
+  epilepsy_asm_age_sex: {label: "Epilepsy + drug-resistant + age + sex", match: [epilepsy, asm_resistant, age_group, sex]}
+  all_five: {label: "All five covariates", match: [epilepsy, asm_resistant, autism, age_group, sex]}

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 import mne
 import numpy as np
 
@@ -11,14 +9,11 @@ from eeg_adhd_epilepsy.signal_quality.spectral import (
     compute_aperiodic_slope,
     compute_hf_lf_ratio,
     compute_line_noise_index,
-    compute_lsd,
     compute_spectral_metrics,
 )
 from eeg_adhd_epilepsy.signal_quality.time import (
     compute_channel_amplitude_stats,
 )
-
-LOGGER = logging.getLogger("qc_metrics")
 
 
 def crop_segment(
@@ -108,44 +103,4 @@ def compute_signal_qc_metrics(
         reasons.append("aperiodic_slope_out_of_range")
     metrics["flag_bad"] = bool(reasons)
     metrics["flag_reasons"] = ";".join(reasons)
-    return metrics
-
-
-def compute_spectral_fidelity(
-    raw_clean: mne.io.BaseRaw, raw_orig: mne.io.BaseRaw, bands: dict[str, tuple[float, float]]
-) -> dict[str, float]:
-    """
-    Compute Log-Spectral Distance (LSD) per band between clean and original data.
-
-    Args:
-        raw_clean: Preprocessed Raw object.
-        raw_orig: Original Raw object.
-        bands: Dictionary of frequency bands {name: (fmin, fmax)}.
-               If None, defaults to standard bands + Line(58-62).
-
-    Returns:
-        Dictionary mapping "LSD_{band}" to the float score.
-    """
-    metrics: dict[str, float] = {}
-
-    # Compute PSDs (Welch) - quick check on up to 60s for speed
-    tmax = min(raw_clean.times[-1], 60.0)
-
-    # Compute PSD-derived summaries for both signals
-    spec_clean = raw_clean.compute_psd(tmax=tmax, fmax=120, n_jobs=1, verbose="ERROR")
-    spec_orig = raw_orig.compute_psd(tmax=tmax, fmax=120, n_jobs=1, verbose="ERROR")
-
-    psd_clean, freqs = spec_clean.get_data(return_freqs=True)
-    psd_orig, _ = spec_orig.get_data(return_freqs=True)
-
-    # Average over channels
-    avg_clean = np.mean(psd_clean, axis=0)
-    avg_orig = np.mean(psd_orig, axis=0)
-
-    for band, (fmin, fmax) in bands.items():
-        idx = (freqs >= fmin) & (freqs <= fmax)
-        if np.any(idx):
-            lsd_val = compute_lsd(avg_clean[idx], avg_orig[idx])
-            metrics[f"LSD_{band}"] = float(lsd_val)
-
     return metrics

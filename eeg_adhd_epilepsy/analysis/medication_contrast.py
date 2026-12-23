@@ -47,6 +47,7 @@ from coco_pipe.decoding import (
     safe_group_n_splits,
     write_run_status,
 )
+from coco_pipe.io import read_json, write_json
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -62,6 +63,9 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     two_label_children,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import late_fusion
+from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
+from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
+from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 logger = logging.getLogger(__name__)
@@ -79,7 +83,9 @@ def widen_group_filters(config: Mapping[str, Any]) -> dict[str, Any]:
     where = {k: [str(v) for v in values] for k, values in rule["where"].items()}
 
     def matches(group):
-        return all([str(v) for v in group.get(k, [])] == values for k, values in where.items())
+        return all(
+            k in group and [str(v) for v in group[k]] == values for k, values in where.items()
+        )
 
     return {
         **config,
@@ -139,7 +145,7 @@ def _contrast_cv(
     """Outer and inner CV configs: matched-set grouped when matched, stratified otherwise."""
     if not grouped:
         return CVConfig(strategy="stratified", n_splits=5, shuffle=True, random_state=seed), None
-    tuning_splits = int((plan.config.get("tuning") or {}).get("n_splits", 3))
+    tuning_splits = int(plan.config["tuning"]["n_splits"])
     return (
         CVConfig(strategy="stratified_group_kfold", n_splits=5, shuffle=True, random_state=seed),
         CVConfig(
@@ -315,19 +321,6 @@ def auc(y: pd.Series, score: pd.Series) -> float:
     if y[keep].nunique() < 2:
         return float("nan")
     return float(roc_auc_score(y[keep], score[keep]))
-
-
-def axis_scores(
-    blocks: dict[str, pd.DataFrame],
-    y: pd.Series,
-    others: pd.Index,
-    plan: MedicationContrastPlan,
-    *,
-    groups: pd.Series | None = None,
-) -> pd.Series:
-    """Out-of-fold scores of ``y``'s children and, averaged over the folds' models, of the
-    ``others`` (never in training), late-fused over blocks."""
-    return _score_contrast(blocks, y, plan, {"": list(blocks)}, groups=groups, outside=others)[""]
 
 
 def normalisation_index(score: pd.Series, control, unmedicated, medicated) -> float:
@@ -558,10 +551,14 @@ def _axis(
         return scores, (_match_key(controls_used), _match_key(drawn_used))
 
     def summarize(axes, shares):
+        n_ref = int(len(unmedicated))
         return {
             "normalisation_index": _interval(axes[:, 0]),
             "unmedicated_vs_control_auc": _interval(axes[:, 1]),
             "medicated_vs_control_auc": _interval(axes[:, 2]),
+            "n_reference": n_ref,
+            "n_controls": int(plan.control_ratio * n_ref),
+            "n_draws": int(len(axes)),
             "realised_match_shares": shares,
         }
 
@@ -621,10 +618,18 @@ def _transfer(
         return scores, (_match_key(controls_used), _match_key(drawn_used))
 
     def summarize(values, shares):
+        n_ref = int(len(unmedicated))
+        n_tr = int(plan.control_ratio * n_ref)
         return {
             "adhd_index": _interval(values[:, 0]),
             "medicated_vs_control_auc": _interval(values[:, 1]),
             "unmedicated_vs_control_auc": _interval(values[:, 2]),
+            "n_reference": n_ref,
+            "n_controls": n_tr,
+            "n_trained_adhd": n_tr,
+            "n_trained_non_adhd": n_tr,
+            "n_scored_transfer": n_ref,
+            "n_draws": int(len(values)),
             "realised_match_shares": shares,
         }
 
@@ -696,13 +701,21 @@ def _drug_transfer(
         return scores, (_match_key(controls_used), _match_key(drawn_used))
 
     def summarize(values, shares):
+        n_ref = int(len(reference))
+        n_ctrl = int(plan.control_ratio * n_ref)
         return {
             f"{other_name}_on_{ref_name}_axis_index": _interval(values[:, 0]),
             f"{ref_name}_on_{other_name}_axis_index": _interval(values[:, 1]),
-            f"{ref_name}_vs_control_auc": _interval(values[:, 2]),
-            f"{other_name}_vs_control_auc": _interval(values[:, 3]),
+            f"{ref_name}_own_auc": _interval(values[:, 2]),
+            f"{other_name}_own_auc": _interval(values[:, 3]),
             f"{ref_name}_model_on_{other_name}_auc": _interval(values[:, 4]),
             f"{other_name}_model_on_{ref_name}_auc": _interval(values[:, 5]),
+            "n_reference": n_ref,
+            "n_controls": n_ctrl,
+            "n_trained_adhd": n_ref,
+            "n_trained_non_adhd": n_ctrl,
+            "n_scored_transfer": n_ref,
+            "n_draws": int(len(values)),
             "realised_match_shares": shares,
         }
 
@@ -864,6 +877,94 @@ def contrasts(
     return summary, pd.DataFrame(draw_cols)
 
 
+def load_medication_contrast_grid(path: Path) -> dict[str, Any]:
+    """Load the multi-scheme medication-contrast JSON grid."""
+    src = Path(path).expanduser()
+    return {**dict(read_json(src)), "source_file": str(src)}
+
+
+def _require_fully_realised(sid: str, block_name: str, sc: Mapping[str, Any]) -> None:
+    req_key = _match_key(sc["requested_match"])
+    shares = sc[block_name]["realised_match_shares"]
+    for role in ("controls", "drawn"):
+        role_shares = shares[role]
+        if req_key not in role_shares or float(role_shares[req_key]) < 1.0 - 1e-6:
+            raise ValueError(f"Scheme {sid!r} is not fully realised for {block_name!r}.")
+
+
+def extract_normalisation_table(
+    grid: Mapping[str, Any], schemes: Sequence[Mapping[str, Any]]
+) -> pd.DataFrame:
+    """Extract fully realised unmedicated-vs-medicated AUC difference rows for Fig 2c & Table S6."""
+    src, rows = str(grid["source_file"]), []
+    for order, spec in enumerate(schemes, start=1):
+        sid = str(spec["key"])
+        sc = grid["schemes"][sid]
+        _require_fully_realised(sid, "against_draws", sc)
+        ad = sc["against_draws"]
+        ref, drw, diff = ad["reference_auc"], ad["drawn_auc"], ad["difference"]
+        share = float(ad["share_of_draws_reference_higher"])
+        r = dict(section_order=order, scheme_key=sid, row_label=str(spec["label"]))
+        r |= dict(plot_label=str(spec["plot_label"]), n_draws=int(ad["n_draws"]))
+        for pfx, d in (("unmed_auc", ref), ("med_auc", drw), ("diff_unmed_minus_med", diff)):
+            r[f"{pfx}_median"], r[f"{pfx}_lo95"], r[f"{pfx}_hi95"] = (
+                float(d["median"]),
+                float(d["95"][0]),
+                float(d["95"][1]),
+            )
+        rows.append(
+            r
+            | dict(share_unmed_higher=share, share_unmed_higher_pct=share * 100.0, source_file=src)
+        )
+    return pd.DataFrame(rows)
+
+
+def extract_transfer_table(
+    grid: Mapping[str, Any],
+    *,
+    block_spec: Mapping[str, Any],
+    schemes: Sequence[Mapping[str, Any]],
+) -> pd.DataFrame:
+    """Extract fully realised transfer & own-test AUC rows from a YAML-configured block spec."""
+    bkey = str(block_spec["json_key"])
+    src, rows = str(grid["source_file"]), []
+    for order, spec in enumerate(schemes, start=1):
+        sid = str(spec["key"])
+        sc = grid["schemes"][sid]
+        _require_fully_realised(sid, bkey, sc)
+        obj = sc[bkey]
+        counts = {
+            k: int(obj[k])
+            for k in ("n_trained_adhd", "n_trained_non_adhd", "n_scored_transfer", "n_draws")
+        }
+        base = dict(scheme_order=order, scheme_key=sid, row_label=str(spec["label"]))
+        base |= dict(plot_label=str(spec["plot_label"]), **counts, source_file=src)
+        for sdef in block_spec["series"]:
+            st = obj[str(sdef["key"])]
+            rec = dict(series_id=str(sdef["id"]), series_label=str(sdef["label"]))
+            rec |= dict(model_group=str(sdef["model_group"]), test_role=str(sdef["role"]))
+            rec |= dict(
+                auc_median=float(st["median"]),
+                auc_lo95=float(st["95"][0]),
+                auc_hi95=float(st["95"][1]),
+            )
+            rows.append(base | rec)
+    return pd.DataFrame(rows)
+
+
+def _switched_unmedicated_ids(
+    participants_tsv: Path, descriptor_table_path: Path, plan: MedicationContrastPlan
+) -> set[str]:
+    """Child IDs that also have a medicated ADHD recording in ``descriptor_table_path``."""
+    part = read_participants(participants_tsv)
+    raw = pd.read_parquet(descriptor_table_path, columns=["subject", "condition"])
+    subs = set(raw.loc[raw["condition"].isin(plan.conditions), "subject"].map(bids_subject))
+    in_age = part["age_group"].astype(str).isin(AGE_GROUP_LABELS[1:])
+    cand = part.loc[part["subject"].map(bids_subject).isin(subs) & in_age]
+    med = rows_matching(cand, plan.groups["medicated"], len(cand))
+    return set(cand.loc[med, patient_id_col(part)].astype(str).str.strip())
+
+
 def load_children(
     config: Mapping[str, Any], plan: MedicationContrastPlan
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
@@ -898,7 +999,7 @@ def load_children(
             )
             record_meta(container, child)
 
-    if config.get("descriptor_table_path"):
+    if config["descriptor_table_path"]:
         scope_config = {**config, **config["descriptors"]}
         frames, children, conditions = [], [], []
         for condition in plan.conditions:
@@ -936,13 +1037,99 @@ def load_children(
         }
         meta = meta.drop(index=two_labels)
     deduped = meta[~meta.index.duplicated()].copy()
+    n_switched = 0
+    if bool(config["exclude_switched_unmedicated"]):
+        members_raw = child_groups(deduped, plan)
+        ever_med = _switched_unmedicated_ids(
+            Path(config["metadata"]).expanduser(),
+            Path(config["descriptor_table_path"]).expanduser(),
+            plan,
+        )
+        switched = members_raw["unmedicated"].intersection(pd.Index(sorted(ever_med)))
+        n_switched = len(switched)
+        if n_switched:
+            deduped = deduped.drop(index=switched, errors="ignore").copy()
+            blocks = {
+                name: frame.drop(index=switched, errors="ignore").copy()
+                for name, frame in blocks.items()
+            }
     deduped.attrs["n_children_two_labels"] = len(two_labels)
+    deduped.attrs["n_switched_excluded_from_unmed"] = n_switched
     return blocks, deduped
+
+
+def build_medication_contrast_grid(
+    config: Mapping[str, Any],
+    *,
+    schemes: Mapping[str, Mapping[str, Any]],
+    output_path: Path,
+    source: str = "descriptors",
+) -> Path:
+    """Compute the multi-scheme medication-contrast grid and write anonymous JSON."""
+    cfg = widen_group_filters({"session_col": "session", "n_jobs": 1, **config})
+    desc_only = bool(cfg["descriptor_table_path"] and not cfg["embedding_models"])
+    plan0 = build_medication_contrast_plan(cfg, require_embedding_models=not desc_only)
+    blocks, meta = load_children(cfg, plan0)
+    members = child_groups(meta, plan0)
+    ref_name, other_name = plan0.drugs
+    n_jobs = int(cfg["n_jobs"])
+
+    src_blocks = _source_blocks(blocks)[source]
+    feat_names = [str(c) for c in next(iter(src_blocks.values())).columns]
+    counts = {
+        "n_total": int(len(meta)),
+        "n_control": int(len(members["control"])),
+        "n_unmedicated": int(len(members["unmedicated"])),
+        "n_medicated": int(len(members["medicated"])),
+        f"n_{other_name}": int(len(members[other_name])),
+        f"n_{ref_name}": int(len(members[ref_name])),
+        "n_other_stimulant": int(
+            len(members["medicated"]) - len(members[ref_name]) - len(members[other_name])
+        ),
+        "n_switched_excluded_from_unmed": int(meta.attrs["n_switched_excluded_from_unmed"]),
+        "n_two_labels_dropped_by_repo": int(meta.attrs["n_children_two_labels"]),
+        "n_features": len(feat_names),
+    }
+
+    grid_contrasts = ("unmedicated_vs_control", "transfer", "drug_transfer")
+    scheme_payload: dict[str, Any] = {}
+    for sid, spec in schemes.items():
+        match_cols = [str(c) for c in spec["match"]]
+        plan = build_medication_contrast_plan(
+            {**cfg, "match": match_cols}, require_embedding_models=not desc_only
+        )
+        summary, _ = contrasts(blocks, meta, plan, n_jobs=n_jobs, include=grid_contrasts)
+        by_src = summary["by_source"][source]
+        for cname in grid_contrasts:
+            if "skipped" in by_src[cname]:
+                raise RuntimeError(f"Scheme {sid!r} skipped {cname!r}: {by_src[cname]['skipped']}")
+        scheme_payload[str(sid)] = {
+            "label": str(spec["label"]),
+            "requested_match": match_cols,
+            "against_draws": by_src["unmedicated_vs_control"],
+            "transfer": by_src["transfer"],
+            "drug_transfer": by_src["drug_transfer"],
+        }
+
+    payload = {
+        "counts": counts,
+        "feature_names": feat_names,
+        "settings": {
+            "control_ratio": plan0.control_ratio,
+            "n_draws": plan0.n_draws,
+            "n_repeats": plan0.n_repeats,
+            "n_components": plan0.n_components,
+            "desc": str(cfg["desc"]),
+            "exclude_switched_unmedicated": bool(cfg["exclude_switched_unmedicated"]),
+        },
+        "schemes": scheme_payload,
+    }
+    return write_json(Path(output_path).expanduser().resolve(), payload)
 
 
 def run(config: dict[str, Any]) -> Path:
     config = widen_group_filters({"session_col": "session", "n_jobs": 1, **config})
-    desc_only = bool(config.get("descriptor_table_path") and not config.get("embedding_models"))
+    desc_only = bool(config["descriptor_table_path"] and not config["embedding_models"])
     plan = build_medication_contrast_plan(config, require_embedding_models=not desc_only)
     _, derivative_root, *_ = resolve_decoding_paths(config, input_mode="medication_contrast")
     derivative_root.mkdir(parents=True, exist_ok=True)
@@ -952,7 +1139,7 @@ def run(config: dict[str, Any]) -> Path:
     )
     blocks, meta = load_children(config, plan)
     summary, draws = contrasts(blocks, meta, plan, n_jobs=int(config["n_jobs"]))
-    summary["n_children_two_labels"] = int(meta.attrs.get("n_children_two_labels", 0))
+    summary["n_children_two_labels"] = int(meta.attrs["n_children_two_labels"])
     draws.to_csv(derivative_root / "draws.csv", index=False)
     (derivative_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     write_run_status(derivative_root, "SUCCESS")
@@ -960,60 +1147,68 @@ def run(config: dict[str, Any]) -> Path:
     return derivative_root
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--cohort_config", required=True, help="Cohort config (configs/cohorts/).")
-    parser.add_argument(
+def main(argv: Sequence[str] | None = None) -> Path:
+    """CLI entry point with ``run`` and ``grid`` subcommands."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--cohort_config", required=True, help="Cohort config (configs/cohorts/).")
+    common.add_argument(
         "--analysis_config",
         required=True,
         help="Analysis config (configs/analyses/decoding/medication_contrast.yaml).",
     )
-    parser.add_argument("--bids_root", default=None)
-    parser.add_argument("--metadata", default=None)
-    parser.add_argument("--desc", default="base", choices=["base", "baserejected"])
-    parser.add_argument("--target", default=None, help="Override the config's target eval.")
-    parser.add_argument("--embedding_derivative_root", default=None)
-    parser.add_argument(
-        "--embedding_models",
-        nargs="*",
-        default=None,
-        help=(
-            "Override the config's embedding_models list "
-            "(empty with --descriptor_table_path for descriptors only)."
-        ),
-    )
-    parser.add_argument(
-        "--descriptor_table_path", default=None, help="sensor_recording_features.parquet"
-    )
-    parser.add_argument("--derivative_root", default=None, help="Decoding output root.")
-    parser.add_argument("--n_draws", type=int, default=None)
-    parser.add_argument("--n_jobs", type=int, default=None)
-    parser.add_argument(
-        "--match",
-        default=None,
-        help="Covariates the draws are matched on, comma-separated from the config's "
-        "covariates, or 'none' for random draws (default: the config's match).",
-    )
-    args = parser.parse_args()
+    for flag in (
+        "--bids_root",
+        "--metadata",
+        "--target",
+        "--embedding_derivative_root",
+        "--descriptor_table_path",
+        "--derivative_root",
+    ):
+        common.add_argument(flag, default=None)
+    common.add_argument("--desc", default="base", choices=["base", "baserejected"])
+    common.add_argument("--embedding_models", nargs="*", default=None)
+    common.add_argument("--n_draws", type=int, default=None)
+    common.add_argument("--n_jobs", type=int, default=None)
+
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_run = sub.add_parser("run", parents=[common])
+    p_run.add_argument("--match", default=None)
+    p_grid = sub.add_parser("grid", parents=[common])
+    p_grid.add_argument("--output", type=Path, required=True)
+    p_grid.add_argument("--source", default="descriptors")
+    p_grid.add_argument("--schemes", nargs="*", default=None)
+
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
-    match = None if args.match is None else [] if args.match == "none" else args.match.split(",")
-    run(
-        resolve_cli_config(
-            cohort_config=args.cohort_config,
-            analysis_config=args.analysis_config,
-            bids_root=args.bids_root,
-            metadata=args.metadata,
-            desc=args.desc,
-            target=args.target,
-            embedding_derivative_root=args.embedding_derivative_root,
-            embedding_models=args.embedding_models,
-            descriptor_table_path=args.descriptor_table_path,
-            derivative_root=args.derivative_root,
-            n_draws=args.n_draws,
-            n_jobs=args.n_jobs,
-            match=match,
-        )
+    keys = (
+        "cohort_config",
+        "analysis_config",
+        "bids_root",
+        "metadata",
+        "desc",
+        "target",
+        "embedding_derivative_root",
+        "embedding_models",
+        "descriptor_table_path",
+        "derivative_root",
+        "n_draws",
+        "n_jobs",
     )
+    overrides = {k: getattr(args, k) for k in keys}
+    if args.command == "grid":
+        cfg = resolve_cli_config(**overrides)
+        all_schemes = cfg["grid_schemes"]
+        selected = (
+            all_schemes
+            if args.schemes is None
+            else {str(k): all_schemes[str(k)] for k in args.schemes}
+        )
+        return build_medication_contrast_grid(
+            cfg, schemes=selected, output_path=args.output, source=str(args.source)
+        )
+    match = None if args.match is None else [] if args.match == "none" else args.match.split(",")
+    return run(resolve_cli_config(**overrides, match=match))
 
 
 if __name__ == "__main__":

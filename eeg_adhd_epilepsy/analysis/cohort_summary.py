@@ -46,26 +46,6 @@ ALL_GROUPS = (
     "all",
 )
 _REP_COLS = ("age", "age_group", "sex", "psychostimulant", "psychostimulant_category")
-_TOTAL_KEYS = (
-    "raw_metadata_rows raw_unique_children clean_bids_rows clean_bids_unique_children "
-    "pre_cleaning_excluded_children post_cleaning_excluded_children analysed_children "
-    "excluded_children"
-).split()
-_G_KEYS = (
-    "n_children n_raw_recordings_total raw_recordings_per_child_median "
-    "raw_recordings_per_child_min raw_recordings_per_child_max n_adhd_yes n_adhd_no "
-    "n_adhd_uncertain_missing n_epilepsy_yes n_asm_resistant n_autism_yes n_with_ec n_with_eo"
-).split()
-
-
-def _parquet_rep(fp: Path, cls_cfg: Mapping[str, Any]) -> str:
-    return "epoch" if "epoch" in pq.read_schema(fp).names else str(cls_cfg["representation"])
-
-
-def _add_qc_subjects(container: Any, cfg: Mapping[str, Any], out: set[str]) -> None:
-    if container.X.shape[0] > 0:
-        kept, _ = apply_unit_qc(container, container, cfg)
-        out.update(bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str))
 
 
 def _base_qc_cfg(cls_cfg: Mapping[str, Any], p_path: Path) -> dict[str, Any]:
@@ -83,10 +63,14 @@ def _collect_qc_ec_eo(
 ) -> tuple[set[str], set[str]]:
     ec_s, eo_s = set(), set()
     for fp in pqs:
-        rep = _parquet_rep(fp, cls_cfg)
+        rep = "epoch" if "epoch" in pq.read_schema(fp).names else str(cls_cfg["representation"])
         for cond, tgt in (("EC_baseline", ec_s), ("EO_baseline", eo_s)):
             for container, cfg in loader_fn(fp, rep, cond):
-                _add_qc_subjects(container, cfg, tgt)
+                if container.X.shape[0] > 0:
+                    kept, _ = apply_unit_qc(container, container, cfg)
+                    tgt.update(
+                        bids_subject(s) for s in np.asarray(kept.coords["subject"]).astype(str)
+                    )
     return ec_s, eo_s
 
 
@@ -99,9 +83,6 @@ def usable_subjects_from_features(
 ) -> tuple[set[str], set[str]]:
     """Return bare BIDS subject IDs surviving cohort-scoped QC in EC and EO."""
     pqs = [Path(p).expanduser() for p in features_parquets]
-    if not pqs or not cohort_configs:
-        raise ValueError("features_parquets and cohort_configs must be non-empty.")
-    _ = classical_config["qc"]["outlier"]["group_by"]
     p_path = Path(participants_tsv).expanduser()
     base = _base_qc_cfg(classical_config, p_path) | {
         "group_col": patient_id_col(read_participants(p_path))
@@ -109,7 +90,6 @@ def usable_subjects_from_features(
 
     def _iter(fp: Path, rep: str, cond: str) -> Any:
         for c_cfg in cohort_configs:
-            _ = c_cfg["group_filters"]
             extra = {
                 "descriptor_table_path": str(fp),
                 "subject_col": str(c_cfg["subject_col"]),
@@ -225,18 +205,15 @@ def build_cohort_aggregates(
     *,
     patients_metadata_csv: Path,
     removed_json: Path,
+    participants_tsv: Path,
     features_parquets: Sequence[Path],
     classical_config_yaml: Path,
     cohort_config_yamls: Sequence[Path],
-    participants_tsv: Path | None = None,
-    bids_root: Path | None = None,
 ) -> dict[str, Any]:
     """Compute mutually exclusive child-level cohort and exclusion aggregates (zero IDs)."""
     raw_df = read_table(Path(patients_metadata_csv).expanduser(), drop_all_empty=False)
     rem_df = pd.DataFrame(read_json(Path(removed_json).expanduser())["removed_rows"])
-    if participants_tsv is None and bids_root is None:
-        raise ValueError("One of participants_tsv or bids_root is required.")
-    p_path = Path(participants_tsv) if participants_tsv else Path(bids_root) / "participants.tsv"  # type: ignore[arg-type]
+    p_path = Path(participants_tsv).expanduser()
     bids_df, pqs = read_participants(p_path), [Path(p).expanduser() for p in features_parquets]
     cls_cfg = load_yaml_config(Path(classical_config_yaml).expanduser().resolve())
     coh_cfgs = [load_yaml_config(Path(cp).expanduser().resolve()) for cp in cohort_config_yamls]
@@ -297,39 +274,57 @@ def build_cohort_aggregates(
         rc = np.array([], int) if r.empty else r["n_raw_rows"].to_numpy(int)
         ac = r["adhd_child"]
         ec_n, eo_n = (int(r["has_ec"].sum()), int(r["has_eo"].sum())) if inc else (None, None)
-        s0 = (len(r), int(rc.sum()), float(np.median(rc)) if len(rc) else 0.0)
-        s1 = (int(rc.min()) if len(rc) else 0, int(rc.max()) if len(rc) else 0)
-        s2 = tuple(int((ac == v).sum()) for v in ("yes", "no", "unc"))
-        s3 = (int(r["epi"].sum()), int(r["asm"].sum()), int(r["aut"].sum()), ec_n, eo_n)
         groups[key] = (
-            dict(zip(_G_KEYS, (*s0, *s1, *s2, *s3), strict=True))
+            {
+                "n_children": len(r),
+                "n_raw_recordings_total": int(rc.sum()),
+                "raw_recordings_per_child_median": float(np.median(rc)) if len(rc) else 0.0,
+                "raw_recordings_per_child_min": int(rc.min()) if len(rc) else 0,
+                "raw_recordings_per_child_max": int(rc.max()) if len(rc) else 0,
+                "n_adhd_yes": int((ac == "yes").sum()),
+                "n_adhd_no": int((ac == "no").sum()),
+                "n_adhd_uncertain_missing": int((ac == "unc").sum()),
+                "n_epilepsy_yes": int(r["epi"].sum()),
+                "n_asm_resistant": int(r["asm"].sum()),
+                "n_autism_yes": int(r["aut"].sum()),
+                "n_with_ec": ec_n,
+                "n_with_eo": eo_n,
+            }
             | summarize_demographics(r)
             | summarize_medications(r)
         )
     na, nb, nr = int(cdf["is_analysed"].sum()), len(bids_by), len(raw_by)
-    totals = (len(raw_df), nr, len(bids_df), nb, nr - nb, nb - na, na, nr - na)
-    return normalize_cohort_aggregates(
-        {"dataset_totals": dict(zip(_TOTAL_KEYS, totals, strict=True)), "groups": groups}
-    )
+    dataset_totals = {
+        "raw_metadata_rows": len(raw_df),
+        "raw_unique_children": nr,
+        "clean_bids_rows": len(bids_df),
+        "clean_bids_unique_children": nb,
+        "pre_cleaning_excluded_children": nr - nb,
+        "post_cleaning_excluded_children": nb - na,
+        "analysed_children": na,
+        "excluded_children": nr - na,
+    }
+    return normalize_cohort_aggregates({"dataset_totals": dataset_totals, "groups": groups})
 
 
 def main(argv: Sequence[str] | None = None) -> Path:
     """CLI entry point registered as ``eeg-cohort-summary``."""
     p = argparse.ArgumentParser(description="Build zero-ID cohort characteristics JSON.")
-    for f in ("--patients-metadata", "--removed-json", "--classical-config", "--output"):
+    for f in (
+        "--patients-metadata",
+        "--removed-json",
+        "--participants-tsv",
+        "--classical-config",
+        "--output",
+    ):
         p.add_argument(f, type=Path, required=True)
     for f in ("--features-parquet", "--cohort-config"):
         p.add_argument(f, type=Path, action="extend", nargs="+", required=True)
-    for f in ("--participants-tsv", "--bids-root"):
-        p.add_argument(f, type=Path, default=None)
     a = p.parse_args(argv)
-    if a.participants_tsv is None and a.bids_root is None:
-        p.error("One of --participants-tsv or --bids-root is required.")
     res = build_cohort_aggregates(
         patients_metadata_csv=a.patients_metadata,
         removed_json=a.removed_json,
         participants_tsv=a.participants_tsv,
-        bids_root=a.bids_root,
         features_parquets=a.features_parquet,
         classical_config_yaml=a.classical_config,
         cohort_config_yamls=a.cohort_config,

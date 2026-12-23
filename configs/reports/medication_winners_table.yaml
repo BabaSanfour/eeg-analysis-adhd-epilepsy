@@ -1,0 +1,18 @@
+# Configuration for the medication decoding winners CSV and LaTeX table (eeg-decoding-table).
+table_type: "decoding_winners"
+parbox_width_mm: 18.0
+show_section_headers: true
+paths: {labels: "decoding_labels.yaml", chance_summary: "derived/medication_cross_scope_chance.parquet", descriptors_yaml: "../descriptors.yaml", descriptor_catalog_table: "descriptor_catalog_table.yaml"}
+outputs: {output_dir: "tables", table_stem: "medication_winners_table"}
+
+analyses:
+  - {series: "matched_eeg", matched: true, kind: "descriptors"}
+  - {series: "unmatched_eeg", matched: false, kind: "descriptors"}
+  - {series: "matching_variables_only", matched: false, kind: "metadata"}
+
+sections:
+  - {title: "MPH against non-ADHD children", count_groups: "ADHD / non-ADHD", target: "med_adhd_vs_ctrl", scopes: ["best"], groups: [{label: "All children", tex_label: null, cohort: "mph_01_all_subjects_total"}, {label: "Without autism", tex_label: null, cohort: "mph_03_no_autism_total"}, {label: "Without epilepsy", tex_label: null, cohort: "mph_02_no_epilepsy_total"}, {label: "Neither epilepsy nor autism", tex_label: 'Neither epilepsy\\nor autism', cohort: "mph_04_no_comorbidities_total"}]}
+  - {title: "LDX against non-ADHD children", count_groups: "ADHD / non-ADHD", target: "med_adhd_vs_ctrl", scopes: ["best"], groups: [{label: "All children", tex_label: null, cohort: "lis_01_all_subjects_total"}, {label: "Without autism", tex_label: null, cohort: "lis_03_no_autism_total"}, {label: "Without epilepsy", tex_label: null, cohort: "lis_02_no_epilepsy_total"}, {label: "Neither epilepsy nor autism", tex_label: 'Neither epilepsy\\nor autism', cohort: "lis_04_no_comorbidities_total"}]}
+  - {title: "Unmedicated against non-ADHD children", count_groups: "ADHD / non-ADHD", target: "unmed_adhd_vs_ctrl", scopes: ["best"], groups: [{label: "All children", tex_label: null, cohort: "unmed_01_all_subjects_total"}, {label: "Without autism", tex_label: null, cohort: "unmed_03_no_autism_total"}]}
+  - {title: "LDX / MPH", count_groups: "LDX / MPH", target: "ldx_vs_mph", scopes: ["best"], groups: [{label: "All children", tex_label: null, cohort: "mphldx_01_all_subjects_total"}, {label: "Without autism", tex_label: null, cohort: "mphldx_03_no_autism_total"}, {label: "Without epilepsy", tex_label: null, cohort: "mphldx_02_no_epilepsy_total"}, {label: "Neither epilepsy nor autism", tex_label: 'Neither epilepsy\\nor autism', cohort: "mphldx_04_no_comorbidities_total"}]}
+  - {title: "Medicated / unmedicated", count_groups: "Medicated / unmedicated", target: "med_vs_unmed_adhd", scopes: ["best"], groups: [{label: "All children", tex_label: null, cohort: "medunmed_01_all_subjects_total"}, {label: "Without autism", tex_label: null, cohort: "medunmed_03_no_autism_total"}]}

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +18,6 @@ from mne_denoise.dss import (
 import eeg_adhd_epilepsy.viz.preproc_qc as viz_qc
 
 from . import thresholds  # within utils package
-
-LOGGER = logging.getLogger(__name__)
 
 
 def _resolve_eog_detection_channels(raw: mne.io.BaseRaw) -> tuple[list[str] | None, str]:

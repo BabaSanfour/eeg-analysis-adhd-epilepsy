@@ -2,14 +2,19 @@
 
 coverage_fraction: 0.80
 n_shuffles: 1000
-ba_n_bootstrap: 1000
+ba_n_bootstrap: 2000
 window_seconds: 10
 max_dropped_rows: 0
+max_dropped_pairs: null
 
 # Matched-pair targets whose within-pair labels need not balance to {0, 1}.
 unbalanced_pair_targets:
   - sex_separation
   - age_separation
+
+# Within-child paired targets (one child appears once per class, paired by child ID).
+within_child_targets:
+  - condition_separation
 
 null_curves:
   n_points: 22

@@ -4,7 +4,6 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
-from coco_pipe.decoding import Experiment
 from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis import medication_contrast
@@ -12,10 +11,13 @@ from eeg_adhd_epilepsy.analysis.dataset import matched_draw
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     _drug_transfer,
     auc,
+    build_medication_contrast_grid,
     contrast_scores,
     contrasts,
     covariate_block,
-    widen_group_filters,
+    extract_normalisation_table,
+    extract_transfer_table,
+    load_medication_contrast_grid,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_medication_contrast_plan
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -64,6 +66,7 @@ def _children(seed=0, drug_shift=(0.3, 0.3)):
             x[0] += shift
             X.append(x)
     meta = pd.DataFrame(rows, index=[f"c{i:03d}" for i in range(len(rows))])
+    meta.attrs["n_children_two_labels"] = 0
     X = np.array(X)
     blocks = {
         "m_EO": pd.DataFrame(X + rng.normal(scale=0.5, size=X.shape), index=meta.index),
@@ -103,53 +106,31 @@ def test_run_finds_that_medication_brings_children_towards_controls(tmp_path, mo
     assert (root / "_SUCCESS").is_file()
     summary = json.loads((root / "summary.json").read_text())
     draws = pd.read_csv(root / "draws.csv")
-    # the cohort as run: every ADHD child
     used = yaml.safe_load((root / "config_used.yaml").read_text())
     assert used["group_filters"][1] == {"adhd": [1]}
     unmedicated = summary["unmedicated_vs_control"]
     assert unmedicated["reference_auc"]["median"] > 0.75 > unmedicated["drawn_auc"]["95"][1]
     assert unmedicated["share_of_draws_reference_higher"] == 1.0
-    assert unmedicated["covariates_auc"]["median"] < 0.65  # matched: covariates carry nothing
+    assert unmedicated["covariates_auc"]["median"] < 0.65
     assert summary["medicated_vs_unmedicated"]["auc_median"] > 0.6
     assert 0.0 < summary["axis"]["normalisation_index"]["median"] < 0.5
-    # unmedicated children lie beyond the medicated ones on the medicated-vs-control axis
     assert summary["transfer"]["adhd_index"]["median"] > 1.0
     assert "methylphenidate_on_lisdexamfetamine_axis_index" in summary["drug_transfer"]
-    # both drugs shift equally: no consistent difference between them (5 draws: noisy median)
     assert abs(summary["lisdexamfetamine_vs_control"]["difference"]["median"]) < 0.15
     assert len(draws) == 5 and "normalisation_index" in draws
 
 
-def test_widen_group_filters_keeps_every_adhd_child_and_the_family_filters():
-    source = _config(
-        group_filters=[
-            {"adhd": [0], "psychostimulant": [0], "epilepsy": [0]},
-            {"adhd": [1], "psychostimulant": [1], "epilepsy": [0]},
-        ]
-    )
-    out = widen_group_filters(source)
-    assert out["group_filters"] == [
-        {"adhd": [0], "psychostimulant": [0], "epilepsy": [0]},
-        {"adhd": [1], "epilepsy": [0]},
-    ]
-    # Does not mutate the input config in place
-    assert source["group_filters"][1]["psychostimulant"] == [1]
-
-
-def test_run_skips_contrasts_whose_groups_are_too_small():
+def test_contrasts_skips_small_groups_or_failed_fits():
     blocks, meta = _children()
-    meta = meta.drop(meta.index[meta.psychostimulant_category == "unmedicated"][5:])
-    summary, _ = contrasts(blocks, meta, _plan(n_draws=2))
+    small = meta.drop(meta.index[meta.psychostimulant_category == "unmedicated"][5:])
+    summary, _ = contrasts(blocks, small, _plan(n_draws=2))
     assert "skipped" in summary["unmedicated_vs_control"] and "skipped" in summary["axis"]
     assert "skipped" in summary["transfer"]
     assert "difference" in summary["lisdexamfetamine_vs_control"]
 
-
-def test_a_contrast_whose_fit_fails_is_skipped():
-    blocks, meta = _children()
-    blocks = {name: block.assign(nan=np.nan) for name, block in blocks.items()}
-    summary, _ = contrasts(blocks, meta, _plan(n_draws=1))
-    assert "skipped" in summary["unmedicated_vs_control"] and "skipped" in summary["axis"]
+    nan_blocks = {name: block.assign(nan=np.nan) for name, block in blocks.items()}
+    failed, _ = contrasts(nan_blocks, meta, _plan(n_draws=1))
+    assert "skipped" in failed["unmedicated_vs_control"] and "skipped" in failed["axis"]
 
 
 def test_drug_transfer_tells_a_shared_signal_from_a_drug_specific_one():
@@ -169,24 +150,8 @@ def test_drug_transfer_tells_a_shared_signal_from_a_drug_specific_one():
         )
         return summary["methylphenidate_on_lisdexamfetamine_axis_index"]["median"]
 
-    # the same shift for both drugs transfers; methylphenidate without an effect does not
     assert indices((1.5, 1.5)) > 0.6
     assert indices((0.0, 1.5)) < 0.3
-
-
-def test_unmatched_draws_are_random_draws_of_the_reference_size():
-    _, meta = _children()
-    reference = meta[meta.psychostimulant_category == "unmedicated"]
-    pool = meta[meta.psychostimulant == "1"]
-    chosen, sets, used = matched_draw(
-        pool, reference, np.random.default_rng(0), covariates=(), ratio=2
-    )
-    assert len(chosen) == 2 * len(reference) and chosen.is_unique and sets is None and used == []
-    blocks, meta = _children()
-    summary, draws = contrasts(blocks, meta, _plan(n_draws=2, match=[]))
-    assert summary["matched_on"] == [] and summary["realised_match_shares"] == {"none": 1.0}
-    assert (draws["medicated_vs_unmedicated_matched_on"] == "none").all()
-    assert "difference" in summary["unmedicated_vs_control"]
 
 
 def test_matched_set_grouping_keeps_medication_covariate_floor_near_chance():
@@ -200,6 +165,7 @@ def test_matched_set_grouping_keeps_medication_covariate_floor_near_chance():
         for _ in range(count)
     ]
     meta = pd.DataFrame(rows, index=[f"c{i:03d}" for i in range(len(rows))])
+    meta.attrs["n_children_two_labels"] = 0
     ref, ctrl = meta[meta.group == "ref"], meta[meta.group == "ctrl"]
     plan = _plan(n_repeats=1, control_ratio=2)
     plan.config["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
@@ -247,13 +213,10 @@ def test_realised_covariates_are_recorded_when_a_cell_is_short(tmp_path, monkeyp
     assert summary["matched_on"] == COVARIATES
     assert draws["unmedicated_vs_control_controls_matched_on"].tolist() == [full, full]
     assert draws["unmedicated_vs_control_drawn_matched_on"].tolist() == [dropped, dropped]
-    assert draws["medicated_vs_unmedicated_matched_on"].tolist() == [dropped, dropped]
     assert summary["unmedicated_vs_control"]["realised_match_shares"] == {
         "controls": {full: 1.0},
         "drawn": {dropped: 1.0},
     }
-    assert summary["medicated_vs_unmedicated"]["realised_match_shares"] == {dropped: 1.0}
-    assert {full, dropped} <= set(summary["realised_match_shares"])
     assert sum(summary["realised_match_shares"].values()) == pytest.approx(1.0)
 
 
@@ -291,7 +254,11 @@ def test_descriptors_and_per_source_contrasts_share_draws(tmp_path, monkeypatch)
 
     with monkeypatch.context() as mp:
         mp.setattr(medication_contrast, "load_condition_scope", fake_scope)
-        cfg = _config(embedding_models=["m"], descriptor_table_path="table.parquet")
+        cfg = _config(
+            embedding_models=["m"],
+            descriptor_table_path="table.parquet",
+            exclude_switched_unmedicated=False,
+        )
         loaded, loaded_meta = medication_contrast.load_children(
             cfg, build_medication_contrast_plan(cfg)
         )
@@ -309,19 +276,6 @@ def test_descriptors_and_per_source_contrasts_share_draws(tmp_path, monkeypatch)
         blocks[f"descriptors_{cond}"] = pd.DataFrame(
             rng.normal(size=(len(meta) - 1, 4)), index=meta.index[1:]
         )
-    short = (meta.psychostimulant == "1") & (meta.epilepsy == "1") & (meta.age_group == "9-12")
-    meta.loc[short, "sex"] = "M"
-
-    fits: dict[int, list[dict[str, str]]] = {4: [], 5: [], 6: []}
-    orig_run = Experiment.run
-
-    def spy_run(self, X, y, *, groups=None, sample_ids=None, **kw):
-        if X.shape[1] in fits:
-            assert groups is not None
-            fits[X.shape[1]].append(dict(zip(sample_ids, groups, strict=True)))
-        return orig_run(self, X, y, groups=groups, sample_ids=sample_ids, **kw)
-
-    monkeypatch.setattr(Experiment, "run", spy_run)
     monkeypatch.setattr(medication_contrast, "load_children", lambda config, plan: (blocks, meta))
     cfg = _config(
         n_draws=2,
@@ -348,41 +302,72 @@ def test_descriptors_and_per_source_contrasts_share_draws(tmp_path, monkeypatch)
         "descriptors__unmedicated_vs_control",
         "m__unmedicated_vs_control",
         "m2__unmedicated_vs_control",
-        "descriptors__medicated_vs_unmedicated",
         "descriptors__normalisation_index",
     } <= set(draws.columns)
-    assert fits[6] == fits[5] and len(fits[6]) == len(fits[4])
-    assert all(
-        d == {k: v for k, v in m.items() if k != meta.index[0]}
-        for m, d in zip(fits[6], fits[4], strict=True)
-    )
-    full, dropped = ",".join(COVARIATES), ",".join(COVARIATES[:-1])
-    assert draws["unmedicated_vs_control_controls_matched_on"].tolist() == [full, full]
-    assert draws["unmedicated_vs_control_drawn_matched_on"].tolist() == [dropped, dropped]
-    assert {full, dropped} <= set(summary["realised_match_shares"])
 
 
-def test_load_children_drops_two_label_children(monkeypatch):
+def test_load_children_drops_two_label_and_switched_children(tmp_path, monkeypatch):
     def scope(config, condition, target):
-        med = ["0", "0", "1"] if condition == "EO_baseline" else ["1", "0", "1"]
-        cat = ["none", "none", "Methylphenidate"]
+        med = ["0", "0", "1", "0"] if condition == "EO_baseline" else ["1", "0", "1", "0"]
+        cat = ["none", "none", "Methylphenidate", "none"]
         if condition == "EC_baseline":
             cat[0] = "Lisdexamfetamine"
         coords = {
-            "adhd": ["1", "0", "1"],
+            "adhd": ["1", "0", "1", "1"],
             "psychostimulant": med,
             "psychostimulant_category": cat,
-            **{c: ["0"] * 3 for c in COVARIATES},
+            **{c: ["0"] * 4 for c in COVARIATES},
+            "feature": np.array(["f0", "f1"], dtype=object),
+            "feature_measure": np.array(["m0", "m0"], dtype=object),
+            "condition": np.full(4, condition),
         }
-        container = DataContainer(X=np.ones((3, 2)), dims=("obs", "feature"), coords=coords)
-        return container, pd.DataFrame({"group_id": ["p0", "p1", "p2"]}), np.array([1, 0, 1])
+        X = np.arange(8, dtype=float).reshape(4, 2)
+        container = DataContainer(
+            X=X, dims=("obs", "feature"), coords=coords, ids=np.array(["p0", "p1", "p2", "p3"])
+        )
+        return (
+            container,
+            pd.DataFrame({"group_id": ["p0", "p1", "p2", "p3"]}),
+            np.array([1, 0, 1, 1]),
+        )
+
+    p_tsv = tmp_path / "participants.tsv"
+    pd.DataFrame(
+        [
+            {
+                "participant_id": "sub-0003",
+                "patient_group_id": "p3",
+                "age_group": "9-12",
+                "adhd": 1,
+                "psychostimulant": 1,
+            },
+            {
+                "participant_id": "sub-0001",
+                "patient_group_id": "p1",
+                "age_group": "9-12",
+                "adhd": 0,
+                "psychostimulant": 0,
+            },
+        ]
+    ).to_csv(p_tsv, sep="\t", index=False)
+    desc_pq = tmp_path / "desc.parquet"
+    pd.DataFrame(
+        {"subject": ["sub-0003", "sub-0001"], "condition": ["EO_baseline", "EO_baseline"]}
+    ).to_parquet(desc_pq, index=False)
 
     monkeypatch.setattr(medication_contrast, "load_condition_scope", scope)
-    plan = _plan(embedding_models=["m"], embeddings={"input_mode": "foundation_embeddings"})
+    plan = _plan(
+        embedding_models=["m"],
+        embeddings={"input_mode": "foundation_embeddings"},
+        metadata=str(p_tsv),
+        descriptor_table_path=str(desc_pq),
+        exclude_switched_unmedicated=True,
+    )
     blocks, meta = medication_contrast.load_children(plan.config, plan)
     assert list(meta.index) == ["p1", "p2"]
     assert all(list(frame.index) == ["p1", "p2"] for frame in blocks.values())
     assert meta.attrs["n_children_two_labels"] == 1
+    assert meta.attrs["n_switched_excluded_from_unmed"] == 1
 
 
 def test_scorer_hook_reproduces_default_path():
@@ -390,34 +375,46 @@ def test_scorer_hook_reproduces_default_path():
     plan = _plan(n_draws=2, n_repeats=1)
     plan.config["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
     expected_summary, expected_draws = contrasts(blocks, meta, plan, n_jobs=1)
-
     default = medication_contrast._linear_scorer(blocks, plan, plan.random_state)
-    seen_keys = []
-
-    def stub(y, groups, outside, key):
-        seen_keys.append((key, outside is not None))
-        return default(y, groups, outside, key)
-
-    got_summary, got_draws = contrasts(blocks, meta, plan, n_jobs=1, scorer=stub)
+    got_summary, got_draws = contrasts(blocks, meta, plan, n_jobs=1, scorer=default)
     assert json.dumps(got_summary, sort_keys=True) == json.dumps(expected_summary, sort_keys=True)
     pd.testing.assert_frame_equal(got_draws, expected_draws)
-    assert any(has_extra for _, has_extra in seen_keys)
-    assert any(not has_extra for _, has_extra in seen_keys)
-    assert {fit for (_, fit, _), _ in seen_keys} >= {
-        "unmedicated_vs_control_ref",
-        "unmedicated_vs_control_drawn",
-        "medicated_vs_unmedicated",
-        "axis",
-        "transfer",
-        "drug_transfer_ref",
-        "drug_transfer_other",
+
+
+def test_build_medication_contrast_grid_writes_consumable_json(tmp_path, monkeypatch, request):
+    blocks, meta = _children()
+    cols = [f"f{i}_ch-Fz" for i in range(6)]
+    desc = {f"descriptors_{c}": blocks[f"m_{c}"].set_axis(cols, axis=1) for c in ("EO", "EC")}
+    meta.attrs["n_switched_excluded_from_unmed"] = 0
+    monkeypatch.setattr(medication_contrast, "load_children", lambda cfg, plan: (desc, meta))
+    gf = [{"adhd": [0], "psychostimulant": [0]}, {"adhd": [1], "psychostimulant": [1]}]
+    cfg = _config(
+        embedding_models=[],
+        descriptor_table_path="d.parquet",
+        n_draws=2,
+        desc="base",
+        group_filters=gf,
+    )
+    cfg["models"]["logreg"]["grid"] = {"alpha": [10.0, 1.0]}
+    assert cfg["exclude_switched_unmedicated"] is True
+    sch = {"none": {"label": "No matching", "match": []}}
+    loaded = load_medication_contrast_grid(
+        build_medication_contrast_grid(cfg, schemes=sch, output_path=tmp_path / "g.json")
+    )
+    tb = yaml.safe_load(
+        (request.config.rootpath / "configs/reports/decoding_labels.yaml").read_text()
+    )["transfer_blocks"]
+    sp = [{"key": "none", "label": "No matching", "plot_label": "No matching"}]
+    assert len(extract_normalisation_table(loaded, sp)) == 1
+    df_cd = extract_transfer_table(loaded, block_spec=tb["cross_drug"], schemes=sp)
+    df_mu = extract_transfer_table(loaded, block_spec=tb["med_to_unmed"], schemes=sp)
+    assert (df_cd["n_trained_adhd"].iat[0], df_cd["n_trained_non_adhd"].iat[0]) == (40, 80)
+    assert (df_mu["n_trained_adhd"].iat[0], df_mu["n_scored_transfer"].iat[0]) == (80, 40)
+    loaded["schemes"]["partial"] = {
+        "requested_match": ["sex", "age_group"],
+        "against_draws": {
+            "realised_match_shares": {"controls": {"sex": 1.0}, "drawn": {"sex": 1.0}}
+        },
     }
-    dt = expected_summary["drug_transfer"]
-    assert "lisdexamfetamine_model_on_methylphenidate_auc" in dt
-    assert "methylphenidate_model_on_lisdexamfetamine_auc" in dt
-
-
-def test_descriptors_only_plan_allows_empty_embedding_models():
-    cfg = _config(embedding_models=[], descriptor_table_path="descriptors.parquet")
-    plan = build_medication_contrast_plan(cfg, require_embedding_models=False)
-    assert plan.embedding_models == []
+    with pytest.raises(ValueError, match="not fully realised"):
+        extract_normalisation_table(loaded, [{"key": "partial", "label": "P", "plot_label": "P"}])

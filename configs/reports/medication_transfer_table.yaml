@@ -1,0 +1,29 @@
+# Configuration for the cross-drug and medicated-to-unmedicated transfer table (eeg-decoding-table).
+table_type: "medication_contrast"
+paths: {labels: "decoding_labels.yaml", medication_contrast: "derived/medication_contrast_grid.json"}
+outputs: {output_dir: "tables", table_stem: "medication_transfer_table"}
+
+blocks:
+  - source: "transfer"
+    transfer_block: "cross_drug"
+    block_name: "block1_cross_drug_transfer"
+    scheme_keys: ["none", "sex", "age_group", "autism", "age_sex", "epilepsy_asm", "epilepsy_asm_age_sex"]
+    wrap_width_mm: 34
+    wrap_min_len: 36
+    series_order: ["mph_on_ldx", "mph_on_mph", "ldx_on_mph", "ldx_on_ldx"]
+    csv_prefixes: ["col1_transfer", "col2_own", "col3_transfer", "col4_own"]
+    all_csv_prefixes: ["col1_transfer", "col2_own", "col3_transfer", "col4_own"]
+    header_rows: |
+      \multicolumn{{5}}{{@{{}}l}}{{\textbf{{MPH and LDX: model trained on one drug, tested on the other}} \textit{{({n_trained_adhd} per drug, {n_trained_non_adhd} non-ADHD per draw)}}}} \\
+  - source: "transfer"
+    transfer_block: "med_to_unmed"
+    block_name: "block2_med_to_unmed_transfer"
+    scheme_keys: ["none", "sex", "age_group", "autism", "age_sex"]
+    wrap_width_mm: null
+    wrap_min_len: null
+    series_order: ["med_on_unmed", "med_on_med"]
+    csv_prefixes: ["col1_transfer", "col2_own"]
+    all_csv_prefixes: ["col1_transfer", "col2_own", "col3_transfer", "col4_own"]
+    header_rows: |
+      \multicolumn{{3}}{{@{{}}l}}{{\textbf{{Medicated and unmedicated ADHD: model trained on medicated children, tested on unmedicated children}}}} \\
+      \multicolumn{{3}}{{@{{}}l}}{{\textit{{({n_trained_adhd} medicated and {n_trained_non_adhd} non-ADHD trained; {n_scored_transfer} unmedicated scored per draw)}}}} \\
