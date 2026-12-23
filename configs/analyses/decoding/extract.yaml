@@ -1,18 +1,9 @@
-# Configuration for extracting fit inventory and per-cell child predictions from completed sweeps.
-
-# Data versions and their decoding folders (relative to --results-root unless absolute).
+# Decoding sweep folders and run kinds to extract (relative to --results-root unless absolute).
 variants:
   base: decoding_base
   baserejected: decoding_baserejected
   base_30hz: decoding_base_30hz
   baserejected_30hz: decoding_baserejected_30hz
-
-# Within-child paired targets that keep one prediction row per child and class (eye state).
-within_child_targets:
-  - condition_separation
-
-# Selection dict (same keys as select_decoding_analyses); omit a key or set null for no filter.
-selection:
-  kinds:
-    - descriptors
-    - metadata
+kinds:
+  - descriptors
+  - metadata
