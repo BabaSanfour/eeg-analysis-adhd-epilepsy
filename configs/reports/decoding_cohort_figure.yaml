@@ -21,7 +21,7 @@ figure:
     value: 7.2
     subhead: 7.6
     title: 8.5
-  bottom_legend: {y_fig: 0.011, fontsize: 7.0, title: "Legend:", dot_diameter_mm: 1.15, dot_gap_mm: 0.65, lead_gap_mm: 1.50, inter_gap_mm: 1.70, dot_markersize: 3.7, items: [{color: "all", label: "All children"}, {color: "no_autism", label: "Without autism"}, {color: "with_epilepsy", label: "With epilepsy"}, {color: "no_epilepsy", label: "Without epilepsy"}, {color: "neither", label: "Neither epilepsy nor autism"}, {color: "mid_grey", label: "Other"}, {color: "between_curves", label: "Between 95% curves"}]}
+  bottom_legend: {y_fig: 0.011, fontsize: 7.0, title: "Legend:", dot_diameter_mm: 1.15, dot_gap_mm: 0.65, lead_gap_mm: 1.50, inter_gap_mm: 1.20, dot_markersize: 3.7, items: [{color: "all", label: "All children"}, {color: "no_autism", label: "Without autism"}, {color: "with_epilepsy", label: "With epilepsy"}, {color: "no_epilepsy", label: "Without epilepsy"}, {color: "neither", label: "Neither epilepsy nor autism"}, {color: "mid_grey", label: "Other"}, {color: "between_curves", label: "Within 95% chance range"}]}
   cloud_legend: null
 
 outputs:

@@ -133,7 +133,7 @@ def draw_cloud_panel(
     g_lo, g_hi = (
         eval_log_interp_bounds(x_grid, curve["grid_n"], curve["grid_lo"], curve["grid_hi"])
         if curve is not None
-        else chance_bounds_auc(x_grid)
+        else chance_bounds_auc(0.5 * x_grid, 0.5 * x_grid)
     )
     for g in (g_hi, g_lo):
         ax.plot(x_grid, g, color=COL_CHANCE_CURVE, lw=0.75, ls="--", zorder=3.2)
