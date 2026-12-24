@@ -239,7 +239,7 @@ def test_sex_age_winners_tables_and_figures(tmp_path, request):
                         if d:
                             c_r = dict(cohort=grp["cohort"], target=sec["target"], kind=kind)
                             c_r |= dict(n_children=30 + nn, child_auc=auc)
-                            cloud.append(c_r | {"guessing_position": "above"})
+                            cloud.append(c_r | {"chance_position": "above"})
         if pfx == "age":
             cloud.append({**cloud[0], "cohort": "pooled_01_all_subjects_age_9-18"})
         pd.DataFrame(cross).to_parquet(drv / f"{pfx}_cross_scope_chance.parquet", index=False)

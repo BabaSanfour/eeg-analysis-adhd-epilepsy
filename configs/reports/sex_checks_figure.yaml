@@ -21,10 +21,10 @@ figure:
     group_labelspacing: 0.20
     group_columnspacing: 1.15
     top_items:
-      - {kind: "dot", color: "cloud_inside", label: "Between the 95% chance curves"}
+      - {kind: "dot", color: "cloud_inside", label: "Within 95% chance range"}
       - {kind: "line", color: "slate", label: "95% chance curves"}
       - {kind: "ring", color: "ink", label: "Highest AUC of each cell in a and b"}
-    group_heading: "Outside the 95% chance curves"
+    group_heading: "Outside 95% chance range"
     group_items:
       - {color: "girls", label: "Girls"}
       - {color: "boys", label: "Boys"}
