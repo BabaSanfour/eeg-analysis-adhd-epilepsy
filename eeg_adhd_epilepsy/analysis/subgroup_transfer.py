@@ -68,6 +68,7 @@ def build_complete_pairs(
     valid = valid.assign(_st=valid[strata_col].astype(str).str.strip())
     grouped = dict(iter(valid.groupby(pd.to_numeric(valid["patient_group_id"]).astype("Int64"))))
 
+    # Use a stratum shared by both partners so children recorded at two ages keep their match.
     def _pair_stratum(pos_c: int, neg_c: int) -> str | None:
         p_r, n_r = grouped[pos_c], grouped[neg_c]
         if target == "med_adhd_vs_ctrl":
