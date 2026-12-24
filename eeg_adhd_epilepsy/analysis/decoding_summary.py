@@ -602,7 +602,7 @@ def build_score_matrix(
         raise ValueError(f"Expected unique 'target' in fits_df, got {sorted(targets)}.")
     target = next(iter(targets))
     within_child = target in {str(t) for t in within_child_targets}
-    fit_rows, per_fit, row_groups_list, y_map, n_cls = [], [], [], {}, 2
+    fit_rows, per_fit, row_groups_list, y_map, child_map, n_cls = [], [], [], {}, {}, 2
     for _, row in fits_df.iterrows():
         sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
         pcols = active_proba_columns(sub)
@@ -613,10 +613,13 @@ def build_score_matrix(
         n_cls = max(n_cls, len(pcols)) if is_mc else n_cls
         per_fit.append((units, pcols if is_mc else None))
         fit_rows.append(dict(row))
-        for ukey, y_val in zip(units["unit_key"], units["y"].astype(int), strict=True):
+        for ukey, cid, y_val in zip(
+            units["unit_key"], units["child"].astype(str), units["y"].astype(int), strict=True
+        ):
             if ukey in y_map and y_map[ukey] != y_val:
                 raise ValueError("Conflicting target labels for an inference unit across fits.")
             y_map[ukey] = y_val
+            child_map[ukey] = str(ukey) if within_child else cid
         if matched and not within_child:
             raw_keys = (
                 sub["inference_unit"].astype(str)
@@ -626,7 +629,7 @@ def build_score_matrix(
             row_groups_list.append(dict(zip(raw_keys, sub["Group"].astype(str), strict=True)))
 
     use_pairs = matched or within_child
-    unit_keys = sorted(y_map)
+    unit_keys = sorted(y_map, key=lambda uk: (child_map[uk], str(uk)))
     col_idx = {ukey: idx for idx, ukey in enumerate(unit_keys)}
     shape = (len(per_fit), len(unit_keys), n_cls) if n_cls > 2 else (len(per_fit), len(unit_keys))
     mat = np.full(shape, np.nan, dtype=np.float64)
@@ -649,9 +652,9 @@ def build_score_matrix(
                 pos_m = [uk for uk in members if y_map[uk] == 1]
                 neg_m = [uk for uk in members if y_map[uk] == 0]
                 if len(pos_m) == 1 and len(neg_m) == 1:
-                    pkey = _anon_key(pos_m[0])
+                    pkey = _anon_key(child_map[pos_m[0]])
                 elif len(members) >= 2:
-                    pkey = _anon_key(min(members, key=str))
+                    pkey = _anon_key(min(child_map[uk] for uk in members))
                 else:
                     continue
                 for uk in members:
@@ -661,7 +664,7 @@ def build_score_matrix(
     inv_max = 1.0 / int(n_fin.max())
     coords: dict[str, Any] = {
         "y": ("child", np.array([y_map[uk] for uk in unit_keys], np.int8)),
-        "child_id": ("child", np.array([_anon_key(uk) for uk in unit_keys], np.int64)),
+        "child_id": ("child", np.array([_anon_key(child_map[uk]) for uk in unit_keys], np.int64)),
     }
     if pair_mat is not None:
         coords[MATCH_PAIR_COL] = (("analysis", "child"), pair_mat)
