@@ -18,6 +18,7 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
     chance_bounds_auc,
     classify_chance_position,
     drop_incomplete_pairs,
+    eval_log_interp_bounds,
     merge_chance_shards,
     summarize_binary_cutoff_accuracy,
     summarize_chance,
@@ -92,7 +93,6 @@ def test_chance_band_p_value_and_above_band_equivalence():
         MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_pairs), 2)),
     }
     m0, kw = _META | {"coverage_frac": 1.0}, _CHANCE | {"n_shuffles": 1000}
-
     arr_sig = rng.normal(0.0, 1.0, size=(5, 2 * n_pairs))
     arr_sig[0] = labels * 2.5 + rng.normal(0.0, 0.4, size=2 * n_pairs)
     da_sig = xr.DataArray(arr_sig, dims=("analysis", "child"), coords=coords)
@@ -100,7 +100,6 @@ def test_chance_band_p_value_and_above_band_equivalence():
         {"EC_baseline": (da_sig, pd.DataFrame([m0] * 5))}, **(kw | {"seed": 7})
     )
     assert res_sig["above_chance"] is True and res_sig["p_highest"] <= 0.05
-
     base = np.repeat(np.linspace(0.0, 1.0, n_pairs), 2)
     arr_null = np.tile(base, (3, 1)) + rng.normal(0.0, 0.05, size=(3, 2 * n_pairs))
     da_null = xr.DataArray(arr_null, dims=("analysis", "child"), coords=coords)
@@ -117,10 +116,11 @@ def test_multiclass_null_curves_and_cutoff():
     ps = [[0.7 if j == i % 3 else 0.15 for j in range(3)] for i in range(18)]
     preds = pd.DataFrame([[f"g{i // 2}", f"c{i}", i % 3, *ps[i]] for i in range(18)], columns=cols)
     nc_kw = dict(n_points=5, n_shuffles=40, seed=1, grid_min=12.0, grid_max=1000.0)
-    curves = build_null_curves(build_analysis_summaries(fits, {("a1", "logreg"): preds}), **nc_kw)
-    assert (
-        classify_chance_position([18.0], None, [0.95], curve=curves["age_separation"])[0] == "above"
-    )
+    c = build_null_curves(build_analysis_summaries(fits, {("a1", "logreg"): preds}), **nc_kw)[
+        "age_separation"
+    ]
+    b = eval_log_interp_bounds([18.0], c["grid_n"], c["grid_lo"], c["grid_hi"])
+    assert classify_chance_position([0.95], *b)[0] == "above"
     assert chance_bounds_auc(415, 59)[1] == pytest.approx(0.5788, abs=1e-4)
     ba = summarize_binary_cutoff_accuracy([0, 0, 1, 1], [0.2, 0.4, 0.6, 0.8], n_bootstrap=10)
     assert ba["bal_acc_pct"] == pytest.approx(100.0)

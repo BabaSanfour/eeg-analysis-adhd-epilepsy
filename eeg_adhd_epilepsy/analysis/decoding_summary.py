@@ -112,14 +112,8 @@ def eval_log_interp_bounds(
     )
 
 
-def classify_chance_position(
-    n_pos: np.ndarray, n_neg: np.ndarray | None, aucs: np.ndarray, *, curve: Any = None
-) -> np.ndarray:
-    """Classify AUCs against analytical ``(n_pos, n_neg)`` or tabulated ``curve`` bounds."""
-    if curve is None:
-        lo, hi = chance_bounds_auc(n_pos, n_neg)
-    else:
-        lo, hi = eval_log_interp_bounds(n_pos, curve["grid_n"], curve["grid_lo"], curve["grid_hi"])
+def classify_chance_position(aucs: Any, lo: Any, hi: Any) -> np.ndarray:
+    """Classify analysis AUCs as ``'above'``, ``'below'``, or ``'inside'`` ``[lo, hi]``."""
     vals = np.asarray(aucs, dtype=float)
     return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
 
@@ -673,14 +667,15 @@ def _add_chance_position(
     curves = build_null_curves(mc, **null_curve_cfg) if not mc.empty and null_curve_cfg else {}
     if (~is_mc).any():
         b = out.loc[~is_mc]
-        pos = classify_chance_position(b["n_pos"], b["n_neg"], b["child_auc"])
+        pos = classify_chance_position(b["child_auc"], *chance_bounds_auc(b["n_pos"], b["n_neg"]))
         out.loc[~is_mc, "chance_position"] = pos
     for t, c in curves.items():
         if (m := out["target"].astype(str) == t).any():
             s = out.loc[m]
-            out.loc[m, "chance_position"] = classify_chance_position(
-                s["n_children"], None, s["child_auc"], curve=c
+            bounds = eval_log_interp_bounds(
+                s["n_children"], c["grid_n"], c["grid_lo"], c["grid_hi"]
             )
+            out.loc[m, "chance_position"] = classify_chance_position(s["child_auc"], *bounds)
     return out, curves
 
 
