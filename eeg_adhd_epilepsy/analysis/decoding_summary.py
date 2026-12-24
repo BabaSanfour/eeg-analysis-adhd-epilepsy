@@ -493,15 +493,11 @@ def summarize_chance(
     best_scope = max(required_scopes, key=lambda sc: per_scope[sc][3])
     b_data, b_meta, b_idx, hi, n_total, n_drop, max_inc = per_scope[best_scope]
 
-    null_hi = (
-        _synchronized_null_max(
-            [per_scope[sc][0] for sc in required_scopes],
-            matched=has_pair and require_balanced_labels,
-            n_shuffles=n_shuffles,
-            seed=seed,
-        )
-        if kind == "descriptors"
-        else np.array([], np.float64)
+    null_hi = _synchronized_null_max(
+        [per_scope[sc][0] for sc in required_scopes],
+        matched=has_pair and require_balanced_labels,
+        n_shuffles=n_shuffles,
+        seed=seed,
     )
     if len(null_hi) == 0:
         p95, p_val, above = float("nan"), float("nan"), False
@@ -933,7 +929,7 @@ def _process_cell_group(
     c_keys = ("coverage_fraction", "ba_n_bootstrap", "max_dropped_rows", "max_dropped_pairs")
     chance_kw = {
         **{k: cfg[k] for k in c_keys},
-        "n_shuffles": int(cfg["n_shuffles"]) if kind == "descriptors" else 0,
+        "n_shuffles": int(cfg["n_shuffles"]),
         "require_balanced_labels": tgt not in cfg["unbalanced_pair_targets"],
     }
     sum_parts, chance_rows, cross_rows, sc_map = [], [], [], {}
