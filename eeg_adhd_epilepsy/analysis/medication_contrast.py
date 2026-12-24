@@ -1197,12 +1197,6 @@ def main(argv: Sequence[str] | None = None) -> Path:
     )
     overrides = {k: getattr(args, k) for k in keys}
     if args.command == "grid":
-        if (
-            str(args.source) == "descriptors"
-            and args.embedding_models is None
-            and args.embedding_derivative_root is None
-        ):
-            overrides["embedding_models"] = []
         cfg = resolve_cli_config(**overrides)
         all_schemes = cfg["grid_schemes"]
         selected = (

@@ -27,7 +27,7 @@ if [[ "$MODE" == grid ]]; then
     GRID_OUTPUT=${GRID_OUTPUT:-$RESULTS_ROOT/decoding_summary/medication_contrast_grid.json}
     require_file "$COHORT_CONFIG"
     mkdir -p "$(dirname "$GRID_OUTPUT")"
-    EXTRA_ARGS=(--output "$GRID_OUTPUT")
+    EXTRA_ARGS=(--output "$GRID_OUTPUT" --embedding_models)  # empty list means descriptors only
     if [[ -n ${GRID_SCHEMES:-} ]]; then
         read -r -a _grid_schemes <<< "$GRID_SCHEMES"
         EXTRA_ARGS+=(--schemes "${_grid_schemes[@]}")

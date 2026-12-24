@@ -418,28 +418,3 @@ def test_build_medication_contrast_grid_writes_consumable_json(tmp_path, monkeyp
     }
     with pytest.raises(ValueError, match="not fully realised"):
         extract_normalisation_table(loaded, [{"key": "partial", "label": "P", "plot_label": "P"}])
-
-
-def test_grid_cli_descriptors_only_without_embedding_paths(tmp_path, monkeypatch, request):
-    blocks, meta = _children()
-    cols = [f"f{i}_ch-Fz" for i in range(6)]
-    desc = {f"descriptors_{c}": blocks[f"m_{c}"].set_axis(cols, axis=1) for c in ("EO", "EC")}
-    meta.attrs["n_switched_excluded_from_unmed"] = 0
-    seen_models: list[list[str]] = []
-
-    def fake_load(cfg, plan):
-        seen_models.append(list(plan.embedding_models))
-        return desc, meta
-
-    monkeypatch.setattr(medication_contrast, "load_children", fake_load)
-    root = request.config.rootpath
-    cohort = root / "configs/cohorts/medicated_adhd_vs_controls/pooled/01_all_subjects/total.yaml"
-    out = tmp_path / "grid.json"
-    argv = ["grid", "--cohort_config", str(cohort), "--analysis_config", str(root / CONFIG)]
-    argv += ["--bids_root", str(tmp_path), "--metadata", str(tmp_path / "participants.tsv")]
-    argv += ["--descriptor_table_path", str(tmp_path / "desc.parquet"), "--n_draws", "2"]
-    argv += ["--n_jobs", "1", "--schemes", "none", "--output", str(out)]
-    medication_contrast.main(argv)
-    grid = load_medication_contrast_grid(out)
-    assert seen_models == [[]]
-    assert list(grid["schemes"]) == ["none"] and grid["counts"]["n_features"] == 6
