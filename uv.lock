@@ -576,7 +576,7 @@ wheels = [
 [[package]]
 name = "coco-pipe"
 version = "0.0.3"
-source = { git = "https://github.com/BabaSanfour/coco-pipe.git?rev=ac0c04900cf1ac7bea87675175161274edffefe6#ac0c04900cf1ac7bea87675175161274edffefe6" }
+source = { git = "https://github.com/BabaSanfour/coco-pipe.git?rev=27ea95c5206f211c6fd6c9ba00db0b6da9f30513#27ea95c5206f211c6fd6c9ba00db0b6da9f30513" }
 dependencies = [
     { name = "filelock" },
     { name = "h5netcdf", extra = ["h5py"] },
@@ -868,7 +868,7 @@ requires-dist = [
     { name = "autoreject" },
     { name = "bids-validator-deno" },
     { name = "braindecode", git = "https://github.com/braindecode/braindecode.git?rev=master" },
-    { name = "coco-pipe", extras = ["decoding", "descriptors", "foundation", "mil"], git = "https://github.com/BabaSanfour/coco-pipe.git?rev=ac0c04900cf1ac7bea87675175161274edffefe6" },
+    { name = "coco-pipe", extras = ["decoding", "descriptors", "foundation", "mil"], git = "https://github.com/BabaSanfour/coco-pipe.git?rev=27ea95c5206f211c6fd6c9ba00db0b6da9f30513" },
     { name = "filelock", specifier = ">=3.20.4" },
     { name = "mne", specifier = ">=1.13" },
     { name = "mne-bids", git = "https://github.com/mne-tools/mne-bids.git?rev=main" },

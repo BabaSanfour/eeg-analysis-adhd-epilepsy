@@ -382,7 +382,7 @@ def _add_child_auc_significance(
     return enriched
 
 
-def _run_representation(run_dir: str) -> str:
+def _run_representation(run_dir: str | Path) -> str:
     """The representation (epoch or recording) a decoding run folder was fitted at (the
     loader's default, recording, when its config names none)."""
     config = yaml.safe_load((Path(run_dir) / "config_used.yaml").read_text(encoding="utf-8"))
@@ -541,6 +541,7 @@ def generate_head_to_head_report(
                     "selection_mode": "baseline",
                 },
                 "family": _comparison_family,
+                "columns": {"representation": lambda _, root: _run_representation(root)},
             },
         ]
     )
@@ -554,9 +555,6 @@ def generate_head_to_head_report(
     )
     comparison = enrich_head_to_head_frame(comparison)
     comparison = _apply_legacy_head_to_head_migration_policy(comparison)
-    # a run folder is fitted at one representation (epoch or recording): every comparison
-    # pairs rows of the same representation
-    comparison["representation"] = comparison["source_run"].map(_run_representation)
 
     alignment_diagnostics: list[AlignmentDiagnosticsSpec] = []
     if (

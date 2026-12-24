@@ -28,7 +28,7 @@ dependencies = [
   "filelock>=3.20.4",
   "pybv>=0.7.3",
   "bids-validator-deno",
-  # coco-pipe pinned to main ac0c0490 (includes #84 X_extra and #89 proba_columns).
+  # coco-pipe pinned to main 27ea95c5 (includes #94 Sweep.unit_predictions and collect_comparison_runs columns).
   "coco-pipe[decoding,descriptors,foundation,mil]",
   "mne-denoise @ git+https://github.com/mne-tools/mne-denoise.git@main",
   "torch",
@@ -68,6 +68,7 @@ eeg-classical-decode = "eeg_adhd_epilepsy.analysis.classical_decoding:main"
 eeg-foundation-decode = "eeg_adhd_epilepsy.analysis.foundation_decoding:main"
 eeg-align-subject-embeddings = "eeg_adhd_epilepsy.analysis.align_subject_embeddings:main"
 eeg-cohort-summary = "eeg_adhd_epilepsy.analysis.cohort_summary:cli"
+eeg-decoding-extract = "eeg_adhd_epilepsy.analysis.decoding_extract:cli"
 eeg-decoding-summary = "eeg_adhd_epilepsy.analysis.decoding_summary:cli"
 eeg-decoding-figure = "eeg_adhd_epilepsy.reports.decoding_figure:cli"
 eeg-decoding-table = "eeg_adhd_epilepsy.reports.decoding_tables:cli"
@@ -160,4 +161,4 @@ explicit = true
 
 [tool.uv.sources]
 scikit-learn = { index = "scientific-python-nightly" }
-coco-pipe = { git = "https://github.com/BabaSanfour/coco-pipe.git", rev = "ac0c04900cf1ac7bea87675175161274edffefe6" }
+coco-pipe = { git = "https://github.com/BabaSanfour/coco-pipe.git", rev = "27ea95c5206f211c6fd6c9ba00db0b6da9f30513" }

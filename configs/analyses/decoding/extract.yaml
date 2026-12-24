@@ -1,0 +1,9 @@
+# Decoding sweep folders and run kinds to extract (relative to --results-root unless absolute).
+variants:
+  base: decoding_base
+  baserejected: decoding_baserejected
+  base_30hz: decoding_base_30hz
+  baserejected_30hz: decoding_baserejected_30hz
+kinds:
+  - descriptors
+  - metadata
