@@ -1,11 +1,76 @@
 # Configuration for child-level decoding summaries, chance bands, and empirical null curves.
 
+query: "status == 'success'"
 coverage_fraction: 0.80
 n_shuffles: 1000
 ba_n_bootstrap: 2000
 window_seconds: 10
 max_dropped_rows: 0
 max_dropped_pairs: null
+
+required_scopes:
+  - EC_baseline
+  - EO_baseline
+  - pooled
+
+split_variants_cohorts:
+  - pooled_01_all_subjects_total
+
+# Cohorts whose per-scope and cross-scope chance tables are reported in the paper.
+cross_scope_cohorts:
+  - pooled_01_all_subjects_total
+  - pooled_02_no_epilepsy_total
+  - pooled_03_no_autism_total
+  - pooled_04_no_comorbidities_total
+  - pooled_07_epilepsy_only_total
+  - mph_01_all_subjects_total
+  - mph_02_no_epilepsy_total
+  - mph_03_no_autism_total
+  - mph_04_no_comorbidities_total
+  - lis_01_all_subjects_total
+  - lis_02_no_epilepsy_total
+  - lis_03_no_autism_total
+  - lis_04_no_comorbidities_total
+  - unmed_01_all_subjects_total
+  - unmed_03_no_autism_total
+  - mphldx_01_all_subjects_total
+  - mphldx_02_no_epilepsy_total
+  - mphldx_03_no_autism_total
+  - mphldx_04_no_comorbidities_total
+  - medunmed_01_all_subjects_total
+  - medunmed_03_no_autism_total
+  - pooled_01_all_subjects_female
+  - pooled_01_all_subjects_male
+  - pooled_02_no_epilepsy_female
+  - pooled_02_no_epilepsy_male
+  - pooled_03_no_autism_female
+  - pooled_03_no_autism_male
+  - pooled_04_no_comorbidities_female
+  - pooled_04_no_comorbidities_male
+  - pooled_07_epilepsy_only_female
+  - pooled_07_epilepsy_only_male
+  - mph_01_all_subjects_female
+  - mph_01_all_subjects_male
+  - lis_01_all_subjects_female
+  - lis_01_all_subjects_male
+  - pooled_01_all_subjects_age_5-8
+  - pooled_01_all_subjects_age_9-12
+  - pooled_01_all_subjects_age_13-18
+  - pooled_02_no_epilepsy_age_9-12
+  - pooled_02_no_epilepsy_age_13-18
+  - pooled_03_no_autism_age_5-8
+  - pooled_03_no_autism_age_9-12
+  - pooled_03_no_autism_age_13-18
+  - pooled_04_no_comorbidities_age_9-12
+  - pooled_04_no_comorbidities_age_13-18
+  - pooled_07_epilepsy_only_age_5-8
+  - pooled_07_epilepsy_only_age_9-12
+  - pooled_07_epilepsy_only_age_13-18
+  - mph_01_all_subjects_age_5-8
+  - mph_01_all_subjects_age_9-12
+  - mph_01_all_subjects_age_13-18
+  - lis_01_all_subjects_age_9-12
+  - lis_01_all_subjects_age_13-18
 
 # Matched-pair targets whose within-pair labels need not balance to {0, 1}.
 unbalanced_pair_targets:

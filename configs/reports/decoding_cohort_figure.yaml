@@ -21,7 +21,7 @@ figure:
     value: 7.2
     subhead: 7.6
     title: 8.5
-  bottom_legend: {y_fig: 0.011, fontsize: 7.0, title: "Legend:", dot_diameter_mm: 1.15, dot_gap_mm: 0.65, lead_gap_mm: 1.50, inter_gap_mm: 1.70, dot_markersize: 3.7, items: [{color: "all", label: "All children"}, {color: "no_autism", label: "Without autism"}, {color: "with_epilepsy", label: "With epilepsy"}, {color: "no_epilepsy", label: "Without epilepsy"}, {color: "neither", label: "Neither epilepsy nor autism"}, {color: "mid_grey", label: "Other"}, {color: "between_curves", label: "Between 95% curves"}]}
+  bottom_legend: {y_fig: 0.011, fontsize: 7.0, title: "Legend:", dot_diameter_mm: 1.15, dot_gap_mm: 0.65, lead_gap_mm: 1.50, inter_gap_mm: 1.20, dot_markersize: 3.7, items: [{color: "all", label: "All children"}, {color: "no_autism", label: "Without autism"}, {color: "with_epilepsy", label: "With epilepsy"}, {color: "no_epilepsy", label: "Without epilepsy"}, {color: "neither", label: "Neither epilepsy nor autism"}, {color: "mid_grey", label: "Other"}, {color: "between_curves", label: "Within 95% chance range"}]}
   cloud_legend: null
 
 outputs:
@@ -33,7 +33,7 @@ outputs:
   reference_clouds: []
 
 _score_opts: &score_opts {title_pad: 4.5, scope_label_overrides: {}, show_scope_short: false, clamp_below_x: null, col_wspace: 0.05, include_metadata: true, legend_not_above_chance: false, legend_ncol: 4, legend_handlelength: 1.0, legend_handletextpad: 0.32, legend_columnspacing: 1.0, legend_group_rows: [], color_dot_by_sig: false, blocks: [], row_mark_labels: null, xlim: null, xticks: null, xticklabels: null, variant: "all"}
-_cloud_opts: &cloud_opts {cohort_prefixes: [], min_children: null, null_curve_key: null, include_unmatched_peaks: false, marker_size: 2.2, rng_seed: 20261214, curve_points: 260, xlim: null, ylim: [0.15, 0.98], yticks: [0.20, 0.35, 0.50, 0.65, 0.80, 0.95], axis_label_role: "label", show_ylabel: true, ylabel: "AUC per child", xlabel: "Number of children (log scale)"}
+_cloud_opts: &cloud_opts {null_curve_key: null, include_unmatched_peaks: false, marker_size: 2.2, rng_seed: 20261214, curve_points: 260, xlim: null, ylim: [0.15, 0.98], yticks: [0.20, 0.35, 0.50, 0.65, 0.80, 0.95], axis_label_role: "label", show_ylabel: true, ylabel: "AUC per child", xlabel: "Number of children (log scale)"}
 
 panels:
   - id: "a"
@@ -118,8 +118,7 @@ panels:
     box: [0.718, 0.988, 0.272589, 0.065729]
     title_left: 0.668
     title_pad: 7.5
-    targets: ["med_adhd_vs_ctrl"]
-    kind: "descriptors"
+    query: "target == 'med_adhd_vs_ctrl' and kind == 'descriptors'"
     peaks_from_panel: ["c"]
     xticks: [20, 50, 100, 300, 900]
     max_dropped_rows: 0

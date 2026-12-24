@@ -10,13 +10,12 @@ import pandas as pd
 from matplotlib.axes import Axes
 
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
-    classify_curve_position,
+    chance_bounds_auc,
     eval_log_interp_bounds,
-    guessing_bounds_auc,
 )
 from eeg_adhd_epilepsy.viz.decoding_style import (
+    COL_CHANCE_CURVE,
     COL_CLOUD_INSIDE,
-    COL_GUESS_CURVE,
     COL_SLATE,
     INK,
     SURFACE,
@@ -55,39 +54,18 @@ def _draw_peaks(
 def select_cloud_rows(
     summaries: pd.DataFrame,
     *,
-    targets: Sequence[str],
-    kind: str,
-    cohort_prefixes: Sequence[str] = (),
-    min_children: float | None = None,
+    query: str,
     max_dropped_rows: int = 0,
-    curve: Mapping[str, Any] | None = None,
     label: str = "cloud",
-) -> tuple[pd.DataFrame, int, int]:
-    """Select, validate, and classify cloud rows shared by plot rendering and numbers CSV."""
-    tgt_list = [str(t) for t in targets]
-    mask = summaries["target"].astype(str).isin(tgt_list) & (summaries["kind"] == str(kind))
-    prefixes = tuple(str(p) for p in cohort_prefixes)
-    if prefixes:
-        mask &= summaries["cohort"].astype(str).str.startswith(prefixes)
-    raw = summaries.loc[mask, ["cohort", "n_children", "child_auc", "guessing_position"]]
-    req_cols = ["cohort", "n_children", "child_auc"] + (
-        [] if curve is not None else ["guessing_position"]
-    )
-    valid = raw[req_cols].notna().all(axis=1)
+) -> tuple[pd.DataFrame, int]:
+    """Select and validate cloud rows shared by plot rendering and numbers CSV."""
+    raw = summaries.query(query, engine="python")[
+        ["cohort", "target", "kind", "n_children", "child_auc", "chance_position"]
+    ]
+    valid = raw[["cohort", "n_children", "child_auc", "chance_position"]].notna().all(axis=1)
     if (n_drop := int((~valid).sum())) > int(max_dropped_rows):
         raise ValueError(f"{label} dropped {n_drop} rows (max {int(max_dropped_rows)}).")
-    desc = raw.loc[valid]
-    n_lt = 0
-    if min_children is not None:
-        n_lt = int((desc["n_children"] < float(min_children)).sum())
-        desc = desc.loc[desc["n_children"] >= float(min_children)]
-    if curve is not None:
-        desc = desc.assign(
-            guessing_position=classify_curve_position(
-                desc["n_children"].to_numpy(float), desc["child_auc"].to_numpy(float), curve=curve
-            )
-        )
-    return desc, n_drop, n_lt
+    return raw.loc[valid], n_drop
 
 
 def draw_cloud_panel(
@@ -100,23 +78,19 @@ def draw_cloud_panel(
     title_x: float = 0.0,
     null_curves: Mapping[str, Any] | None = None,
 ) -> None:
-    """Draw precomputed decoding cloud points, guessing curves, and matched peaks."""
-    targets, kind = [str(t) for t in panel_cfg["targets"]], str(panel_cfg["kind"])
+    """Draw precomputed decoding cloud points, chance curves, and matched peaks."""
+    query = str(panel_cfg["query"])
     ck = panel_cfg["null_curve_key"]
     curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
-    desc, _, _ = select_cloud_rows(
+    desc, _ = select_cloud_rows(
         summaries,
-        targets=targets,
-        kind=kind,
-        cohort_prefixes=panel_cfg["cohort_prefixes"],
-        min_children=panel_cfg["min_children"],
+        query=query,
         max_dropped_rows=int(panel_cfg["max_dropped_rows"]),
-        curve=curve,
-        label=f"Cloud panel ({targets}, {kind})",
+        label=f"Cloud panel ({query})",
     )
 
     cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg["marker_size"])}
-    inside = desc.loc[desc["guessing_position"] == "inside"]
+    inside = desc.loc[desc["chance_position"] == "inside"]
     if not inside.empty:
         ax.scatter(
             inside["n_children"],
@@ -126,7 +100,7 @@ def draw_cloud_panel(
             zorder=1.8,
             **cloud_kw,
         )
-    outside = desc.loc[desc["guessing_position"] != "inside"].sample(
+    outside = desc.loc[desc["chance_position"] != "inside"].sample(
         frac=1.0, random_state=int(panel_cfg["rng_seed"])
     )
     if not outside.empty:
@@ -159,13 +133,14 @@ def draw_cloud_panel(
     g_lo, g_hi = (
         eval_log_interp_bounds(x_grid, curve["grid_n"], curve["grid_lo"], curve["grid_hi"])
         if curve is not None
-        else guessing_bounds_auc(x_grid)
+        else chance_bounds_auc(0.5 * x_grid, 0.5 * x_grid)
     )
     for g in (g_hi, g_lo):
-        ax.plot(x_grid, g, color=COL_GUESS_CURVE, lw=0.75, ls="--", zorder=3.2)
+        ax.plot(x_grid, g, color=COL_CHANCE_CURVE, lw=0.75, ls="--", zorder=3.2)
     ax.axhline(0.50, color=COL_SLATE, lw=0.65, ls=":", zorder=3.0)
     if chance_df is not None and peaks_cfg:
         inc_unm = bool(panel_cfg["include_unmatched_peaks"])
+        kind = str(desc["kind"].iat[0])
         for p_spec in peaks_cfg:
             _draw_peaks(ax, chance_df, p_spec, kind=kind, inc_unm=inc_unm)
 
