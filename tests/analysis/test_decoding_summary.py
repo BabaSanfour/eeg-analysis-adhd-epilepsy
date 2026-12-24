@@ -10,9 +10,9 @@ import yaml
 
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
-    _select_best_histogram_row,
     build_analysis_summaries,
     build_chance_tables,
+    build_histogram_data,
     build_null_curves,
     build_score_matrix,
     chance_bounds_auc,
@@ -193,7 +193,7 @@ def test_s1_all_nan_proba2_unbalanced_matched_and_within_child():
 
 
 @pytest.mark.unit
-def test_chance_tables_sharded_merge_matches_unsharded(tmp_path, request):
+def test_chance_tables_sharded_merge_and_histogram(tmp_path, request):
     cfg_f = request.config.rootpath / "configs/analyses/decoding/summary.yaml"
     cfg = yaml.safe_load(cfg_f.read_text()) | {"n_shuffles": 20, "ba_n_bootstrap": 5}
     pdir, fits = tmp_path / "predictions", []
@@ -210,25 +210,22 @@ def test_chance_tables_sharded_merge_matches_unsharded(tmp_path, request):
                 rows.append([fk, "logreg", f"g{p}", f"p{p}", f"p{p}", 1, b, a])
             fn = f"{coh}__med_adhd_vs_ctrl__matched__{sc}__descriptors.parquet"
             pd.DataFrame(rows, columns=cols).to_parquet(pdir / fn, index=False)
-    fits_p = tmp_path / "fits.parquet"
-    pd.DataFrame(fits).to_parquet(fits_p, index=False)
-    one, shd, out = tmp_path / "one", tmp_path / "shd", tmp_path / "out"
+    fits_df, fits_p = pd.DataFrame(fits), tmp_path / "fits.parquet"
+    fits_df.to_parquet(fits_p, index=False)
+    s1, m1, s2, m2 = tmp_path / "s1", tmp_path / "m1", tmp_path / "s2", tmp_path / "m2"
     kw = dict(fits_parquet=fits_p, predictions_dir=pdir, summary_cfg=cfg)
-    build_chance_tables(output_dir=one, **kw)
+    build_chance_tables(output_dir=s1, **kw)
+    o1 = merge_chance_shards(shards_dir=s1, output_dir=m1, summary_cfg=cfg, n_shards=1)
     for sh in (0, 1):
-        build_chance_tables(output_dir=shd, shard_idx=sh, n_shards=2, **kw)
-    m = merge_chance_shards(shards_dir=shd, output_dir=out, summary_cfg=cfg, n_shards=2)
+        build_chance_tables(output_dir=s2, shard_idx=sh, n_shards=2, **kw)
+    o2 = merge_chance_shards(shards_dir=s2, output_dir=m2, summary_cfg=cfg, n_shards=2)
     for s in ("analysis_summaries", "chance_summary", "cross_scope_chance"):
-        pd.testing.assert_frame_equal(pd.read_parquet(m[s]), pd.read_parquet(one / f"{s}.parquet"))
-    cr = pd.read_parquet(m["cross_scope_chance"]).iloc[0]
+        pd.testing.assert_frame_equal(pd.read_parquet(o2[s]), pd.read_parquet(o1[s]))
+    cr = pd.read_parquet(o2["cross_scope_chance"]).iloc[0]
     assert cr["best_scope"] == "EO_baseline"
     assert (cr["n_analyses_best_scope"], cr["n_analyses_kept_total"]) == (1, 3)
-
-
-@pytest.mark.unit
-def test_build_histogram_data_uses_search_variant_all():
-    b = dict(cohort="c1", target="t1", kind="descriptors", above_chance=True)
-    r1 = b | {"search_variant": "base", "highest_auc": 0.99, "best_analysis": "k_base"}
-    r2 = b | {"search_variant": "all", "highest_auc": 0.80, "best_analysis": "k_all"}
-    best = _select_best_histogram_row(pd.DataFrame([r1, r2]), cohort="c1", target="t1")
-    assert best["best_analysis"] == "k_all" and best["highest_auc"] == pytest.approx(0.80)
+    ch = pd.read_parquet(o2["chance_summary"])
+    decoy = ch.loc[ch["scope"] == "EC_baseline"].assign(search_variant="base", highest_auc=1.1)
+    spec = {"group_key": "mph", "cohort": "mph_01_all_subjects_total", "target": "med_adhd_vs_ctrl"}
+    h = build_histogram_data(fits_df, pdir, pd.concat([ch, decoy]), [spec])["mph"]
+    assert h["scope"] == "EO_baseline" and h["auc"] == pytest.approx(1.0)

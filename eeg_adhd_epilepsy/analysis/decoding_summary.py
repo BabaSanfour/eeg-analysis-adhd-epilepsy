@@ -657,28 +657,6 @@ def build_score_matrix(
     return xr.DataArray(mat, dims=dims, coords=coords), meta
 
 
-def _add_chance_position(
-    frame: pd.DataFrame, *, null_curve_cfg: Mapping[str, Any] | None = None
-) -> tuple[pd.DataFrame, dict[str, dict[str, Any]]]:
-    if frame.empty:
-        return frame, {}
-    out, is_mc = frame.assign(chance_position=""), frame["n_c2"].notna() & (frame["n_c2"] > 0)
-    mc = out.loc[is_mc]
-    curves = build_null_curves(mc, **null_curve_cfg) if not mc.empty and null_curve_cfg else {}
-    if (~is_mc).any():
-        b = out.loc[~is_mc]
-        pos = classify_chance_position(b["child_auc"], *chance_bounds_auc(b["n_pos"], b["n_neg"]))
-        out.loc[~is_mc, "chance_position"] = pos
-    for t, c in curves.items():
-        if (m := out["target"].astype(str) == t).any():
-            s = out.loc[m]
-            bounds = eval_log_interp_bounds(
-                s["n_children"], c["grid_n"], c["grid_lo"], c["grid_hi"]
-            )
-            out.loc[m, "chance_position"] = classify_chance_position(s["child_auc"], *bounds)
-    return out, curves
-
-
 def build_analysis_summaries(
     fits_df: pd.DataFrame,
     preds_by_key: Mapping[tuple[str, str], pd.DataFrame],
@@ -779,27 +757,23 @@ def build_cohort_counts(
     }
 
 
-def _select_best_histogram_row(chance_df: pd.DataFrame, *, cohort: str, target: str) -> pd.Series:
-    grp = chance_df.query(
-        "kind == 'descriptors' and search_variant == 'all' "
-        "and cohort == @cohort and target == @target"
-    )
-    pool = grp.loc[grp["above_chance"].astype(bool)] if grp["above_chance"].any() else grp
-    return pool.loc[pool["highest_auc"].idxmax()]
-
-
 def build_histogram_data(
-    matrices_by_cell: Mapping[tuple[str, str, bool, str], tuple[xr.DataArray, pd.DataFrame]],
+    fits_df: pd.DataFrame,
+    predictions_dir: Path,
     chance_df: pd.DataFrame,
     group_specs: Sequence[Mapping[str, Any]],
 ) -> dict[str, dict[str, Any]]:
     """Select each group's best cell and precompute anonymous code-keyed histogram data."""
+    desc = chance_df.query("kind == 'descriptors' and search_variant == 'all'")
     out: dict[str, dict[str, Any]] = {}
     for spec in group_specs:
-        gkey, cohort, target = str(spec["group_key"]), str(spec["cohort"]), str(spec["target"])
-        best = _select_best_histogram_row(chance_df, cohort=cohort, target=target)
+        gkey, coh, tgt = str(spec["group_key"]), str(spec["cohort"]), str(spec["target"])
+        grp = desc.loc[(desc["cohort"] == coh) & (desc["target"] == tgt)]
+        pool = grp.loc[grp["above_chance"].astype(bool)] if grp["above_chance"].any() else grp
+        best = pool.loc[pool["highest_auc"].idxmax()]
         scope, matched = str(best["scope"]), bool(best["matched"])
-        scores, meta = matrices_by_cell[(cohort, target, matched, scope)]
+        cell = dict(cohort=coh, target=tgt, matched=matched, scope=scope)
+        scores, meta = load_cell_score_matrix(fits_df, predictions_dir, kind="descriptors", **cell)
         data = drop_incomplete_pairs(scores, require_balanced_labels=True) if matched else scores
         keys = [analysis_key(r) for _, r in meta.iterrows()]
         vec = data.to_numpy()[keys.index(str(best["best_analysis"]))]
@@ -807,7 +781,7 @@ def build_histogram_data(
         labels, vals = np.asarray(data.coords["y"], dtype=int)[ok], vec[ok]
         out[gkey] = {
             "group_key": gkey,
-            "cohort": cohort,
+            "cohort": coh,
             "scope": scope,
             "matched": matched,
             "above_chance": bool(best["above_chance"]),
@@ -905,18 +879,6 @@ def _summarize_group(
     return pd.concat(parts, ignore_index=True), chance_rows, cross_rows
 
 
-def _write_chance_outputs(
-    out_dir: Path, tables: Mapping[str, pd.DataFrame], null_curve_cfg: Any = None, suffix: str = ""
-) -> dict[str, Path]:
-    base, data, curves = Path(out_dir).expanduser().resolve(), dict(tables), {}
-    if null_curve_cfg is not None and not data["analysis_summaries"].empty:
-        data["analysis_summaries"], curves = _add_chance_position(
-            data["analysis_summaries"], null_curve_cfg=null_curve_cfg
-        )
-    out = {k: write_table(df, base / f"{k}{suffix}.parquet") for k, df in data.items()}
-    return out | ({"null_curves": write_json(base / "null_curves.json", curves)} if curves else {})
-
-
 def build_chance_tables(
     *,
     fits_parquet: Path,
@@ -927,13 +889,14 @@ def build_chance_tables(
     n_shards: int = 1,
     n_jobs: int = 1,
 ) -> dict[str, Path]:
-    """Build analysis summaries, per-scope chance, and cross-scope chance parquets (sharded)."""
-    n_sh, sh_i, p_dir = int(n_shards), int(shard_idx), Path(predictions_dir)
+    """Build one shard of analysis summaries, per-scope chance, and cross-scope chance parquets."""
+    sh_i, p_dir = int(shard_idx), Path(predictions_dir)
+    base = Path(output_dir).expanduser().resolve()
     succ = read_table(Path(fits_parquet).expanduser(), drop_all_empty=False)
     groups = succ.query(str(summary_cfg["query"]), engine="python").groupby(
         ["cohort", "target", "matched", "kind"], sort=True
     )
-    tasks = [(k, g, p_dir, summary_cfg) for i, (k, g) in enumerate(groups) if i % n_sh == sh_i]
+    tasks = [(k, g, p_dir, summary_cfg) for i, (k, g) in enumerate(groups) if i % n_shards == sh_i]
     res = run_task_batch(tasks, _summarize_group, max_workers=resolve_n_jobs(int(n_jobs)))
     sums = [s for s, _, _ in res if not s.empty] or [pd.DataFrame()]
     tables = {
@@ -941,22 +904,38 @@ def build_chance_tables(
         "chance_summary": pd.DataFrame([r for _, rows, _ in res for r in rows]),
         "cross_scope_chance": pd.DataFrame([r for _, _, rows in res for r in rows]),
     }
-    nc, sfx = (summary_cfg["null_curves"], "") if n_sh == 1 else (None, f"_shard_{sh_i}")
-    return _write_chance_outputs(output_dir, tables, nc, sfx)
+    return {k: write_table(df, base / f"{k}_shard_{sh_i}.parquet") for k, df in tables.items()}
 
 
 def merge_chance_shards(
     *, shards_dir: Path, output_dir: Path, summary_cfg: Mapping[str, Any], n_shards: int
 ) -> dict[str, Path]:
-    """Merge exact shards ``0..n_shards-1`` and finalize multiclass empirical null curves."""
-    s_dir, merged = Path(shards_dir).expanduser(), {}
+    """Merge exact shards ``0..n_shards-1`` and finalize chance positions and null curves."""
+    s_dir, base, merged = Path(shards_dir).expanduser(), Path(output_dir).expanduser().resolve(), {}
     for stem in ("analysis_summaries", "chance_summary", "cross_scope_chance"):
         fs = [
             read_table(s_dir / f"{stem}_shard_{i}.parquet", drop_all_empty=False)
             for i in range(int(n_shards))
         ]
         merged[stem] = pd.concat([f for f in fs if not f.empty] or fs[:1], ignore_index=True)
-    return _write_chance_outputs(output_dir, merged, summary_cfg["null_curves"])
+    df, curves = merged["analysis_summaries"], {}
+    if not df.empty:
+        df, is_mc = df.assign(chance_position=""), df["n_c2"].notna() & (df["n_c2"] > 0)
+        if (~is_mc).any():
+            b = df.loc[~is_mc]
+            lo, hi = chance_bounds_auc(b["n_pos"], b["n_neg"])
+            df.loc[~is_mc, "chance_position"] = classify_chance_position(b["child_auc"], lo, hi)
+        if is_mc.any():
+            curves = build_null_curves(df.loc[is_mc], **summary_cfg["null_curves"])
+            for t, c in curves.items():
+                s = df.loc[m := df["target"].astype(str) == t]
+                lo, hi = eval_log_interp_bounds(
+                    s["n_children"], c["grid_n"], c["grid_lo"], c["grid_hi"]
+                )
+                df.loc[m, "chance_position"] = classify_chance_position(s["child_auc"], lo, hi)
+        merged["analysis_summaries"] = df
+    out = {k: write_table(t, base / f"{k}.parquet") for k, t in merged.items()}
+    return out | ({"null_curves": write_json(base / "null_curves.json", curves)} if curves else {})
 
 
 def build_decoding_figure_inputs(
@@ -982,14 +961,6 @@ def build_decoding_figure_inputs(
     fits_df = read_table(fits_parquet, drop_all_empty=False)
     summaries = read_table(s_dir / "analysis_summaries.parquet", drop_all_empty=False)
     chance_df = read_table(s_dir / "chance_summary.parquet", drop_all_empty=False)
-    matrices = {}
-    for spec in group_specs:
-        coh, tgt = str(spec["cohort"]), str(spec["target"])
-        best = _select_best_histogram_row(chance_df, cohort=coh, target=tgt)
-        cell = dict(cohort=coh, target=tgt, matched=bool(best["matched"]), scope=str(best["scope"]))
-        matrices[(coh, tgt, cell["matched"], cell["scope"])] = load_cell_score_matrix(
-            fits_df, predictions_dir, kind="descriptors", **cell
-        )
     targets = {str(g["target"]) for g in group_specs}
     n_tgt = int(((summaries["target"].isin(targets)) & (summaries["kind"] == "descriptors")).sum())
     cohort = build_cohort_counts(
@@ -1010,7 +981,7 @@ def build_decoding_figure_inputs(
         coverage_fraction=float(summary_cfg["coverage_fraction"]),
         n_shuffles=int(summary_cfg["n_shuffles"]),
     )
-    hists = build_histogram_data(matrices, chance_df, group_specs)
+    hists = build_histogram_data(fits_df, predictions_dir, chance_df, group_specs)
     return {
         "cohort_counts": write_json(output_dir / "cohort_counts.json", cohort),
         "histogram_data": write_json(output_dir / "histogram_data.json", hists),
