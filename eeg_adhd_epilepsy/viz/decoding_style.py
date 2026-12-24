@@ -13,11 +13,11 @@ from matplotlib.figure import Figure
 __all__ = [
     "COL_ADHD",
     "COL_BETWEEN_CURVES",
+    "COL_CHANCE_CURVE",
     "COL_CHARCOAL",
     "COL_CLOUD_INSIDE",
     "COL_DIVIDER",
     "COL_GREY",
-    "COL_GUESS_CURVE",
     "COL_HIST_NEG",
     "COL_LIGHT_GREY",
     "COL_MID_GREY",
@@ -43,7 +43,7 @@ __all__ = [
 
 MM_PER_INCH, PANEL_TITLE_PAD_PT = 25.4, 4.5
 INK, INK_SEC, SURFACE = "#0B0B0B", "#4F4E4B", "#FFFFFF"
-COL_ADHD, COL_GUESS_CURVE, COL_CHARCOAL = "#111827", "#1F2937", "#374151"
+COL_ADHD, COL_CHANCE_CURVE, COL_CHARCOAL = "#111827", "#1F2937", "#374151"
 COL_SLATE, COL_GREY, COL_MID_GREY = "#4B5563", "#6B7280", "#8C9099"
 COL_LIGHT_GREY, COL_CLOUD_INSIDE, COL_BETWEEN_CURVES = "#9CA3AF", "#C8CCD2", "#B8BDC5"
 COL_PALE_SLATE = "#CBD5E1"
@@ -75,7 +75,7 @@ _NAMED_COLORS = {
     "mid_grey": COL_MID_GREY,
     "cloud_inside": COL_CLOUD_INSIDE,
     "cloud_other": COL_MID_GREY,
-    "guess_curve": COL_GUESS_CURVE,
+    "chance_curve": COL_CHANCE_CURVE,
     "ink": INK,
     "between_curves": COL_BETWEEN_CURVES,
 }

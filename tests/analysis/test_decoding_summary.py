@@ -15,7 +15,7 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
     build_chance_tables,
     build_null_curves,
     build_score_matrix,
-    classify_curve_position,
+    classify_chance_position,
     drop_incomplete_pairs,
     merge_chance_shards,
     summarize_binary_cutoff_accuracy,
@@ -117,7 +117,7 @@ def test_multiclass_null_curves_and_cutoff():
     preds = pd.DataFrame([[f"g{i // 2}", f"c{i}", i % 3, *ps[i]] for i in range(18)], columns=cols)
     nc_kw = dict(n_points=5, n_shuffles=40, seed=1, grid_min=12.0, grid_max=1000.0)
     curves = build_null_curves(build_analysis_summaries(fits, {("a1", "logreg"): preds}), **nc_kw)
-    assert classify_curve_position([18.0], [0.95], curve=curves["age_separation"])[0] == "above"
+    assert classify_chance_position([18.0], [0.95], curve=curves["age_separation"])[0] == "above"
     ba = summarize_binary_cutoff_accuracy([0, 0, 1, 1], [0.2, 0.4, 0.6, 0.8], n_bootstrap=10)
     assert ba["bal_acc_pct"] == pytest.approx(100.0)
 

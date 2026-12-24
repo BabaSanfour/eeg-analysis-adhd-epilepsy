@@ -51,12 +51,11 @@ __all__ = [
     "build_null_curves",
     "build_schematic_counts",
     "build_score_matrix",
-    "classify_curve_position",
-    "classify_guessing_position",
+    "chance_bounds_auc",
+    "classify_chance_position",
     "count_qc_descriptor_features",
     "drop_incomplete_pairs",
     "eval_log_interp_bounds",
-    "guessing_bounds_auc",
     "load_cell_predictions",
     "load_cell_score_matrix",
     "merge_chance_shards",
@@ -91,18 +90,11 @@ def analysis_key(row: Mapping[str, Any] | pd.Series) -> str:
     return "|".join(vals)
 
 
-def guessing_bounds_auc(n_children: np.ndarray | float) -> tuple[np.ndarray, np.ndarray]:
-    """95% analytical guessing bounds for equal-group AUC at total size ``n_children``."""
+def chance_bounds_auc(n_children: np.ndarray | float) -> tuple[np.ndarray, np.ndarray]:
+    """95% analytical chance bounds for equal-group AUC at total size ``n_children``."""
     n = np.asarray(n_children, dtype=float)
     half = 1.96 * np.sqrt((n + 1.0) / (3.0 * n * n))
     return 0.5 - half, 0.5 + half
-
-
-def classify_guessing_position(n_children: np.ndarray, aucs: np.ndarray) -> np.ndarray:
-    """Classify each analysis AUC as ``'above'``, ``'below'``, or ``'inside'`` guessing bounds."""
-    lo, hi = guessing_bounds_auc(n_children)
-    vals = np.asarray(aucs, dtype=float)
-    return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
 
 
 def eval_log_interp_bounds(
@@ -119,14 +111,16 @@ def eval_log_interp_bounds(
     )
 
 
-def classify_curve_position(
+def classify_chance_position(
     n_children: np.ndarray, aucs: np.ndarray, *, curve: Mapping[str, Any] | None = None
 ) -> np.ndarray:
-    """Classify analysis AUCs against analytical or precomputed empirical chance curves."""
-    if curve is None:
-        return classify_guessing_position(n_children, aucs)
-    lo, hi = eval_log_interp_bounds(n_children, curve["grid_n"], curve["grid_lo"], curve["grid_hi"])
-    vals = np.asarray(aucs, float)
+    """Classify analysis AUCs against analytical or precomputed empirical chance bounds."""
+    lo, hi = (
+        chance_bounds_auc(n_children)
+        if curve is None
+        else eval_log_interp_bounds(n_children, curve["grid_n"], curve["grid_lo"], curve["grid_hi"])
+    )
+    vals = np.asarray(aucs, dtype=float)
     return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
 
 
@@ -669,12 +663,12 @@ def build_score_matrix(
     return xr.DataArray(mat, dims=dims, coords=coords), meta
 
 
-def _apply_guessing_positions(
+def _add_chance_position(
     frame: pd.DataFrame, *, null_curve_cfg: Mapping[str, Any] | None = None
 ) -> tuple[pd.DataFrame, dict[str, dict[str, Any]]]:
     if frame.empty:
         return frame, {}
-    out = frame.assign(guessing_position="")
+    out = frame.assign(chance_position="")
     is_mc = out["n_c2"].notna() & (out["n_c2"] > 0)
     mc = out.loc[is_mc]
     curves = build_null_curves(mc, **null_curve_cfg) if not mc.empty and null_curve_cfg else {}
@@ -683,7 +677,7 @@ def _apply_guessing_positions(
         *((out["target"].astype(str) == t, c) for t, c in curves.items()),
     ]:
         if mask.any():
-            out.loc[mask, "guessing_position"] = classify_curve_position(
+            out.loc[mask, "chance_position"] = classify_chance_position(
                 out.loc[mask, "n_children"], out.loc[mask, "child_auc"], curve=curve
             )
     return out, curves
@@ -692,10 +686,8 @@ def _apply_guessing_positions(
 def build_analysis_summaries(
     fits_df: pd.DataFrame,
     preds_by_key: Mapping[tuple[str, str], pd.DataFrame],
-    *,
-    null_curve_cfg: Mapping[str, Any] | None = None,
 ) -> pd.DataFrame:
-    """Compute per-analysis child AUCs, counts, and guessing-curve positions."""
+    """Compute per-analysis child AUCs and sample counts."""
     rows: list[dict[str, Any]] = []
     for _, row in fits_df.iterrows():
         sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
@@ -732,8 +724,7 @@ def build_analysis_summaries(
             }
         )
 
-    frame, _ = _apply_guessing_positions(pd.DataFrame(rows), null_curve_cfg=null_curve_cfg)
-    return frame
+    return pd.DataFrame(rows)
 
 
 def build_cohort_counts(
@@ -969,7 +960,7 @@ def _write_chance_outputs(
 ) -> dict[str, Path]:
     base, data, curves = Path(out_dir).expanduser().resolve(), dict(tables), {}
     if null_curve_cfg is not None and not data["analysis_summaries"].empty:
-        data["analysis_summaries"], curves = _apply_guessing_positions(
+        data["analysis_summaries"], curves = _add_chance_position(
             data["analysis_summaries"], null_curve_cfg=null_curve_cfg
         )
     out = {k: write_table(df, base / f"{k}{suffix}.parquet") for k, df in data.items()}

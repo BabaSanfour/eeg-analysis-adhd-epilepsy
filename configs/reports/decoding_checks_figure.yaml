@@ -19,7 +19,7 @@ figure:
     group_columnspacing: 1.15
     top_items:
       - {kind: "dot", color: "cloud_inside", label: "Between the 95% chance curves"}
-      - {kind: "line", color: "guess_curve", label: "95% chance curves"}
+      - {kind: "line", color: "chance_curve", label: "95% chance curves"}
       - {kind: "ring", color: "ink", label: "Highest AUC of each cell in b and c"}
     group_heading: "Outside the 95% chance curves"
     group_items:

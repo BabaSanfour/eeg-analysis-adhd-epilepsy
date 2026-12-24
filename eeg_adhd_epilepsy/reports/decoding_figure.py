@@ -192,22 +192,19 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                 cloud_specs.append((pid, query, pcfg["null_curve_key"]))
             else:
                 src = "; ".join(map(str, paths["analysis_summaries"]))
-                ck = pcfg["null_curve_key"]
-                curve = tables["null_curves"][str(ck)] if ck is not None else None
                 sub, _ = select_cloud_rows(
                     tables["analysis_summaries"],
                     query=query,
                     max_dropped_rows=int(pcfg["max_dropped_rows"]),
-                    curve=curve,
                     label=f"Cloud panel {pid!r}",
                 )
                 for pos in ("inside", "above", "below"):
-                    cnt = int((sub["guessing_position"] == pos).sum())
+                    cnt = int((sub["chance_position"] == pos).sum())
                     pct = round(100.0 * cnt / len(sub), 4)
                     rows.append(
                         dict(
                             panel=pid,
-                            metric=f"n_{pos}_guessing",
+                            metric=f"n_{pos}_chance_curve",
                             value=cnt,
                             pct=pct,
                             source_file=src,
@@ -226,10 +223,9 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                 df,
                 query=query,
                 max_dropped_rows=max_dropped,
-                curve=curve,
                 label=f"Cloud summary {pid!r}",
             )
-            pos = sub["guessing_position"].to_numpy()
+            pos = sub["chance_position"].to_numpy()
             n_tot = len(sub)
             n_a, n_b, n_i = (int(np.sum(pos == k)) for k in ("above", "below", "inside"))
             p_a, p_b, p_i = (round(100.0 * c / n_tot, 4) for c in (n_a, n_b, n_i))

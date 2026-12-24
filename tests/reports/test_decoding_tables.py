@@ -121,7 +121,7 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
                                 kind=kind,
                                 n_children=40 + nn,
                                 child_auc=auc,
-                                guessing_position="above",
+                                chance_position="above",
                             )
                         )
     cloud.append({**cloud[0], "n_children": 8})
