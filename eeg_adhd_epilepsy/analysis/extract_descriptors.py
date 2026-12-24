@@ -230,6 +230,7 @@ def main() -> None:
         default=str(Path(__file__).resolve().parents[2] / "configs" / "descriptors.yaml"),
         help="Path to descriptor YAML config.",
     )
+    parser.add_argument("--band", default="1-45", help="Frequency band preset from config.")
     parser.add_argument(
         "--desc",
         default="base",
@@ -294,6 +295,8 @@ def main() -> None:
         derivative_root = get_derivative_root(bids_root, DerivativeStage.DESCRIPTORS)
 
     raw_config = load_yaml_config(config_path)
+    for family, values in raw_config.pop("band_overrides", {"1-45": {}})[args.band].items():
+        raw_config["families"][family].update(values)
     aggregation_config = raw_config.pop("aggregation", None) or {}
     qc_config = raw_config.pop("qc", None) or {}
     require_config(aggregation_config, "descriptors", expected_type=list)

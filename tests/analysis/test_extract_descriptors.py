@@ -12,6 +12,7 @@ from coco_pipe.descriptors import build_descriptor_tables, feature_columns_of
 from coco_pipe.io import DataContainer, NoDataError
 
 from eeg_adhd_epilepsy.analysis import extract_descriptors, merge_descriptors
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
 def _demo_container() -> DataContainer:
@@ -975,3 +976,16 @@ def test_apply_mad_rejection_per_family_tags_failures():
     assert clean_metadata["obs_id"].tolist() == [f"obs-{index}" for index in range(5)]
     families = {failure["family"] for failure in clean.meta["failures"]}
     assert "MAD_Rejection:band" in families
+
+
+def test_extract_descriptors_band_1_30_writes_resolved_config(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(extract_descriptors, "read_participants", lambda _: _demo_raw_metadata())
+    argv = ["eeg-descriptors", "--bids_root", str(tmp_path / "b"), "--metadata", "p.tsv"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--metadata_row", "99", "--band", "1-30"])
+    extract_descriptors.main()
+    used = load_yaml_config(tmp_path / "b/derivatives/signal_features/descriptors/config_used.yaml")
+    b, p, c = (used["families"][k] for k in ("bands", "parametric", "complexity"))
+    assert "band_overrides" not in used and b["fmax"] == 30.0
+    assert set(b["bands"]) == {"delta", "theta", "alpha", "beta"}
+    assert len(b["ratio_pairs"]) == 6 and all("gamma" not in pair for pair in b["ratio_pairs"])
+    assert p["freq_range"] == [3.0, 30.0] and c["bandpass"] == [1.0, 30.0]
