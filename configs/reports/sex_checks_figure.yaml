@@ -133,4 +133,4 @@ panels:
     xlabel: "Number of children (log scale)"
     rng_seed: 20261216
     max_dropped_rows: 0
-    cohort_groups: {"suffix:_female": girls, "suffix:_male": boys}
+    cohort_groups: {"_female$": girls, "_male$": boys}

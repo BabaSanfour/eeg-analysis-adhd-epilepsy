@@ -122,6 +122,7 @@ def resolve_score_panel_entries(
     )
     if "tracks" in panel_cfg:
         tracks, sub_col = list(panel_cfg["tracks"]), str(panel_cfg["subgroup_col"])
+        ch = ch.loc[ch["factor"].astype(str) == str(panel_cfg["factor"])]
         g_cols = ["cohort", "target", "matched", "scope", "kind", "search_variant", sub_col]
         grouped = {(*k[:-1], str(k[-1])): g for k, g in ch.groupby(g_cols, sort=False)}
         dys = [(0.5 * (len(tracks) - 1) - i) * 0.28 for i in range(len(tracks))]

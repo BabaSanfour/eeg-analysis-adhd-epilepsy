@@ -138,4 +138,4 @@ panels:
     xlabel: "Number of children (log scale)"
     rng_seed: 20261216
     max_dropped_rows: 0
-    cohort_groups: {"contains:_age_5-8": age_5_8, "contains:_age_9-12": age_9_12, "contains:_age_13-18": age_13_18}
+    cohort_groups: {"_age_5-8": age_5_8, "_age_9-12": age_9_12, "_age_13-18": age_13_18}

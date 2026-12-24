@@ -238,17 +238,16 @@ def test_sex_age_winners_tables_and_figures(tmp_path, request):
                         per_sc.append(r | {"scope": sc})
                         if d:
                             c_r = dict(cohort=grp["cohort"], target=sec["target"], kind=kind)
-                            c_r |= dict(
-                                n_children=30 + nn, child_auc=auc, guessing_position="above"
-                            )
-                            cloud.append(c_r)
+                            c_r |= dict(n_children=30 + nn, child_auc=auc)
+                            cloud.append(c_r | {"guessing_position": "above"})
         if pfx == "age":
             cloud.append({**cloud[0], "cohort": "pooled_01_all_subjects_age_9-18"})
         pd.DataFrame(cross).to_parquet(drv / f"{pfx}_cross_scope_chance.parquet", index=False)
         pd.DataFrame(per_sc).to_parquet(drv / f"{pfx}_chance_summary.parquet", index=False)
         pd.DataFrame(cloud).to_parquet(drv / f"{pfx}_analysis_summaries.parquet", index=False)
     cohs = "01_all_subjects 03_no_autism 07_epilepsy_only 02_no_epilepsy".split()
-    t0 = dict(target="med_adhd_vs_ctrl", matched=True, scope="pooled", auc=0.66, chance_p95=0.58)
+    t0 = dict(target="med_adhd_vs_ctrl", matched=True, scope="best", best_scope="pooled")
+    t0 |= dict(kind="descriptors", search_variant="all", highest_auc=0.66, chance_p95=0.58)
     t0 |= dict(p_highest=0.002, above_chance=True, counts_label="30/30")
     tr = [
         t0 | dict(cohort=f"pooled_{c}_total", factor=f, subgroup=sg)
@@ -263,11 +262,8 @@ def test_sex_age_winners_tables_and_figures(tmp_path, request):
         tex = tex_p.read_text(encoding="utf-8")
         assert len(pd.read_csv(csv_p)) == n_exp and "Group 1 / 2:" not in tex
         if tbl == "age_winners_table.yaml":
-            assert (
-                r"\parbox[t]{39.0mm}{\raggedright Electrode O1\\(one electrode, forward selection)}"
-                in tex
-            )
-            assert r"\addlinespace[0.35pt]" in tex
+            s = r"\parbox[t]{39.0mm}{\raggedright Electrode O1\\(one electrode, forward selection)}"
+            assert s in tex and r"\addlinespace[0.35pt]" in tex
     f_specs = (("sex_age_figure.yaml", 71), ("sex_checks_figure.yaml", 124))
     for cfg, n_exp in (*f_specs, ("age_checks_figure.yaml", 163)):
         args = ["--config", str(cfg_dir / cfg), "--derived-dir", str(drv), "--output-dir", str(out)]

@@ -199,18 +199,12 @@ def normalize_cohort_aggregates(
     groups = {str(k): dict(v) for k, v in agg_data["groups"].items()}
     if med_subgroups_data is not None:
         groups.update({k: dict(med_subgroups_data["groups"][k]) for k in STIMULANT_SUBGROUPS})
-    out: dict[str, Any] = {
+    return {
         "dataset_totals": dict(agg_data["dataset_totals"]),
         "groups": {k: groups[k] for k in ALL_GROUPS},
+        "sex_stratified": {k: dict(agg_data["sex_stratified"][k]) for k in SEX_STRATIFIED_GROUPS},
+        "age_stratified": {k: dict(agg_data["age_stratified"][k]) for k in AGE_STRATIFIED_GROUPS},
     }
-    for strat_key, strat_order in (
-        ("sex_stratified", SEX_STRATIFIED_GROUPS),
-        ("age_stratified", AGE_STRATIFIED_GROUPS),
-    ):
-        if strat_key in agg_data and agg_data[strat_key] is not None:
-            strat = agg_data[strat_key]
-            out[strat_key] = {k: dict(strat[k]) for k in strat_order}
-    return out
 
 
 def _summarize_subset(r: pd.DataFrame, *, include_ec_eo: bool) -> dict[str, Any]:

@@ -28,18 +28,17 @@ __all__ = (
 
 _Pairs = tuple[pd.DataFrame, float, int, int]
 _PREFIX = ("group_key", "cohort", "target", "matched", "scope", "best_analysis")
-_SEX = dict.fromkeys(("F", "FEMALE", "GIRL", "GIRLS"), "girls") | dict.fromkeys(
-    ("M", "MALE", "BOY", "BOYS"), "boys"
-)
+_SEX = {"F": "girls", "M": "boys"}
 _PAIR_COLS = "pair_key stratum pos_score neg_score pos_child_id neg_child_id".split()
 _RES_COLS = (
     *"highest_auc n_pos_best n_neg_best n_children_best counts_label".split(),
     *"chance_p95 p_highest above_chance".split(),
 )
 _SCORE_COLS = [
-    *_PREFIX,
-    *"factor subgroup auc n_pos n_neg n_children counts_label chance_p95 p_highest above_chance "
-    "auc_all_children n_pairs_all n_cross_stratum_pairs".split(),
+    *"group_key cohort target matched scope best_scope kind search_variant best_analysis".split(),
+    *"factor subgroup".split(),
+    *_RES_COLS,
+    *"auc_all_children n_pairs_all n_cross_stratum_pairs".split(),
 ]
 _DIFF_COLS = [
     *_PREFIX,
@@ -56,36 +55,35 @@ def build_complete_pairs(
     target: str = "med_adhd_vs_ctrl",
 ) -> _Pairs:
     """Extract complete within-stratum matched pairs from one winning fit and ``participants``."""
+    preds = winner_preds.assign(_cid=pd.to_numeric(winner_preds["Group_id"]).astype(int))
     complete = []
-    for _, grp in winner_preds.groupby(winner_preds["Group"].astype(str).str.strip(), sort=True):
+    for _, grp in preds.groupby(preds["Group"].astype(str).str.strip(), sort=True):
         ys, ss = grp["y_true"].to_numpy(np.int8), grp["y_proba_1"].to_numpy(float)
-        cs = grp["Group_id"].astype(str).str.strip().str.removesuffix(".0").tolist()
         if len(grp) == 2 and {int(ys[0]), int(ys[1])} == {0, 1} and np.isfinite(ss).all():
-            p = 0 if ys[0] == 1 else 1
+            cs, p = grp["_cid"].tolist(), (0 if ys[0] == 1 else 1)
             complete.append((ds._anon_key(cs[p]), cs[p], cs[1 - p], float(ss[p]), float(ss[1 - p])))
     n_all, s_all = len(complete), np.r_[[r[3] for r in complete], [r[4] for r in complete]]
     auc_all = float(ranked_auc(s_all, np.r_[np.ones(n_all, np.int8), np.zeros(n_all, np.int8)]))
-    valid = metadata.loc[metadata["patient_group_id"].notna()]
-    if "age_group" in valid.columns:
-        valid = valid.loc[valid["age_group"].astype(str).str.strip() != AGE_EXCLUDED_GROUP]
-    gids = valid["patient_group_id"].astype(str).str.strip().str.removesuffix(".0")
-    grouped = {gid: g for gid, g in valid.groupby(gids, sort=False)}
-    use_stim = target == "med_adhd_vs_ctrl" and "psychostimulant" in valid.columns
+    valid = metadata.loc[metadata["age_group"].astype(str).str.strip() != AGE_EXCLUDED_GROUP]
+    valid = valid.assign(_st=valid[strata_col].astype(str).str.strip())
+    grouped = dict(iter(valid.groupby(pd.to_numeric(valid["patient_group_id"]).astype("Int64"))))
 
-    def _stratum(cid: str, is_pos: bool) -> str:
-        rows = grouped[cid]
-        if is_pos and use_stim:
-            rows = rows.loc[pd.to_numeric(rows["psychostimulant"]).eq(1)]
-        tok = str(select_representative_row(rows)[strata_col]).strip()
-        return _SEX[tok.upper()] if strata_col == "sex" else tok
+    def _pair_stratum(pos_c: int, neg_c: int) -> str | None:
+        p_r, n_r = grouped[pos_c], grouped[neg_c]
+        if target == "med_adhd_vs_ctrl":
+            p_r = p_r.loc[pd.to_numeric(p_r["psychostimulant"]).eq(1)]
+        shared = p_r.loc[p_r["_st"].isin(n_r["_st"])]
+        if shared.empty:
+            return None
+        tok = str(select_representative_row(shared)["_st"])
+        return _SEX[tok] if strata_col == "sex" else tok
 
-    pair_rows, n_cross = [], 0
-    for pkey, pos_c, neg_c, pos_s, neg_s in complete:
-        if (st := _stratum(pos_c, True)) != _stratum(neg_c, False):
-            n_cross += 1
-        else:
-            pair_rows.append((pkey, st, pos_s, neg_s, ds._anon_key(pos_c), ds._anon_key(neg_c)))
-    return pd.DataFrame(pair_rows, columns=_PAIR_COLS), auc_all, n_all, n_cross
+    pair_rows = [
+        (pkey, st, pos_s, neg_s, ds._anon_key(pos_c), ds._anon_key(neg_c))
+        for pkey, pos_c, neg_c, pos_s, neg_s in complete
+        if (st := _pair_stratum(pos_c, neg_c)) is not None
+    ]
+    return pd.DataFrame(pair_rows, columns=_PAIR_COLS), auc_all, n_all, n_all - len(pair_rows)
 
 
 def score_subgroup_transfer(
@@ -100,7 +98,9 @@ def score_subgroup_transfer(
 ) -> pd.DataFrame:
     """Score one winning all-children matched analysis inside each configured stratum."""
     pairs_df, auc_all, n_pairs_all, n_cross = stratum_pairs
-    head, scope = [winner_meta[k] for k in _PREFIX], str(winner_meta["scope"])
+    scope, sv = str(winner_meta["scope"]), str(winner_meta["search_variant"])
+    head = [winner_meta[k] for k in ("group_key", "cohort", "target", "matched")]
+    head += ["best", scope, "descriptors", sv, str(winner_meta["best_analysis"])]
     parts = str(winner_meta["best_analysis"]).split("|")
     m_row = {**winner_meta, "kind": "descriptors", "coverage_frac": 1.0}
     meta_1 = pd.DataFrame([m_row | dict(zip(ds.ANALYSIS_KEY_COLS, parts, strict=True))])
@@ -109,10 +109,9 @@ def score_subgroup_transfer(
     tail, rows = [auc_all, n_pairs_all, n_cross], []
     for st in map(str, strata_order):
         sp = pairs_df.loc[pairs_df["stratum"] == st]
-        n_p = len(sp)
         s_v = np.r_[sp["pos_score"].to_numpy(float), sp["neg_score"].to_numpy(float)]
         c_v = np.r_[sp["pos_child_id"].to_numpy(np.int64), sp["neg_child_id"].to_numpy(np.int64)]
-        y_v = np.r_[np.ones(n_p, np.int8), np.zeros(n_p, np.int8)]
+        y_v = np.r_[np.ones(len(sp), np.int8), np.zeros(len(sp), np.int8)]
         p_v = np.tile(sp["pair_key"].to_numpy(np.int64), 2)
         coords = {"y": ("child", y_v), "child_id": ("child", c_v), MATCH_PAIR_COL: ("child", p_v)}
         da = xr.DataArray(s_v[None, :], dims=("analysis", "child"), coords=coords)
@@ -189,7 +188,7 @@ def build_subgroup_transfer_tables(
         preds = ds.load_cell_predictions(
             preds_root, cohort=coh, target=tgt, matched=True, scope=scope, kind="descriptors"
         )[(str(frow["fit"]), str(frow["model"]))]
-        wm = dict(zip(_PREFIX, (gkey, coh, tgt, True, scope, code), strict=True))
+        wm = dict(zip(_PREFIX, (gkey, coh, tgt, True, scope, code), strict=True), search_variant=sv)
         for fcfg in cfg["factors"]:
             col = str(fcfg["column"])
             sp = build_complete_pairs(preds, participants, col, target=tgt)

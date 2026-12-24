@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -107,22 +108,14 @@ def draw_cloud_panel(
         frac=1.0, random_state=int(panel_cfg["rng_seed"])
     )
     if not outside.empty:
-        cg: Mapping[str, str] = panel_cfg["cohort_groups"]
+        cg = [
+            (re.compile(str(pat)), resolve_color(str(col)))
+            for pat, col in panel_cfg["cohort_groups"].items()
+        ]
         c_list: list[str] = []
         for c_val in outside["cohort"]:
             cs = str(c_val)
-            matched_col = next(
-                (
-                    resolve_color(str(col))
-                    for pat, col in cg.items()
-                    if (
-                        cs.endswith(pat[7:])
-                        if pat.startswith("suffix:")
-                        else (pat[9:] in cs if pat.startswith("contains:") else cs.startswith(pat))
-                    )
-                ),
-                None,
-            )
+            matched_col = next((col for rx, col in cg if rx.search(cs)), None)
             if matched_col is None:
                 raise ValueError(f"Unclassified cohort in cloud panel: {cs!r}.")
             c_list.append(matched_col)

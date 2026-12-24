@@ -2,7 +2,7 @@
 paths:
   labels: "decoding_labels.yaml"
   chance_summary: ["derived/sex_cross_scope_chance.parquet", "derived/age_cross_scope_chance.parquet"]
-  subgroup_transfer: ["derived/subgroup_transfer_scores.parquet"]
+  subgroup_transfer_scores: ["derived/subgroup_transfer_scores.parquet"]
 
 figure:
   width_mm: 170.0
@@ -55,7 +55,7 @@ _score_sa: &score_sa
 
 _transfer_sa: &transfer_sa
   type: "score"
-  source: "subgroup_transfer"
+  table: "subgroup_transfer_scores"
   subgroup_col: "subgroup"
   title_pad: 3.0
   scopes: ["best"]

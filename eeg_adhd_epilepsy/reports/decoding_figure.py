@@ -51,24 +51,6 @@ _PANEL_TABLES = {
 }
 
 
-def _score_panel_table(
-    pcfg: Mapping[str, Any], tables: Mapping[str, Any]
-) -> tuple[pd.DataFrame, str]:
-    if "source" not in pcfg or pcfg["source"] != "subgroup_transfer":
-        return tables["chance_summary"], "chance_summary"
-    sub = tables["subgroup_transfer"]
-    sub = sub.loc[sub["factor"].astype(str) == str(pcfg["factor"])]
-    out = sub.assign(
-        best_scope=sub["scope"].astype(str),
-        scope="best",
-        highest_auc=sub["auc"].astype(float),
-        kind="descriptors",
-        matched=sub["matched"].astype(bool),
-        search_variant="all",
-    )
-    return out, "subgroup_transfer"
-
-
 def _interval_frame(pcfg: Mapping[str, Any], grid: Mapping[str, Any]) -> pd.DataFrame:
     if str(pcfg["interval_mode"]) == "difference":
         return extract_normalisation_table(grid, pcfg["schemes"])
@@ -81,7 +63,7 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
     """Read each derived table required by ``config['panels']`` once via ``coco_pipe.io``."""
     panels, paths = config["panels"], config["paths"]
     needed = {
-        "subgroup_transfer" if p["type"] == "score" and "source" in p else n
+        str(p.get("table", n)) if p["type"] == "score" else n
         for p in panels
         for n in _PANEL_TABLES[str(p["type"])]
     }
@@ -93,10 +75,10 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
     tables: dict[str, Any] = {}
     for name in sorted(needed):
         raw_path = paths[name]
-        if name in ("analysis_summaries", "chance_summary", "subgroup_transfer"):
+        if isinstance(raw_path, list):
             frames = [read_table(Path(item), drop_all_empty=False) for item in raw_path]
             df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
-            if name in ("chance_summary", "subgroup_transfer"):
+            if "matched" in df.columns:
                 df["matched"] = df["matched"].astype(bool)
             tables[name] = df
         elif name == "medication_contrast":
@@ -156,10 +138,10 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                 if k not in {"source_file", "coverage_fraction"}
             )
         elif ptype == "score":
-            score_df, src_key = _score_panel_table(pcfg, tables)
-            src = "; ".join(map(str, paths[src_key]))
+            t_key = str(pcfg.get("table", "chance_summary"))
+            src = "; ".join(map(str, paths[t_key]))
             s_lbls = {k: str(v["figure_label"]) for k, v in labels["series"].items()}
-            scopes, cells = resolve_score_panel_entries(pcfg, score_df)
+            scopes, cells = resolve_score_panel_entries(pcfg, tables[t_key])
             rt = {"row_type": "score"} if num_fmt == "cloud_summary" else {}
             for r_i, spec in enumerate(pcfg["rows"]):
                 gk = str(spec["group_key"])
@@ -296,8 +278,8 @@ def _draw_panel(
     elif ptype in ("score", "histograms", "cloud"):
         tx = (float(pcfg["title_left"]) - l_x) / max(1e-6, r_x - l_x)
         if ptype == "score":
-            score_df, _ = _score_panel_table(pcfg, tables)
-            draw_score_panel(fig, gs[0, 0], pcfg, score_df, title_x=tx)
+            t_key = str(pcfg.get("table", "chance_summary"))
+            draw_score_panel(fig, gs[0, 0], pcfg, tables[t_key], title_x=tx)
         elif ptype == "histograms":
             draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
         else:
