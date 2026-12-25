@@ -51,6 +51,7 @@ def summarize_slices(
         chance = dsum.summarize_chance(
             sliced, required_scopes=list(sliced), matched_flips=flip_cache[scope_key], **chance_kw
         )
+        chance.pop("n_analyses_total", None)
         best_scope = chance.get("best_scope", chance["scope"])
         rows.append({**chance, "best_scope": best_scope, "group_id": group_id, **tag})
     return rows
@@ -150,7 +151,7 @@ def summarize_sensitivity(
     scope, group_id = str(sens_cfg["scope"]), str(group["group_id"])
     scores, meta = matrices_by_scope[scope]
     scores_arr, labels = scores.to_numpy(), np.asarray(scores.coords["y"], dtype=np.int8)
-    scored = meta.assign(auc=dsum._matrix_aucs(scores_arr, labels))
+    scored = meta.assign(auc=dsum.ranked_auc(scores_arr, labels))
     slices = [
         (
             u,
