@@ -249,15 +249,7 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                             "winning_analysis_code": wc,
                         }
                     )
-                    sub_cell = ""
-                    if i == 0:
-                        tex_lbl = gs["tex_label"]
-                        sub_cell = (
-                            f"\\multirow[t]{{{n_pg}}}{{*}}[0pt]{{\\parbox[t]{{{pb_w:g}mm}}"
-                            f"{{\\raggedright {tex_lbl}}}}}"
-                            if tex_lbl is not None
-                            else tex_escape(gs["label"])
-                        )
+                    sub_cell = _format_group_cell(gs, n_pg, pb_w) if i == 0 else ""
                     ec = tex_escape(sc_lbl) if (sc == "best" or i % n_ana == 0) else ""
                     ba_c = format_interval(ba, blo, bhi, decimals=1) if np.isfinite(ba) else "--"
                     cl_c = f"{g1_c:.1f} / {g2_c:.1f}" if np.isfinite(ba) else "--"
@@ -388,17 +380,6 @@ def _format_group_cell(group: Mapping[str, Any], n_rows: int, width_mm: float) -
     return f"\\multirow[t]{{{n_rows}}}{{*}}[0pt]{{{parbox}}}"
 
 
-def _load_catalog_maps(paths: Mapping[str, Any]) -> dict[str, Any]:
-    labels = load_yaml_config(Path(paths["labels"]))
-    catalog_cfg = load_yaml_config(Path(paths["descriptor_catalog_table"]))
-    cat = dc.build_descriptor_catalog(
-        Path(paths["descriptors_yaml"]), catalog_cfg=catalog_cfg, labels=labels
-    )
-    desc_map = dict(zip(cat["code_name"].astype(str), cat["winning_plain_name"].astype(str)))
-    sub_map = dict(zip(cat["subfamily_code"].astype(str), cat["subfamily_label"].astype(str)))
-    return {"labels": labels, "catalog": cat, "desc_map": desc_map, "sub_map": sub_map}
-
-
 def _format_sensitivity_value(value: float, chance_p95: float | None = None) -> str:
     if not np.isfinite(value):
         return "--"
@@ -408,34 +389,34 @@ def _format_sensitivity_value(value: float, chance_p95: float | None = None) -> 
     return rf"\textbf{{{value:.3f}}}" if is_above else f"{value:.3f}"
 
 
-def _top_picked_units(frame: pd.DataFrame, group_id: str) -> tuple[float, set[str]]:
-    subset = frame.loc[frame["group_id"] == group_id]
-    max_pct = float(subset["fold_presence_pct"].max())
-    return max_pct, set(subset.loc[subset["fold_presence_pct"] >= max_pct - 1e-6, "unit_name"])
-
-
-def _render_s12_winner_rows(
+def _render_s12_winner_part(
     part_id: str,
-    frame: pd.DataFrame,
-    group_tex: Sequence[str],
-    count_tex: Sequence[str],
+    groups_df: pd.DataFrame,
+    items: Sequence[Mapping[str, Any]],
+    key_col: str,
+    result_df: pd.DataFrame,
+    count_fmt: str,
     shared: Mapping[str, Any],
 ) -> tuple[str, pd.DataFrame]:
+    items_df = pd.DataFrame(items).rename(columns={"key": key_col, "label": "unit_label"})
+    items_df["unit_code"], items_df["row_order"] = items_df[key_col], range(1, len(items_df) + 1)
+    join_cols = [c for c in groups_df.columns if c in result_df.columns] + [key_col]
+    frame = groups_df.merge(items_df, how="cross").merge(result_df, on=join_cols, how="left")
     labels, desc_map, sub_map = shared["labels"], shared["desc_map"], shared["sub_map"]
-    scope_short = labels["scope_short"]
+    scope_short, group_tex = labels["scope_short"], frame.pop("group_tex")
     lines, win_labels, win_settings = [], [], []
-    for idx, (_, record) in enumerate(frame.iterrows()):
-        is_first = int(record["row_order"]) == 1
+    for idx, rec in frame.iterrows():
+        is_first = int(rec["row_order"]) == 1
         if is_first and idx > 0:
             lines.append(r"\midrule")
-        winner = dc.parse_winning_analysis(str(record["best_analysis"]), desc_map, sub_map, labels)
+        winner = dc.parse_winning_analysis(str(rec["best_analysis"]), desc_map, sub_map, labels)
         win_label = winner["winning_descriptors"]
         setting = f"{winner['winning_level_cleaning']}; {winner['winning_model_tex']}"
         cells = [
-            group_tex[idx] if is_first else "",
-            tex_escape(record["unit_label"]),
-            _format_attribution_cell(record, scope_short),
-            count_tex[idx],
+            group_tex.iloc[idx] if is_first else "",
+            tex_escape(rec["unit_label"]),
+            _format_attribution_cell(rec, scope_short),
+            count_fmt.format(**rec),
             tex_escape(win_label).replace("PCA ", "PCA~"),
             tex_escape(setting),
         ]
@@ -447,148 +428,92 @@ def _render_s12_winner_rows(
     return "\n".join(lines) + "\n", frame
 
 
-def _table_s12_part1(
-    config: Mapping[str, Any], shared: Mapping[str, Any]
-) -> tuple[str, pd.DataFrame]:
-    groups, kinds = list(config["part1_groups"]), list(config["part1_kinds"])
-    keys = [(g["cohort"], g["target"], it["key"]) for g in groups for it in kinds]
-    index = shared["tables"]["analysis_kind_chance"].set_index(
-        ["cohort", "target", "analysis_kind"]
-    )
-    frame = index.reindex(keys).reset_index()
-    frame["row_order"] = [i + 1 for _ in groups for i in range(len(kinds))]
-    frame["group"] = [str(g["label"]) for g in groups for _ in kinds]
-    frame["unit_code"] = [str(it["key"]) for _ in groups for it in kinds]
-    frame["unit_label"] = [str(it["label"]) for _ in groups for it in kinds]
-    group_tex = [_format_group_cell(g, len(kinds), _PART1_PARBOX_MM) for g in groups for _ in kinds]
-    counts = [
-        f"{round(float(r['n_analyses_best_scope'])):,} / "
-        f"{round(float(r['n_analyses_kept_total'])):,} ({round(float(r['n_pos_best']))})"
-        for _, r in frame.iterrows()
-    ]
-    return _render_s12_winner_rows("part1_kinds", frame, group_tex, counts, shared)
-
-
-def _table_s12_part1b(
-    config: Mapping[str, Any], shared: Mapping[str, Any]
-) -> tuple[str, pd.DataFrame]:
-    scopes, sets = [str(s) for s in config["part1b_scopes"]], list(config["part1b_sets"])
-    keys = [(scope, it["key"]) for scope in scopes for it in sets]
-    index = shared["tables"]["equal_footing_chance"].set_index(["scope", "equal_footing_set"])
-    frame = index.reindex(keys).reset_index()
-    frame["row_order"] = [i + 1 for _ in scopes for i in range(len(sets))]
-    frame["group"] = "All children"
-    frame["unit_code"] = [str(it["key"]) for _ in scopes for it in sets]
-    frame["unit_label"] = [str(it["label"]) for _ in scopes for it in sets]
-    group_tex = [tex_escape(shared["labels"]["table_scopes"][sc]) for sc in scopes for _ in sets]
-    counts = [
-        f"{round(float(r['n_analyses_kept'])):,} ({round(float(r['n_pos_best']))})"
-        for _, r in frame.iterrows()
-    ]
-    return _render_s12_winner_rows(
-        "part1b_spectral_vs_complexity", frame, group_tex, counts, shared
-    )
-
-
 def _render_s12_grid(
     part_id: str,
     groups: Sequence[Mapping[str, Any]],
-    units: Sequence[tuple[str, str, str]],
+    units_df: pd.DataFrame,
     mode: str,
     shared: Mapping[str, Any],
 ) -> tuple[str, str | None, pd.DataFrame]:
     brk, padding = r"\\", [""] * (5 - len(groups))
     header_tex = None
     if "header_lines" in groups[0]:
-        header_cells = [r"\textbf{Feature type}"]
+        pos_cnt = shared["positive_counts"]
+        hdrs = [r"\textbf{Feature type}"]
         for g in groups:
-            n_pos = round(float(shared["positive_counts"].loc[(g["cohort"], g["target"])]))
+            n_pos = round(float(pos_cnt.loc[(g["cohort"], g["target"])]))
             h0, h1 = g["header_lines"]
-            header_cells.append(rf"\shortstack[l]{{{h0}{brk}{h1}{brk}\textit{{({n_pos})}}}}")
-        header_tex = " & ".join([*header_cells, *padding]) + r" \\" + "\n"
-    keys = [(str(g["cohort"]), str(g["target"]), mode, str(c)) for c, _, _ in units for g in groups]
-    frame = shared["unit_index"].reindex(keys).reset_index()
-    scope_short = shared["labels"]["scope_short"]
-    lines, prev_family = [], None
-    for unit_idx, (_, plain_name, family) in enumerate(units):
+            hdrs.append(rf"\shortstack[l]{{{h0}{brk}{h1}{brk}\textit{{({n_pos})}}}}")
+        header_tex = " & ".join([*hdrs, *padding]) + r" \\" + "\n"
+    units = units_df.reset_index(drop=True)
+    units["unit_code"] = units["unit_name"]
+    units["row_order"] = range(1, len(units) + 1)
+    units["analysis_mode"] = mode
+    groups_df = pd.DataFrame(groups)[["cohort", "target", "label"]].rename(
+        columns={"label": "group"}
+    )
+    frame = units.merge(groups_df, how="cross").merge(
+        shared["tables"]["unit_cross_scope_chance"],
+        on=["cohort", "target", "analysis_mode", "unit_name"],
+        how="left",
+    )
+    scope_short, lines, prev_family = shared["labels"]["scope_short"], [], None
+    for unit_idx, unit in units.iterrows():
+        family = str(unit["family"])
         if family and family != prev_family:
             if prev_family is not None:
                 lines.append(r"\addlinespace[1.5pt]")
-            fam_row = rf"\multicolumn{{6}}{{@{{}}l@{{}}}}{{\textit{{{tex_escape(family)}}}}} \\"
-            lines.extend([fam_row, r"\addlinespace[0.6pt]"])
+            fam = rf"\multicolumn{{6}}{{@{{}}l@{{}}}}{{\textit{{{tex_escape(family)}}}}} \\"
+            lines.extend([fam, r"\addlinespace[0.6pt]"])
             prev_family = family
-        start = unit_idx * len(groups)
+        start = int(unit_idx) * len(groups)
         cells = [
             _format_attribution_cell(frame.iloc[start + i], scope_short) for i in range(len(groups))
         ]
-        lines.append(" & ".join([tex_escape(plain_name), *cells, *padding]) + r" \\")
+        lines.append(" & ".join([tex_escape(unit["unit_label"]), *cells, *padding]) + r" \\")
     frame["part"] = part_id
-    frame["row_order"] = [idx + 1 for idx in range(len(units)) for _ in groups]
-    frame["group"] = [str(g["label"]) for _ in units for g in groups]
-    frame["unit_code"] = [str(code) for code, _, _ in units for _ in groups]
-    frame["unit_label"] = [str(name) for _, name, _ in units for _ in groups]
-    return "\n".join(lines) + "\n", header_tex, frame
-
-
-def _table_s12_part2(
-    config: Mapping[str, Any], shared: Mapping[str, Any]
-) -> tuple[dict[str, str], list[pd.DataFrame]]:
-    cat = shared["catalog"]
-    units = list(zip(cat["code_name"], cat["plain_name"], cat["family"], strict=True))
-    tex_parts, csv_frames = {}, []
-    for spec in config["part2"]:
-        key = str(spec["key"])
-        rows_tex, hdr_tex, frame = _render_s12_grid(
-            str(spec["id"]), spec["groups"], units, "descriptor", shared
-        )
-        tex_parts[key] = rows_tex
-        if hdr_tex is not None:
-            tex_parts[f"{key}_header"] = hdr_tex
-        csv_frames.append(frame)
-    return tex_parts, csv_frames
-
-
-def _table_s12_part3(
-    config: Mapping[str, Any], shared: Mapping[str, Any]
-) -> tuple[str, pd.DataFrame]:
-    units = [(ch, ch, "") for ch in CHANNELS_19]
-    rows_tex, _, frame = _render_s12_grid(
-        "part3_electrodes", config["part3_groups"], units, "sensor", shared
-    )
-    return rows_tex, frame
+    return "\n".join(lines) + "\n", header_tex, frame.drop(columns=["family"])
 
 
 def _table_s12_part4(
     config: Mapping[str, Any], shared: Mapping[str, Any]
 ) -> tuple[str, pd.DataFrame]:
     brk, tables = r"\\", shared["tables"]
-    unit_index, sfs_index = shared["unit_index"], shared["sfs_index"]
     desc_map, scope_short = shared["desc_map"], shared["labels"]["scope_short"]
+    sensors = tables["unit_cross_scope_chance"].query(
+        "analysis_mode == 'sensor' and unit_name in @CHANNELS_19"
+    )
+    sensors = sensors.iloc[sensors["unit_name"].map(CHANNELS_19.index).argsort(kind="stable")]
+    sensor_grp = sensors.groupby(["cohort", "target"], sort=False)
+    best_sensors = sensors.loc[sensor_grp["highest_auc"].idxmax()].set_index(["cohort", "target"])
+    n_above_map = sensor_grp["above_chance"].sum().astype(int)
+    sfs_index = tables["flat_sfs10_chance"].set_index(["cohort", "target"])
+
+    def _top_picks(freq_df: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+        max_pct = freq_df.groupby("group_id")["fold_presence_pct"].transform("max")
+        top = freq_df[freq_df["fold_presence_pct"] >= max_pct - 1e-6].groupby("group_id")
+        return top["fold_presence_pct"].max(), top["unit_name"].apply(set)
+
+    feat_max, feat_top = _top_picks(tables["sfs10_feature_freq"])
+    elec_max, elec_top = _top_picks(tables["sfs10_electrode_freq"])
+
     lines, csv_rows = [], []
     for row_order, group in enumerate(config["part4_groups"], 1):
-        gid, cohort, target, label = (
-            group["group_id"],
-            group["cohort"],
-            group["target"],
-            group["label"],
-        )
-        elec_recs = [(ch, unit_index.loc[(cohort, target, "sensor", ch)]) for ch in CHANNELS_19]
-        best_ch, best_rec = max(elec_recs, key=lambda pair: float(pair[1]["highest_auc"]))
-        n_above = sum(bool(rec["above_chance"]) for _, rec in elec_recs)
-        sfs = sfs_index.loc[(cohort, target)]
-        max_feat_pct, top_feat_codes = _top_picked_units(tables["sfs10_feature_freq"], gid)
-        max_elec_pct, top_elec_codes = _top_picked_units(tables["sfs10_electrode_freq"], gid)
-        top_features = sorted(desc_map[code] for code in top_feat_codes)
-        top_electrodes = [ch for ch in CHANNELS_19 if ch in top_elec_codes]
+        gid, key, label = group["group_id"], (group["cohort"], group["target"]), group["label"]
+        best_rec, n_above, sfs = best_sensors.loc[key], int(n_above_map[key]), sfs_index.loc[key]
+        best_ch = str(best_rec["unit_name"])
+        max_f, max_e = float(feat_max[gid]), float(elec_max[gid])
+        top_feats = sorted(desc_map[c] for c in feat_top[gid])
+        top_elecs = [ch for ch in CHANNELS_19 if ch in elec_top[gid]]
         sfs_above, sfs_auc = bool(sfs["above_chance"]), float(sfs["highest_auc"])
         sfs_p95, sfs_p = float(sfs["chance_p95"]), float(sfs["p_highest"])
         sfs_auc_tex = rf"\textbf{{{sfs_auc:.3f}}}" if sfs_above else f"{sfs_auc:.3f}"
         feat_parts = [
-            *(tex_escape(n) + "," for n in top_features[:-1]),
-            rf"{tex_escape(top_features[-1])} ({round(max_feat_pct)}\%)",
+            *(tex_escape(n) + "," for n in top_feats[:-1]),
+            rf"{tex_escape(top_feats[-1])} ({round(max_f)}\%)",
         ]
         feat_cell = (
-            rf"\shortstack[l]{{{brk.join(feat_parts)}}}" if len(top_features) > 1 else feat_parts[0]
+            rf"\shortstack[l]{{{brk.join(feat_parts)}}}" if len(top_feats) > 1 else feat_parts[0]
         )
         elec_body = _format_attribution_cell(best_rec, scope_short).replace(" (", brk + "(")
         status = "above" if sfs_above else "at or below"
@@ -598,7 +523,7 @@ def _table_s12_part4(
             f"{n_above} / 19",
             rf"\shortstack[l]{{{sfs_auc_tex} ({sfs_p95:.3f}, {sfs_p:.3f}){brk}{status}}}",
             feat_cell,
-            rf"{tex_escape(', '.join(top_electrodes))} ({round(max_elec_pct)}\%)",
+            rf"{tex_escape(', '.join(top_elecs))} ({round(max_e)}\%)",
         ]
         lines.append(" & ".join(row_cells) + r" \\")
         csv_rows.append(
@@ -613,10 +538,10 @@ def _table_s12_part4(
                 "selection_model_chance_p95": sfs_p95,
                 "selection_model_p_value": sfs_p,
                 "selection_model_above_chance": sfs_above,
-                "most_picked_feature_type": "; ".join(top_features),
-                "most_picked_feature_pct": round(max_feat_pct, 2),
-                "most_picked_electrode": ", ".join(top_electrodes),
-                "most_picked_electrode_pct": round(max_elec_pct, 2),
+                "most_picked_feature_type": "; ".join(top_feats),
+                "most_picked_feature_pct": round(max_f, 2),
+                "most_picked_electrode": ", ".join(top_elecs),
+                "most_picked_electrode_pct": round(max_e, 2),
             }
         )
     return "\n".join(lines) + "\n", pd.DataFrame(csv_rows)
@@ -627,24 +552,87 @@ def build_feature_attribution_table(
 ) -> tuple[pd.DataFrame, dict[str, str]]:
     """Build Table S12 CSV and 11 rows-only LaTeX fragments."""
     paths = config["paths"]
-    shared = _load_catalog_maps(paths)
-    table_keys = [k for k in paths if k.endswith(("chance", "freq"))]
-    tables = {k: read_table(Path(paths[k]), drop_all_empty=False) for k in table_keys}
-    chance_df = read_table(Path(paths["chance_summary"]), drop_all_empty=False)
-    query = "search_variant == 'all' and scope == 'best' and kind == 'descriptors' and matched"
-    unit_cols = ["cohort", "target", "analysis_mode", "unit_name"]
-    shared["tables"] = tables
-    shared["unit_index"] = tables["unit_cross_scope_chance"].set_index(unit_cols)
-    shared["sfs_index"] = tables["flat_sfs10_chance"].set_index(["cohort", "target"])
-    shared["positive_counts"] = chance_df.query(query).set_index(["cohort", "target"])["n_pos_best"]
+    labels = load_yaml_config(Path(paths["labels"]))
+    catalog_cfg = load_yaml_config(Path(paths["descriptor_catalog_table"]))
+    desc_yaml = Path(paths["descriptors_yaml"])
+    desc_map, sub_map = dc.load_descriptor_label_maps(
+        descriptors_yaml=desc_yaml, catalog_cfg=catalog_cfg, labels=labels
+    )
+    catalog = dc.build_descriptor_catalog(desc_yaml, catalog_cfg=catalog_cfg, labels=labels)
+    tables = {
+        k: read_table(Path(paths[k]), drop_all_empty=False)
+        for k in paths
+        if k.endswith(("chance", "freq"))
+    }
+    pos_q = "search_variant == 'all' and scope == 'best' and kind == 'descriptors' and matched"
+    pos_cnt = (
+        read_table(Path(paths["chance_summary"]), drop_all_empty=False)
+        .query(pos_q)
+        .set_index(["cohort", "target"])["n_pos_best"]
+    )
+    shared = {
+        "labels": labels,
+        "desc_map": desc_map,
+        "sub_map": sub_map,
+        "tables": tables,
+        "positive_counts": pos_cnt,
+    }
 
-    p1_tex, p1_df = _table_s12_part1(config, shared)
-    p1b_tex, p1b_df = _table_s12_part1b(config, shared)
-    p2_tex, p2_dfs = _table_s12_part2(config, shared)
-    p3_tex, p3_df = _table_s12_part3(config, shared)
-    p4_tex, p4_df = _table_s12_part4(config, shared)
-    tex_parts = {"part1": p1_tex, "part1b": p1b_tex, **p2_tex, "part3": p3_tex, "part4": p4_tex}
-    return pd.concat([p1_df, p1b_df, *p2_dfs, p3_df, p4_df], ignore_index=True), tex_parts
+    p1_groups, p1_kinds = config["part1_groups"], config["part1_kinds"]
+    p1_gdf = pd.DataFrame(p1_groups)[["cohort", "target", "label"]].rename(
+        columns={"label": "group"}
+    )
+    p1_gdf["group_tex"] = [
+        _format_group_cell(g, len(p1_kinds), _PART1_PARBOX_MM) for g in p1_groups
+    ]
+    p1_fmt = "{n_analyses_best_scope:,.0f} / {n_analyses_kept_total:,.0f} ({n_pos_best:.0f})"
+    p1_tex, p1_df = _render_s12_winner_part(
+        "part1_kinds",
+        p1_gdf,
+        p1_kinds,
+        "analysis_kind",
+        tables["analysis_kind_chance"],
+        p1_fmt,
+        shared,
+    )
+    p1b_scopes = [str(s) for s in config["part1b_scopes"]]
+    p1b_gdf = pd.DataFrame(
+        {
+            "scope": p1b_scopes,
+            "group": "All children",
+            "group_tex": [tex_escape(labels["table_scopes"][sc]) for sc in p1b_scopes],
+        }
+    )
+    p1b_tex, p1b_df = _render_s12_winner_part(
+        "part1b_spectral_vs_complexity",
+        p1b_gdf,
+        config["part1b_sets"],
+        "equal_footing_set",
+        tables["equal_footing_chance"],
+        "{n_analyses_kept:,.0f} ({n_pos_best:.0f})",
+        shared,
+    )
+
+    desc_units = catalog[["code_name", "plain_name", "family"]].rename(
+        columns={"code_name": "unit_name", "plain_name": "unit_label"}
+    )
+    tex_parts, csv_frames = {"part1": p1_tex, "part1b": p1b_tex}, [p1_df, p1b_df]
+    for spec in config["part2"]:
+        rows_tex, hdr_tex, frame = _render_s12_grid(
+            str(spec["id"]), spec["groups"], desc_units, "descriptor", shared
+        )
+        tex_parts[str(spec["key"])] = rows_tex
+        if hdr_tex is not None:
+            tex_parts[f"{spec['key']}_header"] = hdr_tex
+        csv_frames.append(frame)
+    elec_units = pd.DataFrame(
+        {"unit_name": list(CHANNELS_19), "unit_label": list(CHANNELS_19), "family": ""}
+    )
+    tex_parts["part3"], _, p3_df = _render_s12_grid(
+        "part3_electrodes", config["part3_groups"], elec_units, "sensor", shared
+    )
+    tex_parts["part4"], p4_df = _table_s12_part4(config, shared)
+    return pd.concat([*csv_frames, p3_df, p4_df], ignore_index=True), tex_parts
 
 
 def build_feature_sensitivity_table(
@@ -652,44 +640,47 @@ def build_feature_sensitivity_table(
 ) -> tuple[pd.DataFrame, dict[str, str]]:
     """Build Table S13 CSV (80 rows) and two rows-only LaTeX fragments."""
     paths = config["paths"]
-    desc_map = _load_catalog_maps(paths)["desc_map"]
+    desc_map, _ = dc.load_descriptor_label_maps(
+        descriptors_yaml=Path(paths["descriptors_yaml"]),
+        catalog_cfg=load_yaml_config(Path(paths["descriptor_catalog_table"])),
+        labels=load_yaml_config(Path(paths["labels"])),
+    )
     sens_df = read_table(Path(paths["sensitivity_summary"]), drop_all_empty=False)
-    sens_index = sens_df.set_index(["cohort", "target", "analysis_mode", "unit_name"])
-    units = [
-        (str(mode), str(name))
-        for mode, name in sens_df[["analysis_mode", "unit_name"]].drop_duplicates().to_numpy()
+    units_df = sens_df[["analysis_mode", "unit_name"]].drop_duplicates().reset_index(drop=True)
+    units_df["unit_order"] = range(1, len(units_df) + 1)
+    units_df["unit_label"] = [
+        desc_map[n] if m == "descriptor" else f"Electrode {n}"
+        for m, n in units_df[["analysis_mode", "unit_name"]].itertuples(index=False)
     ]
-    unit_labels = [desc_map[n] if m == "descriptor" else f"Electrode {n}" for m, n in units]
-    tex_parts, frames, group_order = {}, [], 0
+    n_units, tex_parts, frames, group_order = len(units_df), {}, [], 0
     for fragment_key, groups in config["fragments"].items():
-        keys = [(g["cohort"], g["target"], mode, name) for g in groups for mode, name in units]
-        frag_df = sens_index.reindex(keys).reset_index()
-        lines, offset = [], 0
-        for group_idx, group in enumerate(groups):
-            group_order += 1
-            if group_idx:
+        groups_df = pd.DataFrame(groups)[["cohort", "target"]]
+        groups_df["group_order"] = range(group_order + 1, group_order + len(groups) + 1)
+        groups_df["group_tex"] = [_format_group_cell(g, n_units, _S13_PARBOX_MM) for g in groups]
+        group_order += len(groups)
+        frag_df = groups_df.merge(units_df, how="cross").merge(
+            sens_df, on=["cohort", "target", "analysis_mode", "unit_name"], how="left"
+        )
+        group_tex, lines = frag_df.pop("group_tex"), []
+        for idx, rec in frag_df.iterrows():
+            unit_idx, p95 = int(rec["unit_order"]) - 1, float(rec["chance_p95"])
+            if idx and unit_idx == 0:
                 lines.append(r"\midrule")
-            group_tex = _format_group_cell(group, len(units), _S13_PARBOX_MM)
-            for unit_idx, unit_label in enumerate(unit_labels):
-                record = frag_df.iloc[offset]
-                offset += 1
-                p95 = float(record["chance_p95"])
-                n_pos = str(round(float(record["cohort_max_n_pos"]))) if unit_idx == 0 else ""
-                lead = [group_tex if unit_idx == 0 else "", n_pos, tex_escape(unit_label)]
-                metrics = [
-                    _format_sensitivity_value(float(record[c]), None if c[:5] == "diff_" else p95)
-                    for c in _S13_VALUE_COLS
-                ]
-                metrics.append(f"{p95:.3f}" if np.isfinite(p95) else "--")
-                end = r" \\" if unit_idx == len(units) - 1 else r" \\*"
-                lines.append(" & ".join([*lead, *metrics]) + end)
-                if unit_idx + 1 < len(units) and units[unit_idx + 1][0] != units[unit_idx][0]:
-                    lines.append(r"\addlinespace[1.4pt]")
+            n_pos = str(round(float(rec["cohort_max_n_pos"]))) if unit_idx == 0 else ""
+            gcell = group_tex.iloc[idx] if unit_idx == 0 else ""
+            vals = [
+                _format_sensitivity_value(float(rec[c]), None if c[:5] == "diff_" else p95)
+                for c in _S13_VALUE_COLS
+            ]
+            vals.append(f"{p95:.3f}" if np.isfinite(p95) else "--")
+            end = r" \\" if unit_idx == n_units - 1 else r" \\*"
+            lines.append(" & ".join([gcell, n_pos, tex_escape(rec["unit_label"]), *vals]) + end)
+            if (
+                unit_idx + 1 < n_units
+                and units_df["analysis_mode"].iloc[unit_idx + 1] != rec["analysis_mode"]
+            ):
+                lines.append(r"\addlinespace[1.4pt]")
         tex_parts[fragment_key] = "\n".join(lines) + "\n"
-        start_ord = group_order - len(groups) + 1
-        frag_df["group_order"] = [start_ord + i for i in range(len(groups)) for _ in units]
-        frag_df["unit_order"] = [i + 1 for _ in groups for i in range(len(units))]
-        frag_df["unit_label"] = unit_labels * len(groups)
         frames.append(frag_df)
     return pd.concat(frames, ignore_index=True), tex_parts
 

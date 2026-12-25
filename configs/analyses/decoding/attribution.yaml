@@ -1,4 +1,4 @@
-# Configuration for feature-type, electrode, SFS-10, Spearman, and sensitivity attribution summaries.
+# Configuration for feature-type, electrode, SFS-10, and sensitivity attribution summaries.
 # Consumed by: eeg-attribution-summary --config configs/analyses/decoding/attribution.yaml ...
 
 labels: "../../reports/decoding_labels.yaml"
@@ -59,10 +59,6 @@ groups:
 equal_footing_subfamilies:
   spectral: [log_abs, rel, abs, ratio, aperiodic, peaks, fit_quality]
   complexity: [entropy, fractal_complexity, signal_dynamics]
-
-spearman_matrix_sets:
-  fig4_8x8: [all, no_autism, with_epilepsy, no_epilepsy, neither, mph, ldx, unmed]
-  s5_7x7: [girls, boys, age_5_8, age_9_12, age_13_18, mph_ldx, med_unmed]
 
 sensitivity:
   scope: pooled

@@ -1,9 +1,8 @@
-"""Feature-type, electrode, SFS-10, Spearman, and sensitivity attribution summaries."""
+"""Feature-type, electrode, SFS-10, and sensitivity attribution summaries."""
 
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -15,7 +14,6 @@ from coco_pipe.decoding import read_sweep
 from coco_pipe.descriptors import naming as cpn
 from coco_pipe.io import read_table, write_json
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
-from scipy.stats import spearmanr
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
 from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
@@ -23,63 +21,35 @@ from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
-def _clean_matched(
-    scores: xr.DataArray,
-    metadata: pd.DataFrame,
-    chance_kwargs: Mapping[str, Any],
-    extra_mask: np.ndarray | None = None,
-) -> tuple[xr.DataArray, pd.DataFrame, np.ndarray]:
-    keep = metadata["coverage_frac"].to_numpy(float) >= float(chance_kwargs["coverage_fraction"])
-    if extra_mask is not None:
-        keep = keep & np.asarray(extra_mask, dtype=bool)
-    max_pairs = int(chance_kwargs["max_dropped_pairs"])
-    cleaned = dsum.drop_incomplete_pairs(
-        scores.isel(analysis=keep), require_balanced_labels=True, max_dropped_pairs=max_pairs
-    )
-    return cleaned, metadata.loc[keep].reset_index(drop=True), keep
-
-
 def summarize_slices(
     matrices_by_scope: Mapping[str, tuple[xr.DataArray, pd.DataFrame]],
-    tasks: Sequence[tuple[dict[str, Any], Mapping[str, np.ndarray], Sequence[str]]],
+    slices: Sequence[tuple[dict[str, Any], str, Sequence[str]]],
     *,
     group_id: str,
     config: Mapping[str, Any],
     flip_cache: dict[tuple[str, ...], Any],
 ) -> list[dict[str, Any]]:
-    """Run ``summarize_chance`` over slices using whole-cohort matched flips."""
-    chance_kwargs = dict(config["chance"])
-    cleaned_by_scope: dict[str, xr.DataArray] = {}
-    valid_by_scope: dict[str, np.ndarray] = {}
-    for scope, (scores, metadata) in matrices_by_scope.items():
-        cleaned, _, cov_mask = _clean_matched(scores, metadata, chance_kwargs)
-        cleaned_by_scope[scope] = cleaned
-        finite_auc = np.zeros(len(metadata), dtype=bool)
-        labels = np.asarray(cleaned.coords["y"], dtype=np.int8)
-        finite_auc[cov_mask] = np.isfinite(dsum._matrix_aucs(cleaned.to_numpy(), labels))
-        valid_by_scope[scope] = finite_auc
-
+    """Run ``summarize_chance`` over query-selected slices using whole-cohort matched flips."""
+    chance_kw = dict(config["chance"])
+    n_shuffles, seed = int(chance_kw["n_shuffles"]), int(chance_kw["seed"])
     rows: list[dict[str, Any]] = []
-    n_shuffles, seed = int(chance_kwargs["n_shuffles"]), int(chance_kwargs["seed"])
-    for tag, masks, scopes in tasks:
+    for tag, query_text, scopes in slices:
         scope_key = tuple(str(scope) for scope in scopes)
         if scope_key not in flip_cache:
-            datasets = [cleaned_by_scope[s] for s in scope_key]
+            datasets = [matrices_by_scope[s][0] for s in scope_key]
             flip_cache[scope_key] = dsum.draw_matched_flips(
                 datasets, n_shuffles=n_shuffles, seed=seed
             )
-        valid_scopes = [s for s in scope_key if np.any(masks[s] & valid_by_scope[s])]
-        if not valid_scopes:
-            continue
         sliced = {}
-        for scope in valid_scopes:
-            scores, metadata = matrices_by_scope[scope]
-            sliced[scope] = (scores.isel(analysis=masks[scope]), metadata.loc[masks[scope]])
+        for scope in scope_key:
+            scores, meta = matrices_by_scope[scope]
+            selected = meta.query(query_text)
+            if not selected.empty:
+                sliced[scope] = (scores.isel(analysis=selected.index.to_numpy()), selected)
+        if not sliced:
+            continue
         chance = dsum.summarize_chance(
-            sliced,
-            required_scopes=valid_scopes,
-            matched_flips=flip_cache[scope_key],
-            **chance_kwargs,
+            sliced, required_scopes=list(sliced), matched_flips=flip_cache[scope_key], **chance_kw
         )
         best_scope = chance.get("best_scope", chance["scope"])
         rows.append({**chance, "best_scope": best_scope, "group_id": group_id, **tag})
@@ -94,37 +64,40 @@ def summarize_sfs10_selections(
     config: Mapping[str, Any],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Read SFS-10 fold picks via ``coco_pipe.decoding.read_sweep`` and return fold pick rates."""
-    query = (
+    sub_fits = fits_df.query(
         "matched and kind == 'descriptors' and representation == 'recording' "
         "and status == 'success' and analysis_mode == 'flat' and selection_mode == 'sfs' "
         f"and cohort == {str(group['cohort'])!r} and target == {str(group['target'])!r}"
     )
+    sub_fits = sub_fits[sub_fits["scope"].isin(config["scopes"])]
     sweeps: dict[Path, Any] = {}
-    root = Path(results_root).expanduser()
-    feature_counts: Counter[str] = Counter()
-    electrode_counts: Counter[str] = Counter()
-    n_folds = 0
-    for _, fit_row in fits_df[fits_df["scope"].isin(config["scopes"])].query(query).iterrows():
+    root, fold_frames, n_folds = Path(results_root).expanduser(), [], 0
+    for fit_idx, (_, fit_row) in enumerate(sub_fits.iterrows()):
         variant, _, cohort_name, run_name, raw_fit = str(fit_row["fit"]).split("__", 4)
         run_dir = root / str(config["variants"][variant]) / f"{cohort_name}_matched" / run_name
         if run_dir not in sweeps:
             sweeps[run_dir] = read_sweep(run_dir)
-        result = sweeps[run_dir].result(raw_fit)
-        selected_table = result.get_selected_features(str(fit_row["model"]))
-        for _, fold_group in selected_table.groupby("Fold", sort=True):
-            picked = fold_group.loc[fold_group["Selected"].astype(bool), "FeatureName"]
-            parsed = [
-                cpn.parse_descriptor_feature_column(str(c), cpn.KNOWN_FAMILY_TOKENS) for c in picked
-            ]
-            feature_counts.update({cpn.descriptor_identity(item["feature"]) for item in parsed})
-            sensors = {str(item["sensor"]) for item in parsed if pd.notna(item["sensor"])}
-            electrode_counts.update(sensors)
-            n_folds += 1
-    group_id, cols = str(group["group_id"]), ["group_id", "unit_name", "fold_presence_pct"]
+        selected = sweeps[run_dir].result(raw_fit).get_selected_features(str(fit_row["model"]))
+        n_folds += int(selected["Fold"].nunique())
+        picked = selected.loc[selected["Selected"].astype(bool), ["Fold", "FeatureName"]]
+        fold_frames.append(picked.assign(fit_idx=fit_idx))
+
+    all_picked = pd.concat(fold_frames, ignore_index=True)
+    names = all_picked["FeatureName"].astype(str).unique()
+    parsed = pd.DataFrame(
+        [cpn.parse_descriptor_feature_column(c, cpn.KNOWN_FAMILY_TOKENS) for c in names],
+        index=names,
+    )
+    parsed["feature"] = parsed["feature"].map(cpn.descriptor_identity)
+    all_picked = all_picked.join(parsed[["feature", "sensor"]], on="FeatureName")
+    group_id = str(group["group_id"])
     frames = []
-    for counts in (feature_counts, electrode_counts):
-        records = [(group_id, unit, 100.0 * cnt / n_folds) for unit, cnt in sorted(counts.items())]
-        frames.append(pd.DataFrame(records, columns=cols))
+    for col in ("feature", "sensor"):
+        dedup = all_picked.dropna(subset=[col]).drop_duplicates(["fit_idx", "Fold", col])
+        pct = dedup[col].value_counts().sort_index().mul(100.0 / n_folds)
+        df = pct.rename_axis("unit_name").reset_index(name="fold_presence_pct")
+        df.insert(0, "group_id", group_id)
+        frames.append(df)
     return frames[0], frames[1]
 
 
@@ -132,44 +105,35 @@ def compute_split_half_spearman_rho(
     matrices_by_scope: Mapping[str, tuple[xr.DataArray, pd.DataFrame]], *, config: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Compute the 1,000-split child-disjoint stratified 50/50 split-half Spearman rho."""
-    split_cfg, chance_kwargs = config["split_half"], config["chance"]
-    n_splits, seed = int(split_cfg["n_splits"]), int(split_cfg["seed"])
+    n_splits, seed = int(config["split_half"]["n_splits"]), int(config["split_half"]["seed"])
     prepared = []
     for scope in config["scopes"]:
-        scores, metadata = matrices_by_scope[str(scope)]
-        desc_mask = (metadata["analysis_mode"] == "descriptor").to_numpy(dtype=bool)
-        cleaned, kept_meta, _ = _clean_matched(scores, metadata, chance_kwargs, desc_mask)
-        y = np.asarray(cleaned.coords["y"], dtype=np.int8)
-        cids = np.asarray(cleaned.coords["child_id"], dtype=np.int64)
-        prepared.append(
-            (np.asarray(cleaned, dtype=float), y, cids, kept_meta["unit_name"].astype(str))
-        )
-    pos_ids = np.unique(np.concatenate([cids[y == 1] for _, y, cids, _ in prepared]))
-    neg_ids = np.unique(np.concatenate([cids[y == 0] for _, y, cids, _ in prepared]))
-    unit_names = np.array(sorted({unit for *_, units in prepared for unit in units}))
-    n_pos, n_neg, n_units = len(pos_ids), len(neg_ids), len(unit_names)
-    indexed = []
-    for scores_arr, labels, child_ids, units in prepared:
-        pos_idx, neg_idx = (
-            np.searchsorted(pos_ids, child_ids),
-            n_pos + np.searchsorted(neg_ids, child_ids),
-        )
-        child_idx = np.where(labels == 1, pos_idx, neg_idx)
-        indexed.append((scores_arr, labels, child_idx, np.searchsorted(unit_names, units)))
-    rhos = np.full(n_splits, np.nan)
+        scores, meta = matrices_by_scope[str(scope)]
+        selected = meta.query("analysis_mode == 'descriptor'")
+        arr = scores.isel(analysis=selected.index.to_numpy()).to_numpy()
+        keep = np.any(np.isfinite(arr), axis=0)
+        y = np.asarray(scores.coords["y"], dtype=np.int8)[keep]
+        cids = np.asarray(scores.coords["child_id"], dtype=np.int64)[keep]
+        prepared.append((arr[:, keep], y, cids, selected["unit_name"].astype(str).to_numpy()))
+    class_ids = [
+        np.unique(np.concatenate([cids[y == cls] for _, y, cids, _ in prepared])) for cls in (1, 0)
+    ]
+    units, rhos = np.concatenate([u for *_, u in prepared]), np.empty(n_splits, dtype=float)
     for split_idx in range(n_splits):
         rng = np.random.default_rng(seed + split_idx)
-        in_first = np.zeros(n_pos + n_neg, dtype=bool)
-        in_first[rng.permutation(n_pos)[: n_pos // 2]] = True
-        in_first[n_pos + rng.permutation(n_neg)[: n_neg // 2]] = True
-        max_first, max_second = np.full((2, n_units), -np.inf)
-        for scores_arr, labels, child_idx, unit_idx in indexed:
-            first_mask = in_first[child_idx]
-            for half_max, mask in ((max_first, first_mask), (max_second, ~first_mask)):
-                aucs = dsum.ranked_auc(scores_arr[:, mask], labels[mask])
-                np.maximum.at(half_max, unit_idx, np.where(np.isfinite(aucs), aucs, -np.inf))
-        both = np.isfinite(max_first) & np.isfinite(max_second)
-        rhos[split_idx] = float(spearmanr(max_first[both], max_second[both]).statistic)
+        first_ids = np.concatenate(
+            [ids[rng.permutation(len(ids))[: len(ids) // 2]] for ids in class_ids]
+        )
+        first_aucs, second_aucs = [], []
+        for arr, y, cids, _ in prepared:
+            in_first = np.isin(cids, first_ids)
+            first_aucs.append(dsum.ranked_auc(arr[:, in_first], y[in_first]))
+            second_aucs.append(dsum.ranked_auc(arr[:, ~in_first], y[~in_first]))
+        scores_df = pd.DataFrame(
+            {"first": np.concatenate(first_aucs), "second": np.concatenate(second_aucs)}
+        )
+        half_max = scores_df.groupby(units, sort=False).max()
+        rhos[split_idx] = float(half_max["first"].corr(half_max["second"], method="spearman"))
     q50, q05, q95 = (float(v) for v in np.percentile(rhos, [50, 5, 95]))
     return {"n_splits": n_splits, "rho_median": q50, "rho_p05": q05, "rho_p95": q95}
 
@@ -184,93 +148,87 @@ def summarize_sensitivity(
     """Compute 1-45 vs 1-30 Hz and artefact-removal sensitivity rows for one cohort."""
     sens_cfg = config["sensitivity"]
     scope, group_id = str(sens_cfg["scope"]), str(group["group_id"])
-    scores, metadata = matrices_by_scope[scope]
-    cleaned, kept_meta, cov_mask = _clean_matched(scores, metadata, config["chance"])
-    scores_arr, labels = cleaned.to_numpy(), np.asarray(cleaned.coords["y"], dtype=np.int8)
-    observed_aucs = dsum._matrix_aucs(scores_arr, labels)
-    finite_aucs = np.isfinite(observed_aucs)
-    max_n_pos = int((np.isfinite(scores_arr) & (labels == 1)).sum(axis=1).max())
-    variant_masks = {
-        suffix: kept_meta["variant"].astype(str).isin(variants).to_numpy(dtype=bool)
-        for suffix, variants in sens_cfg["variants"].items()
-    }
-    mode_col, name_col = metadata["analysis_mode"].astype(str), metadata["unit_name"].astype(str)
-    units_and_masks, tasks = [], []
-    for unit in sens_cfg["units"]:
-        mode, unit_name = str(unit["analysis_mode"]), str(unit["unit_name"])
-        full_mask = ((mode_col == mode) & (name_col == unit_name)).to_numpy(dtype=bool)
-        units_and_masks.append((mode, unit_name, full_mask[cov_mask]))
-        tasks.append(
-            ({"analysis_mode": mode, "unit_name": unit_name}, {scope: full_mask}, (scope,))
+    scores, meta = matrices_by_scope[scope]
+    scores_arr, labels = scores.to_numpy(), np.asarray(scores.coords["y"], dtype=np.int8)
+    scored = meta.assign(auc=dsum._matrix_aucs(scores_arr, labels))
+    slices = [
+        (
+            u,
+            f"analysis_mode == {u['analysis_mode']!r} and unit_name == {u['unit_name']!r}",
+            (scope,),
         )
-    pooled = summarize_slices(
-        matrices_by_scope, tasks, group_id=group_id, config=config, flip_cache=flip_cache
+        for u in sens_cfg["units"]
+    ]
+    pooled = pd.DataFrame(
+        summarize_slices(
+            matrices_by_scope, slices, group_id=group_id, config=config, flip_cache=flip_cache
+        )
     )
-    chance_map = {(r["analysis_mode"], r["unit_name"]): float(r["chance_p95"]) for r in pooled}
-    cohort, target = str(group["cohort"]), str(group["target"])
-    rows: list[dict[str, Any]] = []
-    for mode, unit_name, mask in units_and_masks:
-        aucs = {}
-        for suffix, vmask in variant_masks.items():
-            valid = mask & vmask & finite_aucs
-            val = float(np.nanmax(observed_aucs[valid])) if np.any(valid) else float("nan")
-            aucs[f"auc_{suffix}"] = val
-        diff_artefact = aucs["auc_artefacts_removed"] - aucs["auc_all_windows"]
-        rows.append(
-            {
-                "group_id": group_id,
-                "cohort": cohort,
-                "target": target,
-                "analysis_mode": mode,
-                "unit_name": unit_name,
-                "cohort_max_n_pos": max_n_pos,
-                "chance_p95": chance_map.get((mode, unit_name), float("nan")),
-                **aucs,
-                "diff_1_30_minus_1_45": aucs["auc_1_30"] - aucs["auc_1_45"],
-                "diff_artefacts_minus_all_windows": diff_artefact,
-            }
-        )
-    return rows
+    frame = pd.DataFrame(sens_cfg["units"]).merge(
+        pooled[["analysis_mode", "unit_name", "chance_p95"]],
+        on=["analysis_mode", "unit_name"],
+        how="left",
+    )
+    frame.insert(0, "group_id", group_id)
+    frame.insert(1, "cohort", str(group["cohort"]))
+    frame.insert(2, "target", str(group["target"]))
+    frame["cohort_max_n_pos"] = int((np.isfinite(scores_arr) & (labels == 1)).sum(axis=1).max())
+    unit_idx = pd.MultiIndex.from_frame(frame[["analysis_mode", "unit_name"]])
+    for suffix, variants in sens_cfg["variants"].items():
+        sub = scored[scored["variant"].isin(variants)]
+        max_auc = sub.groupby(["analysis_mode", "unit_name"])["auc"].max()
+        frame[f"auc_{suffix}"] = max_auc.reindex(unit_idx).to_numpy(dtype=float)
+    frame["diff_1_30_minus_1_45"] = frame["auc_1_30"] - frame["auc_1_45"]
+    frame["diff_artefacts_minus_all_windows"] = (
+        frame["auc_artefacts_removed"] - frame["auc_all_windows"]
+    )
+    return frame.to_dict("records")
 
 
 def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
     group, fits_df, predictions_dir, results_root, config, descriptor_to_subfamily = task
     group_id, parts = str(group["group_id"]), set(group["parts"])
-    scopes = [str(scope) for scope in config["scopes"]]
+    scopes, chance_cfg = [str(scope) for scope in config["scopes"]], config["chance"]
     cell_kw = {"cohort": group["cohort"], "target": group["target"], "kind": "descriptors"}
-    matrices = {
-        sc: dsum.load_cell_score_matrix(fits_df, predictions_dir, scope=sc, matched=True, **cell_kw)
-        for sc in scopes
-    }
-    meta_by_scope = {scope: matrices[scope][1] for scope in scopes}
+    matrices: dict[str, tuple[xr.DataArray, pd.DataFrame]] = {}
+    for scope in scopes:
+        raw_scores, raw_meta = dsum.load_cell_score_matrix(
+            fits_df, predictions_dir, scope=scope, matched=True, **cell_kw
+        )
+        keep = raw_meta["coverage_frac"].to_numpy(float) >= float(chance_cfg["coverage_fraction"])
+        cleaned = dsum.drop_incomplete_pairs(
+            raw_scores.isel(analysis=keep),
+            require_balanced_labels=bool(chance_cfg["require_balanced_labels"]),
+            max_dropped_pairs=int(chance_cfg["max_dropped_pairs"]),
+        )
+        matrices[scope] = (cleaned, raw_meta.loc[keep].reset_index(drop=True))
     flip_cache: dict[tuple[str, ...], Any] = {}
     outputs: dict[str, Any] = {}
 
-    def _summarize(tasks: Sequence[Any]) -> list[dict[str, Any]]:
+    def _summarize(slices: Sequence[Any]) -> list[dict[str, Any]]:
         return summarize_slices(
-            matrices, tasks, group_id=group_id, config=config, flip_cache=flip_cache
+            matrices, slices, group_id=group_id, config=config, flip_cache=flip_cache
         )
 
-    def _scope_masks(expr: str) -> dict[str, np.ndarray]:
-        return {sc: m.eval(expr).to_numpy(dtype=bool) for sc, m in meta_by_scope.items()}
-
-    all_meta = pd.concat(meta_by_scope.values(), ignore_index=True)
-    unit_tasks, by_scope_tasks = [], []
-    for mode in ("descriptor", "sensor"):
-        mode_units = all_meta.loc[all_meta["analysis_mode"] == mode, "unit_name"].dropna().unique()
-        for unit in sorted(map(str, mode_units)):
-            tag = {"analysis_mode": mode, "unit_name": unit}
-            masks = {
-                sc: ((m["analysis_mode"] == mode) & (m["unit_name"] == unit)).to_numpy(bool)
-                for sc, m in meta_by_scope.items()
-            }
-            unit_tasks.append((tag, masks, scopes))
-            if mode == "sensor" and "by_scope" in parts:
-                for sc in config["scoped_sensor_scopes"]:
-                    by_scope_tasks.append((tag, {sc: masks[sc]}, (sc,)))
-    outputs["unit_cross_scope_chance"] = _summarize(unit_tasks)
-    if by_scope_tasks:
-        outputs["unit_by_scope_chance"] = _summarize(by_scope_tasks)
+    all_meta = pd.concat([meta for _, meta in matrices.values()], ignore_index=True)
+    unit_pairs = (
+        all_meta.query("analysis_mode in ('descriptor', 'sensor')")[["analysis_mode", "unit_name"]]
+        .dropna()
+        .drop_duplicates()
+        .sort_values(["analysis_mode", "unit_name"])
+    )
+    unit_slices, by_scope_slices = [], []
+    for mode, unit in unit_pairs.itertuples(index=False):
+        tag = {"analysis_mode": str(mode), "unit_name": str(unit)}
+        query_text = f"analysis_mode == {str(mode)!r} and unit_name == {str(unit)!r}"
+        unit_slices.append((tag, query_text, scopes))
+        if mode == "sensor" and "by_scope" in parts:
+            by_scope_slices.extend(
+                (tag, query_text, (sc,)) for sc in config["scoped_sensor_scopes"]
+            )
+    outputs["unit_cross_scope_chance"] = _summarize(unit_slices)
+    if by_scope_slices:
+        outputs["unit_by_scope_chance"] = _summarize(by_scope_slices)
 
     if "kinds" in parts:
         kind_queries = {
@@ -280,36 +238,35 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
             "one_electrode": "selection_mode != 'sfs' and analysis_mode == 'sensor'",
             "automatic_selection": "selection_mode == 'sfs'",
         }
-        kind_tasks = [
-            ({"analysis_kind": k}, _scope_masks(q), scopes) for k, q in kind_queries.items()
-        ]
-        outputs["analysis_kind_chance"] = _summarize(kind_tasks)
+        outputs["analysis_kind_chance"] = _summarize(
+            [({"analysis_kind": k}, q, scopes) for k, q in kind_queries.items()]
+        )
 
     if "equal_footing" in parts:
         subfamilies = config["equal_footing_subfamilies"]
-        subfamily_to_set = {str(sf): str(name) for name, sfs in subfamilies.items() for sf in sfs}
-        equal_tasks = []
-        for scope, metadata in meta_by_scope.items():
-            modes = metadata["analysis_mode"].astype(str)
+        sub_to_set = {str(sf): str(name) for name, sfs in subfamilies.items() for sf in sfs}
+        for _, meta in matrices.values():
             # Descriptor rows leave subfamily NaN; map from catalog.
-            sub_col = metadata["subfamily"].fillna(
-                metadata["unit_name"].map(descriptor_to_subfamily)
+            sub_col = meta["subfamily"].fillna(meta["unit_name"].map(descriptor_to_subfamily))
+            set_col = sub_col.map(sub_to_set).where(
+                meta["analysis_mode"].isin(("subfamily", "descriptor")), ""
             )
-            mapped = sub_col.map(subfamily_to_set).where(
-                modes.isin(("subfamily", "descriptor")), ""
+            meta["equal_footing_set"] = np.where(
+                meta["analysis_mode"] == "flat", "all_features", set_col
             )
-            for set_name in ("all_features", *subfamilies):
-                mask = (modes == "flat") if set_name == "all_features" else (mapped == set_name)
-                equal_tasks.append(
-                    ({"equal_footing_set": str(set_name)}, {scope: mask.to_numpy()}, (scope,))
-                )
-        outputs["equal_footing_chance"] = _summarize(equal_tasks)
+        equal_slices = [
+            ({"equal_footing_set": str(name)}, f"equal_footing_set == {str(name)!r}", (sc,))
+            for sc in scopes
+            for name in ("all_features", *subfamilies)
+        ]
+        outputs["equal_footing_chance"] = _summarize(equal_slices)
 
     if "sfs10" in parts:
-        q = "analysis_mode == 'flat' and selection_mode == 'sfs' and representation == 'recording'"
-        sfs_task = ({"slice": "flat_sfs10"}, _scope_masks(q), scopes)
-        outputs["flat_sfs10_chance"] = _summarize([sfs_task])
-        outputs["sfs_fe"] = summarize_sfs10_selections(
+        sfs_q = (
+            "analysis_mode == 'flat' and selection_mode == 'sfs' and representation == 'recording'"
+        )
+        outputs["flat_sfs10_chance"] = _summarize([({"slice": "flat_sfs10"}, sfs_q, scopes)])
+        outputs["sfs10_feature_freq"], outputs["sfs10_electrode_freq"] = summarize_sfs10_selections(
             fits_df, results_root, group=group, config=config
         )
     if "sensitivity" in parts:
@@ -331,8 +288,8 @@ def build_attribution_outputs(
     n_jobs: int = 1,
 ) -> dict[str, Path]:
     """Compute and write all zero-ID attribution parquets and split-half JSON."""
-    resolved_config = Path(config_path).expanduser().resolve()
-    config, base_dir = load_yaml_config(resolved_config), resolved_config.parent
+    resolved = Path(config_path).expanduser().resolve()
+    config, base_dir = load_yaml_config(resolved), resolved.parent
     catalog = dc.build_descriptor_catalog(
         (base_dir / config["descriptors_yaml"]).resolve(),
         catalog_cfg=load_yaml_config((base_dir / config["descriptor_catalog_table"]).resolve()),
@@ -344,37 +301,19 @@ def build_attribution_outputs(
         (g, fits_df, Path(predictions_dir), Path(results_root), config, desc_to_sub)
         for g in config["groups"]
     ]
-    group_results = run_task_batch(tasks, _run_group, max_workers=resolve_n_jobs(int(n_jobs)))
+    results = run_task_batch(tasks, _run_group, max_workers=resolve_n_jobs(int(n_jobs)))
     names = (
         "analysis_kind_chance equal_footing_chance unit_cross_scope_chance "
         "flat_sfs10_chance unit_by_scope_chance sensitivity_summary"
     ).split()
-    tables = {n: pd.DataFrame([r for res in group_results for r in res.get(n, [])]) for n in names}
-    sfs_pairs = [res["sfs_fe"] for res in group_results if "sfs_fe" in res]
-    tables["sfs10_feature_freq"] = pd.concat([pair[0] for pair in sfs_pairs], ignore_index=True)
-    tables["sfs10_electrode_freq"] = pd.concat([pair[1] for pair in sfs_pairs], ignore_index=True)
-
-    desc_df = tables["unit_cross_scope_chance"].query("analysis_mode == 'descriptor'")
-    corr = desc_df.pivot(index="unit_name", columns="group_id", values="highest_auc").corr(
-        method="spearman"
-    )
-    spearman_rows = []
-    for matrix_set, group_ids in config["spearman_matrix_sets"].items():
-        for row_idx in range(1, len(group_ids)):
-            for col_idx in range(row_idx):
-                g1, g2 = group_ids[row_idx], group_ids[col_idx]
-                spearman_rows.append(
-                    {
-                        "matrix_set": str(matrix_set),
-                        "group_1": g1,
-                        "group_2": g2,
-                        "spearman_rho": float(corr.loc[g1, g2]),
-                    }
-                )
-    tables["spearman_rho"] = pd.DataFrame(spearman_rows)
+    tables = {n: pd.DataFrame([r for res in results for r in res.get(n, [])]) for n in names}
+    for freq_name in ("sfs10_feature_freq", "sfs10_electrode_freq"):
+        tables[freq_name] = pd.concat(
+            [res[freq_name] for res in results if freq_name in res], ignore_index=True
+        )
     out_dir = Path(output_dir).expanduser().resolve()
     written = {n: write_table(df, out_dir / f"{n}.parquet") for n, df in tables.items()}
-    split_half = next(res["split_half"] for res in group_results if "split_half" in res)
+    split_half = next(res["split_half"] for res in results if "split_half" in res)
     written["split_half_rho"] = write_json(out_dir / "split_half_rho.json", split_half)
     return written
 
