@@ -75,19 +75,27 @@ def score_subgroup_transfer(
 ) -> pd.DataFrame:
     """Score one winning all-children matched analysis inside each configured stratum."""
     pairs_df, auc_all, n_pairs_all, n_cross = stratum_pairs
-    scope, variant = str(winner_meta["scope"]), str(winner_meta["search_variant"])
-    code, strata_col = str(winner_meta["best_analysis"]), str(factor_cfg["column"])
+    scope = str(winner_meta["scope"])
     meta_one = pd.DataFrame([{**winner_meta, "kind": "descriptors", "coverage_frac": 1.0}])
-    ch_kw: dict[str, Any] = dict(required_scopes=(scope,), require_balanced_labels=True)
-    ch_kw |= dict(
-        coverage_fraction=0.0, ba_n_bootstrap=0, max_dropped_rows=0, seed=int(cfg["seed"])
-    )
-    ch_kw |= dict(
-        n_shuffles=int(cfg["n_shuffles"]), max_dropped_pairs=int(cfg["max_dropped_pairs"])
-    )
-    base = {key: winner_meta[key] for key in ("group_key", "cohort", "target", "matched")}
-    base |= dict(scope="best", best_scope=scope, kind="descriptors", search_variant=variant)
-    base |= dict(best_analysis=code, factor=strata_col)
+    ch_kw: dict[str, Any] = {
+        "required_scopes": (scope,),
+        "require_balanced_labels": True,
+        "coverage_fraction": 0.0,
+        "ba_n_bootstrap": 0,
+        "max_dropped_rows": 0,
+        "seed": int(cfg["seed"]),
+        "n_shuffles": int(cfg["n_shuffles"]),
+        "max_dropped_pairs": int(cfg["max_dropped_pairs"]),
+    }
+    base: dict[str, Any] = {
+        **{key: winner_meta[key] for key in _PREFIX[:4]},
+        "scope": "best",
+        "best_scope": scope,
+        "kind": "descriptors",
+        "search_variant": str(winner_meta["search_variant"]),
+        "best_analysis": str(winner_meta["best_analysis"]),
+        "factor": str(factor_cfg["column"]),
+    }
     tail = dict(auc_all_children=auc_all, n_pairs_all=n_pairs_all, n_cross_stratum_pairs=n_cross)
     rows: list[dict[str, Any]] = []
     for stratum in map(str, factor_cfg["strata"]):
@@ -119,15 +127,12 @@ def compare_subgroup_aucs(
     obs_n, obs_auc, null_aucs, offset = {}, {}, {}, 0
     for stratum in strata:
         mask = labels == stratum
-        n_st = int(np.sum(mask))
+        obs_n[stratum] = n_st = int(np.sum(mask))
         y_vec = np.r_[np.ones(n_st, np.int8), np.zeros(n_st, np.int8)]
-        obs_n[stratum] = n_st
         obs_auc[stratum] = float(ranked_auc(np.r_[pos_s[mask], neg_s[mask]], y_vec))
         sel = perms[:, offset : offset + n_st]
         offset += n_st
         null_aucs[stratum] = np.asarray(ranked_auc(np.c_[pos_s[sel], neg_s[sel]], y_vec), float)
-    head = {key: winner_meta[key] for key in _PREFIX}
-    head |= dict(auc_all_children=auc_all, n_pairs_all=n_pairs_all)
     strata_col, rows = str(factor_cfg["column"]), []
     for item in factor_cfg["contrasts"]:
         st_a, st_b = str(item["stratum_a"]), str(item["stratum_b"])
@@ -135,13 +140,29 @@ def compare_subgroup_aucs(
         diff_null = null_aucs[st_a] - null_aucs[st_b]
         count_ge = int(np.sum(np.abs(diff_null) >= abs(diff_obs) - 1e-15))
         p025, p975 = (float(val) for val in np.percentile(diff_null, [2.5, 97.5]))
-        row = head | dict(contrast=str(item["name"]), factor=strata_col, stratum_a=st_a)
-        row |= dict(stratum_b=st_b, n_pairs_a=obs_n[st_a], n_pairs_b=obs_n[st_b])
-        row |= dict(n_pairs_pool=n_pool, n_cross_stratum_pairs_excluded=n_cross)
-        row |= dict(auc_a=obs_auc[st_a], auc_b=obs_auc[st_b], diff_obs=diff_obs)
-        row |= dict(null_diff_mean=float(np.mean(diff_null)), null_diff_p025=p025)
-        row |= dict(null_diff_p975=p975, count_abs_ge=count_ge, n_perm=n_draws)
-        rows.append(row | {"p_two_sided_plus1": float((count_ge + 1) / (n_draws + 1))})
+        row: dict[str, Any] = {
+            **{key: winner_meta[key] for key in _PREFIX},
+            "auc_all_children": auc_all,
+            "n_pairs_all": n_pairs_all,
+            "contrast": str(item["name"]),
+            "factor": strata_col,
+            "stratum_a": st_a,
+            "stratum_b": st_b,
+            "n_pairs_a": obs_n[st_a],
+            "n_pairs_b": obs_n[st_b],
+            "n_pairs_pool": n_pool,
+            "n_cross_stratum_pairs_excluded": n_cross,
+            "auc_a": obs_auc[st_a],
+            "auc_b": obs_auc[st_b],
+            "diff_obs": diff_obs,
+            "null_diff_mean": float(np.mean(diff_null)),
+            "null_diff_p025": p025,
+            "null_diff_p975": p975,
+            "count_abs_ge": count_ge,
+            "n_perm": n_draws,
+            "p_two_sided_plus1": float((count_ge + 1) / (n_draws + 1)),
+        }
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -195,10 +216,9 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Path]:
     flags = "config chance-summary fits-parquet predictions-dir participants-tsv output-dir".split()
     for flag in flags:
         parser.add_argument(f"--{flag}", type=Path, required=True)
-    args = parser.parse_args(argv)
-    keys = ("fits_parquet", "predictions_dir", "participants_tsv", "output_dir")
-    kw = {key: getattr(args, key) for key in keys} | {"chance_summary_path": args.chance_summary}
-    return build_subgroup_transfer_tables(args.config, **kw)
+    ns = dict(vars(parser.parse_args(argv)))
+    ns["chance_summary_path"] = ns.pop("chance_summary")
+    return build_subgroup_transfer_tables(ns.pop("config"), **ns)
 
 
 if __name__ == "__main__":
