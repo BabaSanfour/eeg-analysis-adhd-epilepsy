@@ -56,7 +56,6 @@ _score_sa: &score_sa
 _transfer_sa: &transfer_sa
   type: "score"
   table: "subgroup_transfer_scores"
-  subgroup_col: "subgroup"
   title_pad: 3.0
   scopes: ["best"]
   scope_label_overrides: {}
@@ -127,8 +126,8 @@ panels:
     track_pitch_mm: 3.20
     chance_bar_height_mm: 1.333
     tracks:
-      - {subgroup: "girls", label: "Girls", color: "girls"}
-      - {subgroup: "boys", label: "Boys", color: "boys"}
+      - {subgroup: "F", label: "Girls", color: "girls"}
+      - {subgroup: "M", label: "Boys", color: "boys"}
 
   - <<: *score_sa
     id: "c"

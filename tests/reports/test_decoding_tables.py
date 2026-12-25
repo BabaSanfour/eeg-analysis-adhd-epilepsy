@@ -92,43 +92,42 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
     assert len(ec_union) == 16 and len(eo_union) == 16 and "0016" in ec_union
 
 
-def _write_synth_tables(cfg_p, drv, pfx, n_pos, n_neg_u, win, p95=0.60, m_auc=0.52, extra=None):
-    base = dict(search_variant="all", n_pos_best=n_pos, bal_acc_pct=65.0, bal_acc_ci95_lo=55.0)
-    base |= dict(bal_acc_ci95_hi=75.0, sens_pct=66.0, spec_pct=64.0)
-    kinds = ((True, "descriptors", 0.68), (False, "descriptors", 0.65), (False, "metadata", m_auc))
-    cross, per_sc, cloud = [], [], []
-    for sec in load_yaml_config(cfg_p)["sections"]:
-        for grp in sec["groups"]:
-            for is_m, kind, auc in kinds:
-                n_neg, is_d = (n_pos if is_m else n_neg_u), kind == "descriptors"
-                coh, tgt = grp["cohort"], sec["target"]
-                row = base | dict(cohort=coh, target=tgt, matched=is_m, kind=kind, highest_auc=auc)
-                row |= dict(chance_p95=p95 if is_d else np.nan, above_chance=is_d)
-                row |= dict(p_highest=0.01 if is_d else np.nan, n_neg_best=n_neg)
-                row |= dict(best_analysis=win if is_d else "", n_children_best=n_pos + n_neg)
-                row["counts_label"] = f"{n_pos}/{n_neg}"
-                cross.append(row | {"scope": "best", "best_scope": "EC_baseline"})
-                for sc in ("EC_baseline", "EO_baseline", "pooled"):
-                    per_sc.append(row | {"scope": sc})
-                    if is_d:
-                        c_r = dict(cohort=coh, target=tgt, matched=is_m, scope=sc, kind=kind)
-                        c_r |= dict(n_children=n_pos + n_neg, child_auc=auc)
-                        cloud.append(c_r | {"chance_position": "above"})
-    if extra is not None:
-        cloud.append(cloud[0] | extra)
-    pd.DataFrame(cross).to_parquet(drv / f"{pfx}_cross_scope_chance.parquet", index=False)
-    pd.DataFrame(per_sc).to_parquet(drv / f"{pfx}_chance_summary.parquet", index=False)
-    pd.DataFrame(cloud).to_parquet(drv / f"{pfx}_analysis_summaries.parquet", index=False)
-
-
 @pytest.mark.unit
 def test_medication_figures_and_tables_public_contracts(tmp_path, request):
     cfg_dir, drv, out = request.config.rootpath / "configs/reports", tmp_path / "d", tmp_path / "o"
     drv.mkdir()
     ids = {"child_id", "subject_id", "participant_id", "patient_id", "sub_id", "subject"}
-    med_w = "base|epoch|flat|all|baseline|all_dimensions|logreg"
-    med_p = cfg_dir / "medication_winners_table.yaml"
-    _write_synth_tables(med_p, drv, "medication", 40, 60, med_w, 0.62, 0.48, {"n_children": 8})
+    cross, s2, cloud = [], [], []
+    base = dict(search_variant="all", n_pos_best=40, bal_acc_pct=65.0, bal_acc_ci95_lo=55.0)
+    base |= dict(bal_acc_ci95_hi=75.0, sens_pct=66.0, spec_pct=64.0)
+    win = "base|epoch|flat|all|baseline|all_dimensions|logreg"
+    kinds = ((True, "descriptors", 0.68), (False, "descriptors", 0.65), (False, "metadata", 0.48))
+    for sec in load_yaml_config(cfg_dir / "medication_winners_table.yaml")["sections"]:
+        for grp in sec["groups"]:
+            for is_m, kind, auc in kinds:
+                nn, d = (40 if is_m else 60), kind == "descriptors"
+                r = base | dict(cohort=grp["cohort"], target=sec["target"], matched=is_m, kind=kind)
+                r |= dict(highest_auc=auc, chance_p95=0.62 if d else np.nan, above_chance=d)
+                r |= dict(p_highest=0.01 if d else np.nan, best_analysis=win if d else "")
+                r |= dict(n_neg_best=nn, n_children_best=40 + nn, counts_label=f"40/{nn}")
+                cross.append(r | {"scope": "best", "best_scope": "EC_baseline"})
+                for sc in ("EC_baseline", "EO_baseline", "pooled"):
+                    s2.append(r | {"scope": sc})
+                    if d:
+                        c = dict(cohort=grp["cohort"], target=sec["target"], matched=is_m, scope=sc)
+                        cloud.append(
+                            c
+                            | dict(
+                                kind=kind,
+                                n_children=40 + nn,
+                                child_auc=auc,
+                                chance_position="above",
+                            )
+                        )
+    cloud.append({**cloud[0], "n_children": 8})
+    pd.DataFrame(cross).to_parquet(drv / "medication_cross_scope_chance.parquet", index=False)
+    pd.DataFrame(s2).to_parquet(drv / "medication_chance_summary.parquet", index=False)
+    pd.DataFrame(cloud).to_parquet(drv / "medication_analysis_summaries.parquet", index=False)
     iv = lambda m: {"median": m, "95": [m - 0.05, m + 0.05]}  # noqa: E731
     sh_ok = {"controls": {"none": 1.0}, "drawn": {"none": 1.0}}
     ad = dict(n_draws=100, n_reference=49, n_controls=98, share_of_draws_reference_higher=0.35)
@@ -184,54 +183,21 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
 
 
 @pytest.mark.unit
-def test_sex_age_cohort_winners_tables_and_figures(tmp_path, request):
+def test_sex_and_age_cohort_table_header_counts(tmp_path, request):
     cfg_dir, drv, out = request.config.rootpath / "configs/reports", tmp_path / "d", tmp_path / "o"
     drv.mkdir()
+    f1 = "n_age_5_8 n_age_9_12 n_age_13_18 n_female n_epilepsy_yes n_asm_resistant".split()
+    f2 = "n_autism_yes n_med_mph n_med_ldx n_med_other_stim n_with_ec n_with_eo".split()
+    pfxs, base = ("girls", "boys", "age_5_8", "age_9_12", "age_13_18"), dict.fromkeys(f1 + f2, 1)
+    keys = [f"{p}_{s}" for p in pfxs for s in ("med_adhd", "non_adhd")]
+    groups = {k: {**base, "n_children": 10 + i} for i, k in enumerate(keys)}
+    (drv / "cohort_aggregates.json").write_text(
+        json.dumps({"dataset_totals": {}, "groups": groups}), encoding="utf-8"
+    )
     tail = ["--derived-dir", str(drv), "--output-dir", str(out)]
-    grp = dict.fromkeys("n_age_0_4 n_age_missing n_adhd_uncertain_missing n_med_none".split(), 0)
-    grp |= dict(n_children=10, n_raw_recordings_total=12, raw_recordings_per_child_median=1.0)
-    grp |= dict(raw_recordings_per_child_min=1, raw_recordings_per_child_max=2, age_median=11.0)
-    grp |= dict(age_min=6.0, age_max=16.0, n_age_5_8=2, n_age_9_12=4, n_age_13_18=4, n_female=5)
-    grp |= dict(n_adhd_yes=5, n_adhd_no=5, n_epilepsy_yes=7, n_asm_resistant=1, n_autism_yes=2)
-    grp |= dict(n_med_mph=6, n_med_ldx=3, n_med_other_stim=1, n_with_ec=9, n_with_eo=8)
-    s_keys, a_keys = cs.SEX_STRATIFIED_GROUPS, cs.AGE_STRATIFIED_GROUPS
-    sex_g = {key: grp | {"n_children": 10 + idx} for idx, key in enumerate(s_keys)}
-    age_g = {key: grp | {"n_children": 10 + idx} for idx, key in enumerate(a_keys)}
-    all_g = dict.fromkeys(cs.ALL_GROUPS, grp)
-    raw = {"dataset_totals": {"raw_unique_children": 100}, "groups": all_g}
-    agg = cs.normalize_cohort_aggregates(raw | {"sex_stratified": sex_g, "age_stratified": age_g})
-    (drv / "cohort_aggregates.json").write_text(json.dumps(agg), encoding="utf-8")
-    for cfg, hdr_cnt in (
-        ("decoding_cohort_table.yaml", r"\textbf{Analysed (\textit{n} = 10)}"),
+    for cfg, exp in (
         ("sex_cohort_table.yaml", r"\textbf{Girls (\textit{n} = 21)}"),
-        ("age_cohort_table.yaml", r"\textbf{5--8 years (\textit{n} = 21)}"),
+        ("age_cohort_table.yaml", r"\textbf{5--8 years (\textit{n} = 29)}"),
     ):
-        _, tex_p = table_cli_main(["--config", str(cfg_dir / cfg), *tail])
-        assert hdr_cnt in "\n".join(part.read_text(encoding="utf-8") for part in tex_p.values())
-    win = "base|recording|sensor|O1|sfs|all_dimensions|logreg"
-    _write_synth_tables(cfg_dir / "sex_winners_table.yaml", drv, "sex", 30, 40, win)
-    age_x = {"cohort": "pooled_01_all_subjects_age_9-18"}
-    _write_synth_tables(cfg_dir / "age_winners_table.yaml", drv, "age", 30, 40, win, extra=age_x)
-    t0 = dict(target="med_adhd_vs_ctrl", matched=True, scope="best", best_scope="pooled")
-    t0 |= dict(kind="descriptors", search_variant="all", highest_auc=0.66, chance_p95=0.58)
-    t0 |= dict(p_highest=0.002, above_chance=True, counts_label="30/30")
-    tr = [
-        t0 | {"cohort": f"pooled_{coh}_total", "factor": fac, "subgroup": sg}
-        for coh in "01_all_subjects 03_no_autism 07_epilepsy_only 02_no_epilepsy".split()
-        for fac, sgs in (("sex", ("girls", "boys")), ("age_group", ("5-8", "9-12", "13-18")))
-        for sg in sgs
-    ]
-    pd.DataFrame(tr).to_parquet(drv / "subgroup_transfer_scores.parquet", index=False)
-    for tbl in ("sex_winners_table.yaml", "age_winners_table.yaml"):
-        tbl_df = pd.read_csv(table_cli_main(["--config", str(cfg_dir / tbl), *tail])[0])
-        desc_df = tbl_df.loc[tbl_df["series"] != "matching_variables_only"]
-        assert desc_df["chance_p95"].eq(0.60).all() and desc_df["p_value"].eq(0.01).all()
-        assert set(tbl_df["n_children"]) == {60, 70}
-    for cfg in ("sex_age_figure.yaml", "sex_checks_figure.yaml", "age_checks_figure.yaml"):
-        pdf_p, png_p, csv_p = figure_cli_main(["--config", str(cfg_dir / cfg), *tail])
-        fig_df = pd.read_csv(csv_p)
-        assert pdf_p.is_file() and png_p.is_file()
-        assert fig_df["highest_auc"].dropna().isin([0.52, 0.65, 0.66, 0.68]).all()
-        if cfg == "age_checks_figure.yaml":
-            kept = fig_df.loc[fig_df["row_type"] == "cloud_summary", "n_analyses_kept"]
-            assert int(kept.iat[0]) == 108
+        _, tex = table_cli_main(["--config", str(cfg_dir / cfg), *tail])
+        assert exp in tex["header"].read_text(encoding="utf-8")

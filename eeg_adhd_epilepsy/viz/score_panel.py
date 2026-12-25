@@ -122,10 +122,9 @@ def resolve_score_panel_entries(
     )
     g_cols = ["cohort", "target", "matched", "scope", "kind", "search_variant"]
     if "tracks" in panel_cfg:
-        sub_col = str(panel_cfg["subgroup_col"])
         ch = ch.loc[ch["factor"].astype(str) == str(panel_cfg["factor"])]
-        ch = ch.assign(**{sub_col: ch[sub_col].astype(str)})
-        g_cols.append(sub_col)
+        ch = ch.assign(subgroup=ch["subgroup"].astype(str))
+        g_cols.append("subgroup")
         tag = (0.0, True, "descriptors", "matched_eeg")
         series_defs = [(*tag, (str(tr["subgroup"]),)) for tr in panel_cfg["tracks"]]
     else:

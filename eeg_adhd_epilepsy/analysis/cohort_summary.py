@@ -27,9 +27,9 @@ from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = (
-    "AGE_STRATIFIED_GROUPS ALL_GROUPS ANALYSED_GROUPS EXCLUDED_GROUPS SEX_STRATIFIED_GROUPS "
-    "STIMULANT_SUBGROUPS build_cohort_aggregates main normalize_cohort_aggregates "
-    "select_bids_cohort_ids select_representative_row usable_subjects_from_features"
+    "ALL_GROUPS ANALYSED_GROUPS EXCLUDED_GROUPS STIMULANT_SUBGROUPS build_cohort_aggregates "
+    "main normalize_cohort_aggregates select_bids_cohort_ids select_representative_row "
+    "usable_subjects_from_features"
 ).split()
 
 STIMULANT_SUBGROUPS = ("med_mph", "med_ldx", "med_other_stim")
@@ -44,10 +44,6 @@ ALL_GROUPS = (
     *EXCLUDED_GROUPS,
     "excluded",
     "all",
-)
-SEX_STRATIFIED_GROUPS = ("girls_med_adhd", "girls_non_adhd", "boys_med_adhd", "boys_non_adhd")
-AGE_STRATIFIED_GROUPS = tuple(
-    f"{p}_{s}" for p in ("age_5_8", "age_9_12", "age_13_18") for s in ("med_adhd", "non_adhd")
 )
 _REP_COLS = ("age", "age_group", "sex", "psychostimulant", "psychostimulant_category")
 
@@ -199,37 +195,7 @@ def normalize_cohort_aggregates(
     groups = {str(k): dict(v) for k, v in agg_data["groups"].items()}
     if med_subgroups_data is not None:
         groups.update({k: dict(med_subgroups_data["groups"][k]) for k in STIMULANT_SUBGROUPS})
-    return {
-        "dataset_totals": dict(agg_data["dataset_totals"]),
-        "groups": {k: groups[k] for k in ALL_GROUPS},
-        "sex_stratified": {k: dict(agg_data["sex_stratified"][k]) for k in SEX_STRATIFIED_GROUPS},
-        "age_stratified": {k: dict(agg_data["age_stratified"][k]) for k in AGE_STRATIFIED_GROUPS},
-    }
-
-
-def _summarize_subset(r: pd.DataFrame, *, include_ec_eo: bool) -> dict[str, Any]:
-    rc = np.array([], int) if r.empty else r["n_raw_rows"].to_numpy(int)
-    ac = r["adhd_child"]
-    ec_n, eo_n = (int(r["has_ec"].sum()), int(r["has_eo"].sum())) if include_ec_eo else (None, None)
-    return (
-        {
-            "n_children": len(r),
-            "n_raw_recordings_total": int(rc.sum()),
-            "raw_recordings_per_child_median": float(np.median(rc)) if len(rc) else 0.0,
-            "raw_recordings_per_child_min": int(rc.min()) if len(rc) else 0,
-            "raw_recordings_per_child_max": int(rc.max()) if len(rc) else 0,
-            "n_adhd_yes": int((ac == "yes").sum()),
-            "n_adhd_no": int((ac == "no").sum()),
-            "n_adhd_uncertain_missing": int((ac == "unc").sum()),
-            "n_epilepsy_yes": int(r["epi"].sum()),
-            "n_asm_resistant": int(r["asm"].sum()),
-            "n_autism_yes": int(r["aut"].sum()),
-            "n_with_ec": ec_n,
-            "n_with_eo": eo_n,
-        }
-        | summarize_demographics(r)
-        | summarize_medications(r)
-    )
+    return {"dataset_totals": dict(agg_data["dataset_totals"]), "groups": groups}
 
 
 def build_cohort_aggregates(
@@ -290,6 +256,12 @@ def build_cohort_aggregates(
         records.append((*(rep[c] for c in _REP_COLS), *h, adhd_c, epi, asm, aut))
 
     cdf = pd.DataFrame(records, columns=rec_cols)
+    c_masks = (
+        ("med_adhd", cdf["group"] == "adhd_stimulant"),
+        ("non_adhd", cdf["group"] == "non_adhd"),
+    )
+    sex_vals = cdf["sex"].astype(str).str.strip().str.upper()
+    age_vals = cdf["age_group"].astype(str).str.strip()
     subsets = [
         *((k, cdf["stim_subgroup"] == k, True) for k in STIMULANT_SUBGROUPS),
         *((k, cdf["group"] == k, True) for k in ANALYSED_GROUPS),
@@ -298,24 +270,42 @@ def build_cohort_aggregates(
         *((k, cdf["group"] == k, True) for k in _POST_EXCL),
         ("excluded", ~cdf["is_analysed"], False),
         ("all", pd.Series(True, index=cdf.index), False),
+        *(
+            (f"{grp}_{coh}", mask & (sex_vals == code), True)
+            for code, grp in (("F", "girls"), ("M", "boys"))
+            for coh, mask in c_masks
+        ),
+        *(
+            (f"{grp}_{coh}", mask & (age_vals == band), True)
+            for band, grp in (("5-8", "age_5_8"), ("9-12", "age_9_12"), ("13-18", "age_13_18"))
+            for coh, mask in c_masks
+        ),
     ]
-    groups = {
-        key: _summarize_subset(cdf.loc[mask], include_ec_eo=inc) for key, mask, inc in subsets
-    }
-    med_m, non_m = cdf["group"] == "adhd_stimulant", cdf["group"] == "non_adhd"
-    sex_vals = cdf["sex"].astype(str).str.strip().str.upper()
-    age_vals = cdf["age_group"].astype(str).str.strip()
-    c_masks = (("med_adhd", med_m), ("non_adhd", non_m))
-    sex_strat = {
-        f"{grp}_{coh}": _summarize_subset(cdf.loc[mask & (sex_vals == code)], include_ec_eo=True)
-        for code, grp in (("F", "girls"), ("M", "boys"))
-        for coh, mask in c_masks
-    }
-    age_strat = {
-        f"{grp}_{coh}": _summarize_subset(cdf.loc[mask & (age_vals == band)], include_ec_eo=True)
-        for band, grp in (("5-8", "age_5_8"), ("9-12", "age_9_12"), ("13-18", "age_13_18"))
-        for coh, mask in c_masks
-    }
+    groups: dict[str, Any] = {}
+    for key, mask, inc in subsets:
+        r = cdf.loc[mask]
+        rc = np.array([], int) if r.empty else r["n_raw_rows"].to_numpy(int)
+        ac = r["adhd_child"]
+        ec_n, eo_n = (int(r["has_ec"].sum()), int(r["has_eo"].sum())) if inc else (None, None)
+        groups[key] = (
+            {
+                "n_children": len(r),
+                "n_raw_recordings_total": int(rc.sum()),
+                "raw_recordings_per_child_median": float(np.median(rc)) if len(rc) else 0.0,
+                "raw_recordings_per_child_min": int(rc.min()) if len(rc) else 0,
+                "raw_recordings_per_child_max": int(rc.max()) if len(rc) else 0,
+                "n_adhd_yes": int((ac == "yes").sum()),
+                "n_adhd_no": int((ac == "no").sum()),
+                "n_adhd_uncertain_missing": int((ac == "unc").sum()),
+                "n_epilepsy_yes": int(r["epi"].sum()),
+                "n_asm_resistant": int(r["asm"].sum()),
+                "n_autism_yes": int(r["aut"].sum()),
+                "n_with_ec": ec_n,
+                "n_with_eo": eo_n,
+            }
+            | summarize_demographics(r)
+            | summarize_medications(r)
+        )
     na, nb, nr = int(cdf["is_analysed"].sum()), len(bids_by), len(raw_by)
     dataset_totals = {
         "raw_metadata_rows": len(raw_df),
@@ -327,10 +317,7 @@ def build_cohort_aggregates(
         "analysed_children": na,
         "excluded_children": nr - na,
     }
-    out = dict(dataset_totals=dataset_totals, groups=groups)
-    return normalize_cohort_aggregates(
-        out | dict(sex_stratified=sex_strat, age_stratified=age_strat)
-    )
+    return normalize_cohort_aggregates({"dataset_totals": dataset_totals, "groups": groups})
 
 
 def main(argv: Sequence[str] | None = None) -> Path:

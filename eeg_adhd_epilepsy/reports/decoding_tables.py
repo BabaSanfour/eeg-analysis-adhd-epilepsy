@@ -25,12 +25,9 @@ from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = (
     "build_cohort_characteristics_table build_decoding_table build_decoding_winners_table "
-    "build_descriptor_catalog_table build_medication_contrast_table "
-    "build_stratified_cohort_characteristics_table main"
+    "build_descriptor_catalog_table build_medication_contrast_table main"
 ).split()
 
-_UPPER = (*cs.STIMULANT_SUBGROUPS, *cs.ANALYSED_GROUPS, "analysed")
-_LOWER = (*cs.EXCLUDED_GROUPS, "excluded", "all")
 _WIN_KEYS = (
     "winning_descriptors winning_descriptors_kind winning_level winning_cleaning "
     "winning_level_cleaning winning_kind winning_model"
@@ -38,24 +35,29 @@ _WIN_KEYS = (
 _EMPTY_WIN = {**dict.fromkeys(_WIN_KEYS, "\u2013"), "winning_model_tex": "\u2013"}
 
 
-def _render_cohort_blocks(
-    rows_cfg: Sequence[Mapping[str, Any]],
-    groups: Mapping[str, Mapping[str, Any]],
-    col_keys: Sequence[str],
-    block_cols: Mapping[str, Sequence[str]],
-    *,
-    null_columns: Mapping[str, set[str]] | None = None,
-) -> tuple[pd.DataFrame, dict[str, str], dict[str, int]]:
-    n_cols, denoms = null_columns or {}, {k: int(groups[k]["n_children"]) for k in col_keys}
-    blocks: dict[str, list[str]] = {name: [] for name in block_cols}
+def build_cohort_characteristics_table(
+    config: Mapping[str, Any],
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Build cohort characteristics CSV DataFrame and LaTeX row fragments from YAML blocks."""
+    paths = config["paths"]
+    med = read_json(Path(paths["med_subgroups"])) if paths["med_subgroups"] is not None else None
+    groups = cs.normalize_cohort_aggregates(read_json(Path(paths["cohort_aggregates"])), med)[
+        "groups"
+    ]
+    blocks = list(config["blocks"])
+    col_keys = [str(k) for b in blocks for k in b["columns"]]
+    n_cols = {str(f): set(map(str, cols)) for f, cols in config["null_columns"].items()}
+    denoms = {k: int(groups[k]["n_children"]) for k in col_keys}
+    tex_lines: dict[str, list[str]] = {str(b["name"]): [] for b in blocks}
     csv_rows, order = [], 0
-    for sp in rows_cfg:
+
+    for sp in config["rows"]:
         kind = str(sp["kind"])
         if kind in ("midrule", "header"):
             is_m = kind == "midrule"
-            for name, bcols in block_cols.items():
-                blocks[name].append(
-                    r"\midrule" if is_m else f"{sp['tex']}" + " &" * len(bcols) + r" \\"
+            for b in blocks:
+                tex_lines[str(b["name"])].append(
+                    r"\midrule" if is_m else f"{sp['tex']}" + " &" * len(b["columns"]) + r" \\"
                 )
             continue
         order += 1
@@ -93,56 +95,27 @@ def _render_cohort_blocks(
         vals = [cells[k][0] for k in col_keys]
         ext = [item for k in col_keys for item in (cells[k][1], cells[k][2])]
         csv_rows.append([order, sp["section"], sp["label"], mtype, *vals, *ext])
-        for name, bcols in block_cols.items():
-            blocks[name].append(f"{sp['tex']} & " + " & ".join(cells[k][3] for k in bcols) + r" \\")
+        for b in blocks:
+            bcols = [str(k) for k in b["columns"]]
+            tex_lines[str(b["name"])].append(
+                f"{sp['tex']} & " + " & ".join(cells[k][3] for k in bcols) + r" \\"
+            )
+
+    counts = {
+        **{f"n_{k}": f"{denoms[k]:,}" for k in col_keys},
+        **{
+            str(tk): f"{sum(denoms[str(m)] for m in ms):,}"
+            for tk, ms in config["header_totals"].items()
+        },
+    }
+    tex_parts: dict[str, str] = {}
+    for b in blocks:
+        name = str(b["name"])
+        tex_parts[str(b["header_key"])] = str(b["header_rows"]).format(**counts).rstrip() + "\n"
+        tex_parts[name] = "\n".join(tex_lines[name]) + "\n"
     sub_c = [x for k in col_keys for x in (f"{k}_n", f"{k}_pct")]
     cols = ["row_order", "section", "characteristic", "metric_type", *col_keys, *sub_c]
-    tex_out = {k: "\n".join(v) + "\n" for k, v in blocks.items()}
-    return pd.DataFrame(csv_rows, columns=cols), tex_out, denoms
-
-
-def build_cohort_characteristics_table(
-    config: Mapping[str, Any],
-) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Build all-children cohort characteristics CSV DataFrame and LaTeX row fragments."""
-    paths = config["paths"]
-    med = read_json(Path(paths["med_subgroups"])) if paths["med_subgroups"] is not None else None
-    groups = cs.normalize_cohort_aggregates(read_json(Path(paths["cohort_aggregates"])), med)[
-        "groups"
-    ]
-    df, blocks, denoms = _render_cohort_blocks(
-        config["rows"], groups, cs.ALL_GROUPS, {"analysed": _UPPER, "excluded": _LOWER}
-    )
-    counts = {
-        "n_analysed": f"{denoms['analysed']:,}",
-        "n_stimulant": f"{denoms['adhd_stimulant']:,}",
-        "n_excluded": f"{denoms['excluded']:,}",
-    }
-    hdrs = config["header_rows"]
-    return df, {
-        "analysed_header": str(hdrs["analysed"]).format(**counts).rstrip() + "\n",
-        "analysed": blocks["analysed"],
-        "excluded_header": str(hdrs["excluded"]).format(**counts).rstrip() + "\n",
-        "excluded": blocks["excluded"],
-    }
-
-
-def build_stratified_cohort_characteristics_table(
-    config: Mapping[str, Any],
-) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Build stratified cohort characteristics CSV and LaTeX fragments (e.g. by sex or age)."""
-    groups = read_json(Path(config["paths"]["cohort_aggregates"]))[str(config["stratified_key"])]
-    col_keys = [str(key) for key in config["column_groups"]]
-    nulls = {str(fld): set(map(str, cols)) for fld, cols in config["null_columns"].items()}
-    df, blocks, denoms = _render_cohort_blocks(
-        config["rows"], groups, col_keys, {"rows": col_keys}, null_columns=nulls
-    )
-    counts = {f"n_{key}": f"{denoms[key]:,}" for key in col_keys}
-    counts["n_total"] = f"{sum(denoms.values()):,}"
-    for tk, ms in config["header_totals"].items():
-        counts[str(tk)] = f"{sum(denoms[str(m)] for m in ms):,}"
-    hdr = str(config["header_rows"]).format(**counts).rstrip() + "\n"
-    return df, {"header": hdr, "rows": blocks["rows"]}
+    return pd.DataFrame(csv_rows, columns=cols), tex_parts
 
 
 def build_descriptor_catalog_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
@@ -390,7 +363,6 @@ def build_medication_contrast_table(
 
 _BUILDERS = {
     "cohort_characteristics": build_cohort_characteristics_table,
-    "stratified_cohort_characteristics": build_stratified_cohort_characteristics_table,
     "descriptor_catalog": build_descriptor_catalog_table,
     "decoding_winners": build_decoding_winners_table,
     "medication_contrast": build_medication_contrast_table,

@@ -15,12 +15,6 @@ cohorts:
 
 factors:
   - column: sex
-    strata: [girls, boys]
-    contrasts:
-      - {name: girls_minus_boys, stratum_a: girls, stratum_b: boys}
+    strata: ["F", "M"]
   - column: age_group
     strata: ["5-8", "9-12", "13-18"]
-    contrasts:
-      - {name: age_5_8_minus_13_18, stratum_a: "5-8", stratum_b: "13-18"}
-      - {name: age_9_12_minus_13_18, stratum_a: "9-12", stratum_b: "13-18"}
-      - {name: age_5_8_minus_9_12, stratum_a: "5-8", stratum_b: "9-12"}
