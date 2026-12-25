@@ -1,0 +1,164 @@
+# Configuration for the sex and age-group decoding and subgroup-transfer figure (eeg-decoding-figure).
+paths:
+  labels: "decoding_labels.yaml"
+  chance_summary: ["derived/sex_cross_scope_chance.parquet", "derived/age_cross_scope_chance.parquet"]
+  subgroup_transfer_scores: ["derived/subgroup_transfer_scores.parquet"]
+
+figure:
+  width_mm: 170.0
+  height_mm: 201.0
+  pdf_dpi: 400
+  png_dpi: 300
+  min_font_pt: 7.0
+  fonts: {base: 7.0, label: 7.2, value: 7.2, subhead: 7.6, title: 8.5}
+  bottom_legend: null
+  cloud_legend: null
+
+outputs:
+  output_dir: "figures"
+  figure_stem: "sex_age_decoding_summary"
+  numbers_csv: "figures/sex_age_decoding_summary_numbers.csv"
+  numbers_format: "standard"
+  max_dropped_rows: 0
+  reference_clouds: []
+
+_score_sa: &score_sa
+  type: "score"
+  title_pad: 3.0
+  scopes: ["best"]
+  scope_label_overrides: {}
+  show_scope_short: true
+  clamp_below_x: 0.50
+  include_metadata: true
+  legend_not_above_chance: false
+  legend_marker_size: 3.4
+  legend_ncol: 2
+  legend_bbox_y: 0.96
+  legend_handlelength: 1.05
+  legend_handletextpad: 0.40
+  legend_columnspacing: 1.10
+  col_width_ratios: [29.0, 16.5, 19.0]
+  col_wspace: 0.05
+  scope_wspace: 0.11
+  header_hspace: 0.0
+  color_dot_by_sig: true
+  xlim: [0.488, 0.916]
+  xticks: [0.5, 0.6, 0.7, 0.8, 0.9]
+  xticklabels: null
+  row_mark_labels: null
+  count_header: ""
+  chance_label: "Chance"
+  chance_y_offset: -13.2
+  xlabel: "AUC per child"
+  xlabel_pad: 1.8
+  variant: "all"
+
+_transfer_sa: &transfer_sa
+  type: "score"
+  table: "subgroup_transfer_scores"
+  title_pad: 3.0
+  scopes: ["best"]
+  scope_label_overrides: {}
+  show_scope_short: true
+  clamp_below_x: null
+  include_metadata: false
+  legend_marker_size: 3.5
+  legend_bbox_y: 0.96
+  legend_handlelength: 1.00
+  legend_handletextpad: 0.34
+  legend_columnspacing: 0.95
+  col_width_ratios: [29.0, 16.5, 19.0]
+  col_wspace: 0.05
+  scope_wspace: 0.11
+  header_ratio: 0.155
+  header_hspace: 0.44
+  color_dot_by_sig: true
+  xlim: [0.488, 0.816]
+  xticks: [0.5, 0.6, 0.7, 0.8]
+  xticklabels: null
+  row_mark_labels: null
+  auc_header: "AUC (eye)"
+  count_header: "ADHD /\nnon-ADHD"
+  chance_label: "Chance"
+  chance_y_offset: -13.2
+  xlabel: "AUC per child"
+  xlabel_pad: 1.8
+  variant: "all"
+  blocks: []
+  rows:
+    - {label: "All\nchildren", cohort: "pooled_01_all_subjects_total", target: "med_adhd_vs_ctrl", group_key: "all"}
+    - {label: "Without\nautism", cohort: "pooled_03_no_autism_total", target: "med_adhd_vs_ctrl", group_key: "no_autism"}
+    - {label: "With\nepilepsy", cohort: "pooled_07_epilepsy_only_total", target: "med_adhd_vs_ctrl", group_key: "with_epilepsy"}
+    - {label: "Without\nepilepsy", cohort: "pooled_02_no_epilepsy_total", target: "med_adhd_vs_ctrl", group_key: "no_epilepsy"}
+
+panels:
+  - <<: *score_sa
+    id: "a"
+    title: "a   Medicated children with ADHD against\nnon-ADHD children, by sex"
+    box: [0.106, 0.484, 0.947761, 0.390478]
+    title_left: 0.020
+    block_label_x: 0.020
+    header_ratio: 0.117842
+    legend_group_rows: [{y: 0.14, items: [[0.000, "girls", "Girls"], [0.240, "boys", "Boys"]]}]
+    blocks:
+      - {start: 0, end: 1, label: "All children", auc_header: "AUC (eye)", count_header: "ADHD /\nnon-ADHD"}
+      - {start: 2, end: 3, label: "Without autism", auc_header: null, count_header: null}
+      - {start: 4, end: 5, label: "With epilepsy", auc_header: null, count_header: null}
+      - {start: 6, end: 7, label: "Without epilepsy", auc_header: null, count_header: null}
+    rows:
+      - {label: "Girls", cohort: "pooled_01_all_subjects_female", target: "med_adhd_vs_ctrl", color: "girls", group_key: "all_girls"}
+      - {label: "Boys", cohort: "pooled_01_all_subjects_male", target: "med_adhd_vs_ctrl", color: "boys", group_key: "all_boys"}
+      - {label: "Girls", cohort: "pooled_03_no_autism_female", target: "med_adhd_vs_ctrl", color: "girls", group_key: "no_autism_girls"}
+      - {label: "Boys", cohort: "pooled_03_no_autism_male", target: "med_adhd_vs_ctrl", color: "boys", group_key: "no_autism_boys"}
+      - {label: "Girls", cohort: "pooled_07_epilepsy_only_female", target: "med_adhd_vs_ctrl", color: "girls", group_key: "with_epilepsy_girls"}
+      - {label: "Boys", cohort: "pooled_07_epilepsy_only_male", target: "med_adhd_vs_ctrl", color: "boys", group_key: "with_epilepsy_boys"}
+      - {label: "Girls", cohort: "pooled_02_no_epilepsy_female", target: "med_adhd_vs_ctrl", color: "girls", group_key: "no_epilepsy_girls"}
+      - {label: "Boys", cohort: "pooled_02_no_epilepsy_male", target: "med_adhd_vs_ctrl", color: "boys", group_key: "no_epilepsy_boys"}
+
+  - <<: *transfer_sa
+    id: "b"
+    title: "b   All-children analysis, scored by sex"
+    factor: "sex"
+    box: [0.106, 0.484, 0.292239, 0.051443]
+    title_left: 0.020
+    legend_ncol: 2
+    track_pitch_mm: 3.20
+    tracks:
+      - {subgroup: "girls", label: "Girls", color: "girls"}
+      - {subgroup: "boys", label: "Boys", color: "boys"}
+
+  - <<: *score_sa
+    id: "c"
+    title: "c   Medicated children with ADHD against\nnon-ADHD children, by age group"
+    box: [0.600, 0.976, 0.947761, 0.387910]
+    title_left: 0.514
+    block_label_x: 0.514
+    header_ratio: 0.117302
+    legend_group_rows: [{y: 0.14, items: [[0.000, "age_5_8", "5\u20138 years"], [0.340, "age_9_12", "9\u201312 years"], [0.690, "age_13_18", "13\u201318 years"]]}]
+    blocks:
+      - {start: 0, end: 2, label: "All children", auc_header: "AUC (eye)", count_header: "ADHD /\nnon-ADHD"}
+      - {start: 3, end: 5, label: "Without autism", auc_header: null, count_header: null}
+      - {start: 6, end: 8, label: "With epilepsy", auc_header: null, count_header: null}
+    rows:
+      - {label: "5\u20138 years", cohort: "pooled_01_all_subjects_age_5-8", target: "med_adhd_vs_ctrl", color: "age_5_8", group_key: "all_age_5-8"}
+      - {label: "9\u201312 years", cohort: "pooled_01_all_subjects_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "all_age_9-12"}
+      - {label: "13\u201318 years", cohort: "pooled_01_all_subjects_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "all_age_13-18"}
+      - {label: "5\u20138 years", cohort: "pooled_03_no_autism_age_5-8", target: "med_adhd_vs_ctrl", color: "age_5_8", group_key: "no_autism_age_5-8"}
+      - {label: "9\u201312 years", cohort: "pooled_03_no_autism_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "no_autism_age_9-12"}
+      - {label: "13\u201318 years", cohort: "pooled_03_no_autism_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "no_autism_age_13-18"}
+      - {label: "5\u20138 years", cohort: "pooled_07_epilepsy_only_age_5-8", target: "med_adhd_vs_ctrl", color: "age_5_8", group_key: "with_epilepsy_age_5-8"}
+      - {label: "9\u201312 years", cohort: "pooled_07_epilepsy_only_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "with_epilepsy_age_9-12"}
+      - {label: "13\u201318 years", cohort: "pooled_07_epilepsy_only_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "with_epilepsy_age_13-18"}
+
+  - <<: *transfer_sa
+    id: "d"
+    title: "d   All-children analysis, scored by age group"
+    factor: "age_group"
+    box: [0.600, 0.976, 0.292239, 0.051443]
+    title_left: 0.514
+    legend_ncol: 3
+    track_pitch_mm: 2.666
+    tracks:
+      - {subgroup: "5-8", label: "5\u20138 years", color: "age_5_8"}
+      - {subgroup: "9-12", label: "9\u201312 years", color: "age_9_12"}
+      - {subgroup: "13-18", label: "13\u201318 years", color: "age_13_18"}

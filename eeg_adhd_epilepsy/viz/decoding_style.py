@@ -67,6 +67,11 @@ MEDICATION_COLORS = {
 _NAMED_COLORS = {
     **COMORBIDITY_COLORS,
     **MEDICATION_COLORS,
+    "girls": "#A23B2A",
+    "boys": "#1B6B7C",
+    "age_5_8": "#7E57C2",
+    "age_9_12": "#2D6A4F",
+    "age_13_18": "#B06D3B",
     "adhd": COL_ADHD,
     "non_adhd": COL_GREY,
     "comorbidity": COL_LIGHT_GREY,

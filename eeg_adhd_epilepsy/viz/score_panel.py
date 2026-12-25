@@ -57,6 +57,8 @@ _ILEG: dict[str, Any] = (
 _LEGEND_MARKER_COLOR = INK
 _LEGEND_MATCHED_MEW = 0.35
 _LEGEND_UNMATCHED_MEW = 0.85
+_TRANSFER_CHANCE_BAR_HEIGHT_MM = 1.333
+_TRANSFER_CHANCE_LEGEND_KEY = "chance_95_single_analysis"
 _Layout = tuple[list[float], tuple[float, float], list[tuple[Any, ...]], float, list[Any]]
 
 
@@ -113,31 +115,40 @@ def resolve_score_panel_entries(
     panel_cfg: Mapping[str, Any], chance_df: pd.DataFrame
 ) -> tuple[list[tuple[str, str]], dict[tuple[int, str], list[tuple[Any, ...]]]]:
     """Resolve panel cells from ``chance_df`` keyed by cohort, target, scope, and search_variant."""
-    rows = list(panel_cfg["rows"])
-    sc_lbls = panel_cfg["scope_labels"]
+    rows, sc_lbls = list(panel_cfg["rows"]), panel_cfg["scope_labels"]
     scopes = [(str(s), str(sc_lbls[str(s)])) for s in panel_cfg["scopes"]]
-    dy = 0.325 if panel_cfg["blocks"] else 0.24
-    s_all = (
-        (+dy, True, "descriptors", "matched_eeg"),
-        (0.00, False, "descriptors", "unmatched_eeg"),
-        (-dy, False, "metadata", "matching_variables_only"),
-    )
-    series_defs = s_all if panel_cfg["include_metadata"] else s_all[:2]
-    g_cols = ["cohort", "target", "matched", "scope", "kind", "search_variant"]
+    p_var = panel_cfg["variant"]
     ch = chance_df.assign(
         matched=chance_df["matched"].astype(bool),
         search_variant=chance_df["search_variant"].astype(str),
     )
+    g_cols = ["cohort", "target", "matched", "scope", "kind", "search_variant"]
+    if "tracks" in panel_cfg:
+        ch = ch.loc[ch["factor"].astype(str) == str(panel_cfg["factor"])]
+        ch = ch.assign(subgroup=ch["subgroup"].astype(str))
+        g_cols.append("subgroup")
+        tag = (0.0, True, "descriptors", "matched_eeg")
+        series_defs = [(*tag, (str(tr["subgroup"]),)) for tr in panel_cfg["tracks"]]
+    else:
+        dy = 0.325 if panel_cfg["blocks"] else 0.24
+        s_all = (
+            (+dy, True, "descriptors", "matched_eeg", ()),
+            (0.00, False, "descriptors", "unmatched_eeg", ()),
+            (-dy, False, "metadata", "matching_variables_only", ()),
+        )
+        series_defs = list(s_all if panel_cfg["include_metadata"] else s_all[:2])
     grouped = {key: grp for key, grp in ch.groupby(g_cols, sort=False)}
     cells: dict[tuple[int, str], list[tuple[Any, ...]]] = {}
-    p_var = panel_cfg["variant"]
     for r_i, spec in enumerate(rows):
         coh, tgt = str(spec["cohort"]), str(spec["target"])
         target_sv = str(spec["variant"]) if p_var is None else str(p_var)
+        skip = set(spec["skip_series"]) if "skip_series" in spec else ()
         for sc, _ in scopes:
             found: list[tuple[Any, ...]] = []
-            for dy_s, is_mat, kind, s_name in series_defs:
-                key = (coh, tgt, is_mat, sc, kind, target_sv)
+            for dy_s, is_mat, kind, s_name, extra in series_defs:
+                if s_name in skip:
+                    continue
+                key = (coh, tgt, is_mat, sc, kind, target_sv, *extra)
                 sub = grouped[key]
                 if len(sub) != 1:
                     raise ValueError(f"Expected 1 chance_summary row for {key}, found {len(sub)}.")
@@ -155,6 +166,36 @@ def _draw_header(
     ax.set_title(str(panel_cfg["title"]), x=title_x, pad=float(panel_cfg["title_pad"]))
     s_lbls, l_lbls = panel_cfg["series_labels"], panel_cfg["legend_labels"]
     ms = float(panel_cfg["legend_marker_size"])
+    leg_base = {
+        k: float(panel_cfg[f"legend_{k}"])
+        for k in ("handlelength", "handletextpad", "columnspacing")
+    }
+    leg_c = dict(borderpad=0.0, borderaxespad=0.0, labelcolor=INK_SEC)
+    leg_top = (
+        leg_base
+        | leg_c
+        | dict(
+            loc="upper left",
+            bbox_to_anchor=(title_x, float(panel_cfg["legend_bbox_y"])),
+            ncol=int(panel_cfg["legend_ncol"]),
+        )
+    )
+    ch_key = _TRANSFER_CHANCE_LEGEND_KEY if "tracks" in panel_cfg else "chance_95"
+    chance_patch = mpatches.Patch(
+        fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=str(l_lbls[ch_key])
+    )
+    if "tracks" in panel_cfg:
+        mk = dict(ms=ms, mew=_LEGEND_MATCHED_MEW)
+        tr_handles = [
+            mlines.Line2D([], [], label=str(tr["label"]), **_style("matched_eeg", col, **mk))
+            for tr in panel_cfg["tracks"]
+            for col in (resolve_color(str(tr["color"])),)
+        ]
+        ax.add_artist(ax.legend(handles=tr_handles, **leg_top))
+        ch_kw = leg_c | {k: leg_base[k] for k in ("handlelength", "handletextpad")}
+        ch_kw |= dict(loc="lower left", bbox_to_anchor=(title_x, 0.0), ncol=1)
+        ax.legend(handles=[chance_patch], **ch_kw)
+        return
     specs = [
         (
             _style("matched_eeg", _LEGEND_MARKER_COLOR, ms=ms, mew=_LEGEND_MATCHED_MEW),
@@ -180,20 +221,8 @@ def _draw_header(
             )
         )
     handles: list[Any] = [mlines.Line2D([], [], **st, label=lbl) for st, lbl in specs]
-    handles.append(
-        mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=str(l_lbls["chance_95"]))
-    )
-    leg_kw = {
-        k: float(panel_cfg[f"legend_{k}"])
-        for k in ("handlelength", "handletextpad", "columnspacing")
-    }
-    leg_kw |= dict(
-        loc="upper left",
-        bbox_to_anchor=(title_x, float(panel_cfg["legend_bbox_y"])),
-        ncol=int(panel_cfg["legend_ncol"]),
-        labelspacing=0.20,
-    )
-    ax.legend(handles=handles, borderpad=0.0, borderaxespad=0.0, labelcolor=INK_SEC, **leg_kw)
+    handles.append(chance_patch)
+    ax.legend(handles=handles, labelspacing=0.20, **leg_top)
     for row_spec in panel_cfg["legend_group_rows"]:
         y_r = float(row_spec["y"])
         dot_kw = {"marker": "o", "ms": 3.5, "mec": "none", "ls": "None", "clip_on": False}
@@ -271,8 +300,9 @@ def _draw_scope(
     ax_p = fig.add_subplot(sub_c[0, 0])
     ax_a, ax_n = _blank_ax(fig, sub_c[0, 1], y_lim), _blank_ax(fig, sub_c[0, 2], y_lim)
     hdr_kw = {**_HDR, "fontsize": font_pt("base")}
+    tracks = list(panel_cfg["tracks"]) if "tracks" in panel_cfg else []
     if not has_blocks:
-        _col_header(ax_a, "AUC")
+        _col_header(ax_a, str(panel_cfg["auc_header"]) if tracks else "AUC")
         _col_header(ax_n, str(panel_cfg["count_header"]))
     for y_h, _blk_lbl, auc_h, cnt_h in inline_hdrs:
         if auc_h:
@@ -285,18 +315,26 @@ def _draw_scope(
     )
     if scope_lbl:
         ax_p.set_title(scope_lbl, fontsize=font_pt("subhead"), pad=4.0)
-    bar_h = 0.155 if has_blocks else 0.145
+    if tracks:
+        h_mm = float(subspec.get_position(fig).height) * float(fig.get_figheight()) * MM_PER_INCH
+        mm_per_u = h_mm / max(1e-6, float(y_lim[1] - y_lim[0]))
+        bar_h = _TRANSFER_CHANCE_BAR_HEIGHT_MM / mm_per_u
+        step = float(panel_cfg["track_pitch_mm"]) / mm_per_u
+        track_dys = [(0.5 * (len(tracks) - 1) - i) * step for i in range(len(tracks))]
+    else:
+        bar_h, track_dys = 0.155 if has_blocks else 0.145, None
     for r_i, spec in enumerate(rows):
         y_b = y_pos[r_i]
         if r_i < len(rows) - 1 and r_i not in block_ends:
             y_d = 0.5 * (y_b + y_pos[r_i + 1]) + divider_shift
             for ax_i in (ax_p, ax_a, ax_n):
                 ax_i.axhline(y_d, color=COL_DIVIDER, lw=0.45, zorder=0.5)
-        col = resolve_color(str(spec["color"]))
-        for entry in cells[(r_i, scope)]:
+        for t_i, entry in enumerate(cells[(r_i, scope)]):
+            col = resolve_color(str(tracks[t_i]["color"] if tracks else spec["color"]))
+            dy_e = track_dys[t_i] if track_dys is not None else float(entry[0])
             _draw_point(
                 (ax_p, ax_a, ax_n),
-                y_b + float(entry[0]),
+                y_b + dy_e,
                 entry,
                 col,
                 color_dot_by_sig=dot_by_sig,
@@ -309,10 +347,11 @@ def _draw_scope(
         if mark_labels is not None and len(rows) == 1:
             yt, yl = [y_pos[0] + 0.24, y_pos[0]], [str(lbl) for lbl in mark_labels]
         else:
-            yt = [y + (0.12 if not include_meta and not has_blocks else 0.0) for y in y_pos]
+            shift_y = 0.12 if (not include_meta and not has_blocks and not tracks) else 0.0
+            yt = [y + shift_y for y in y_pos]
             yl = [str(r["label"]) for r in rows]
         ax_p.set_yticks(yt)
-        yt_kw = {"linespacing": 0.98} if has_blocks else {}
+        yt_kw = {"linespacing": 0.98} if (has_blocks or tracks) else {}
         ax_p.set_yticklabels(yl, fontsize=font_pt("label"), color=INK, **yt_kw)
         ax_p.tick_params(axis="y", length=0.0, pad=3.5)
         if panel_cfg["chance_label"]:
@@ -396,10 +435,11 @@ def _compute_layout(
         return _top_inline_layout(len(rows), blocks), _compute_x_cfg(panel_cfg, cells)
     top = float(len(rows) - 1)
     y_pos = [top - float(idx) for idx in range(len(rows))]
-    if not bool(panel_cfg["include_metadata"]):
+    has_tracks = "tracks" in panel_cfg
+    if not bool(panel_cfg["include_metadata"]) and not has_tracks:
         y_lim, divider_shift = (-0.18, 0.42) if len(rows) == 1 else (-0.32, top + 0.56), 0.12
     else:
-        y_lim, divider_shift = (-0.55, top + 0.55), 0.0
+        y_lim, divider_shift = (-0.50, top + 0.50) if has_tracks else (-0.55, top + 0.55), 0.0
     return (y_pos, y_lim, [], divider_shift, []), _compute_x_cfg(panel_cfg, cells)
 
 

@@ -180,3 +180,24 @@ def test_medication_figures_and_tables_public_contracts(tmp_path, request):
         if cfg == "medication_transfer_table.yaml":
             assert "112 per drug, 224 non-ADHD per draw" in tex
             assert "98 medicated and 98 non-ADHD trained; 49 unmedicated scored per draw" in tex
+
+
+@pytest.mark.unit
+def test_sex_and_age_cohort_table_header_counts(tmp_path, request):
+    cfg_dir, drv, out = request.config.rootpath / "configs/reports", tmp_path / "d", tmp_path / "o"
+    drv.mkdir()
+    f1 = "n_age_5_8 n_age_9_12 n_age_13_18 n_female n_epilepsy_yes n_asm_resistant".split()
+    f2 = "n_autism_yes n_med_mph n_med_ldx n_med_other_stim n_with_ec n_with_eo".split()
+    pfxs, base = ("girls", "boys", "age_5_8", "age_9_12", "age_13_18"), dict.fromkeys(f1 + f2, 1)
+    keys = [f"{p}_{s}" for p in pfxs for s in ("med_adhd", "non_adhd")]
+    groups = {k: {**base, "n_children": 10 + i} for i, k in enumerate(keys)}
+    (drv / "cohort_aggregates.json").write_text(
+        json.dumps({"dataset_totals": {}, "groups": groups}), encoding="utf-8"
+    )
+    tail = ["--derived-dir", str(drv), "--output-dir", str(out)]
+    for cfg, exp in (
+        ("sex_cohort_table.yaml", r"\textbf{Girls (\textit{n} = 21)}"),
+        ("age_cohort_table.yaml", r"\textbf{5--8 years (\textit{n} = 29)}"),
+    ):
+        _, tex = table_cli_main(["--config", str(cfg_dir / cfg), *tail])
+        assert exp in tex["header"].read_text(encoding="utf-8")

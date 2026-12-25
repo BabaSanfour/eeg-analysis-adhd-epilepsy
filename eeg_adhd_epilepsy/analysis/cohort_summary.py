@@ -195,10 +195,7 @@ def normalize_cohort_aggregates(
     groups = {str(k): dict(v) for k, v in agg_data["groups"].items()}
     if med_subgroups_data is not None:
         groups.update({k: dict(med_subgroups_data["groups"][k]) for k in STIMULANT_SUBGROUPS})
-    return {
-        "dataset_totals": dict(agg_data["dataset_totals"]),
-        "groups": {k: groups[k] for k in ALL_GROUPS},
-    }
+    return {"dataset_totals": dict(agg_data["dataset_totals"]), "groups": groups}
 
 
 def build_cohort_aggregates(
@@ -259,6 +256,12 @@ def build_cohort_aggregates(
         records.append((*(rep[c] for c in _REP_COLS), *h, adhd_c, epi, asm, aut))
 
     cdf = pd.DataFrame(records, columns=rec_cols)
+    c_masks = (
+        ("med_adhd", cdf["group"] == "adhd_stimulant"),
+        ("non_adhd", cdf["group"] == "non_adhd"),
+    )
+    sex_vals = cdf["sex"].astype(str).str.strip().str.upper()
+    age_vals = cdf["age_group"].astype(str).str.strip()
     subsets = [
         *((k, cdf["stim_subgroup"] == k, True) for k in STIMULANT_SUBGROUPS),
         *((k, cdf["group"] == k, True) for k in ANALYSED_GROUPS),
@@ -267,6 +270,16 @@ def build_cohort_aggregates(
         *((k, cdf["group"] == k, True) for k in _POST_EXCL),
         ("excluded", ~cdf["is_analysed"], False),
         ("all", pd.Series(True, index=cdf.index), False),
+        *(
+            (f"{grp}_{coh}", mask & (sex_vals == code), True)
+            for code, grp in (("F", "girls"), ("M", "boys"))
+            for coh, mask in c_masks
+        ),
+        *(
+            (f"{grp}_{coh}", mask & (age_vals == band), True)
+            for band, grp in (("5-8", "age_5_8"), ("9-12", "age_9_12"), ("13-18", "age_13_18"))
+            for coh, mask in c_masks
+        ),
     ]
     groups: dict[str, Any] = {}
     for key, mask, inc in subsets:

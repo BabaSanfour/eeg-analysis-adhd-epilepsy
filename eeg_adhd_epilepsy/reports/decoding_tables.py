@@ -28,8 +28,6 @@ __all__ = (
     "build_descriptor_catalog_table build_medication_contrast_table main"
 ).split()
 
-_UPPER = (*cs.STIMULANT_SUBGROUPS, *cs.ANALYSED_GROUPS, "analysed")
-_LOWER = (*cs.EXCLUDED_GROUPS, "excluded", "all")
 _WIN_KEYS = (
     "winning_descriptors winning_descriptors_kind winning_level winning_cleaning "
     "winning_level_cleaning winning_kind winning_model"
@@ -40,26 +38,36 @@ _EMPTY_WIN = {**dict.fromkeys(_WIN_KEYS, "\u2013"), "winning_model_tex": "\u2013
 def build_cohort_characteristics_table(
     config: Mapping[str, Any],
 ) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Build all-children cohort characteristics CSV DataFrame and LaTeX row fragments."""
+    """Build cohort characteristics CSV DataFrame and LaTeX row fragments from YAML blocks."""
     paths = config["paths"]
     med = read_json(Path(paths["med_subgroups"])) if paths["med_subgroups"] is not None else None
     groups = cs.normalize_cohort_aggregates(read_json(Path(paths["cohort_aggregates"])), med)[
         "groups"
     ]
-    denoms = {k: int(groups[k]["n_children"]) for k in cs.ALL_GROUPS}
-    upper, lower, csv_rows, order = [], [], [], 0
+    blocks = list(config["blocks"])
+    col_keys = [str(k) for b in blocks for k in b["columns"]]
+    n_cols = {str(f): set(map(str, cols)) for f, cols in config["null_columns"].items()}
+    denoms = {k: int(groups[k]["n_children"]) for k in col_keys}
+    tex_lines: dict[str, list[str]] = {str(b["name"]): [] for b in blocks}
+    csv_rows, order = [], 0
 
     for sp in config["rows"]:
         kind = str(sp["kind"])
         if kind in ("midrule", "header"):
             is_m = kind == "midrule"
-            upper.append(r"\midrule" if is_m else f"{sp['tex']}" + " &" * len(_UPPER) + r" \\")
-            lower.append(r"\midrule" if is_m else f"{sp['tex']}" + " &" * len(_LOWER) + r" \\")
+            for b in blocks:
+                tex_lines[str(b["name"])].append(
+                    r"\midrule" if is_m else f"{sp['tex']}" + " &" * len(b["columns"]) + r" \\"
+                )
             continue
         order += 1
         mtype = "median_range" if kind != "count" else ("n_pct" if sp["with_pct"] else "n")
+        nulls = n_cols[str(sp["field"])] if kind == "count" and str(sp["field"]) in n_cols else ()
         cells: dict[str, tuple[str, int | str, str, str]] = {}
-        for k in cs.ALL_GROUPS:
+        for k in col_keys:
+            if k in nulls:
+                cells[k] = ("\u2013", "", "", "--")
+                continue
             grp, denom = groups[k], denoms[k]
             if kind == "count":
                 val = grp[sp["field"]]
@@ -84,26 +92,29 @@ def build_cohort_characteristics_table(
                 ms = f"{int(round(m))}" if abs(m - round(m)) < 1e-9 else f"{m:.1f}"
                 cd, td = f"{ms} ({int(lo)}\u2013{int(hi)})", f"{ms} ({int(lo)}--{int(hi)})"
             cells[k] = (cd, n_s, r_s, td)
-        vals = [cells[k][0] for k in cs.ALL_GROUPS]
-        ext = [item for k in cs.ALL_GROUPS for item in (cells[k][1], cells[k][2])]
+        vals = [cells[k][0] for k in col_keys]
+        ext = [item for k in col_keys for item in (cells[k][1], cells[k][2])]
         csv_rows.append([order, sp["section"], sp["label"], mtype, *vals, *ext])
-        upper.append(f"{sp['tex']} & " + " & ".join(cells[k][3] for k in _UPPER) + r" \\")
-        lower.append(f"{sp['tex']} & " + " & ".join(cells[k][3] for k in _LOWER) + r" \\")
+        for b in blocks:
+            bcols = [str(k) for k in b["columns"]]
+            tex_lines[str(b["name"])].append(
+                f"{sp['tex']} & " + " & ".join(cells[k][3] for k in bcols) + r" \\"
+            )
 
     counts = {
-        "n_analysed": f"{denoms['analysed']:,}",
-        "n_stimulant": f"{denoms['adhd_stimulant']:,}",
-        "n_excluded": f"{denoms['excluded']:,}",
+        **{f"n_{k}": f"{denoms[k]:,}" for k in col_keys},
+        **{
+            str(tk): f"{sum(denoms[str(m)] for m in ms):,}"
+            for tk, ms in config["header_totals"].items()
+        },
     }
-    hdrs = config["header_rows"]
-    tex_parts = {
-        "analysed_header": str(hdrs["analysed"]).format(**counts).rstrip() + "\n",
-        "analysed": "\n".join(upper) + "\n",
-        "excluded_header": str(hdrs["excluded"]).format(**counts).rstrip() + "\n",
-        "excluded": "\n".join(lower) + "\n",
-    }
-    sub_c = [x for k in cs.ALL_GROUPS for x in (f"{k}_n", f"{k}_pct")]
-    cols = ["row_order", "section", "characteristic", "metric_type", *cs.ALL_GROUPS, *sub_c]
+    tex_parts: dict[str, str] = {}
+    for b in blocks:
+        name = str(b["name"])
+        tex_parts[str(b["header_key"])] = str(b["header_rows"]).format(**counts).rstrip() + "\n"
+        tex_parts[name] = "\n".join(tex_lines[name]) + "\n"
+    sub_c = [x for k in col_keys for x in (f"{k}_n", f"{k}_pct")]
+    cols = ["row_order", "section", "characteristic", "metric_type", *col_keys, *sub_c]
     return pd.DataFrame(csv_rows, columns=cols), tex_parts
 
 
@@ -165,21 +176,18 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
     )
 
     pb_w, n_ana = float(config["parbox_width_mm"]), len(anas)
-    show_sec_hdrs = bool(config["show_section_headers"])
     win_tex_keys = ("winning_descriptors_kind", "winning_level_cleaning", "winning_model_tex")
+    desc_w, desc_min = config["descriptor_wrap_width_mm"], config["descriptor_wrap_min_len"]
+    sub_space_pt = float(config["subgroup_addlinespace_pt"])
     sections, rows, lines = list(config["sections"]), [], []
 
     for sec_idx, sec in enumerate(sections, start=1):
         sec_title, cnt_grps = str(sec["title"]), str(sec["count_groups"])
         tgt, scopes, sec_groups = str(sec["target"]), [str(s) for s in sec["scopes"]], sec["groups"]
-        if show_sec_hdrs:
-            hdr = (
-                r"\multicolumn{12}{@{}l}{\textbf{"
-                + tex_escape(sec_title)
-                + r"} \textit{(Group 1 / 2: "
-                + tex_escape(cnt_grps)
-                + r")}} \\"
-            )
+        if config["show_section_headers"]:
+            show_cnt = bool(config["show_count_groups_in_section_header"])
+            tail = rf" \textit{{(Group 1 / 2: {tex_escape(cnt_grps)})}}" if show_cnt else ""
+            hdr = rf"\multicolumn{{12}}{{@{{}}l}}{{\textbf{{{tex_escape(sec_title)}}}{tail}}} \\"
             if sec_idx > 1:
                 lines.append(r"\addlinespace[1.4pt]")
             lines.extend([hdr, r"\addlinespace[1.1pt]"])
@@ -253,13 +261,21 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                     cl_c = f"{g1_c:.1f} / {g2_c:.1f}" if np.isfinite(ba) else "--"
                     t2 = ["--", "--"] if is_meta else [f"{c95:.3f}", f"{pv:.3f}"]
                     t3 = ["--"] * 3 if is_meta else [tex_escape(win[k]) for k in win_tex_keys]
+                    if not is_meta and desc_w is not None:
+                        desc_txt = win["winning_descriptors_kind"]
+                        if len(desc_txt) > int(desc_min):
+                            head, sep, tail = desc_txt.rpartition(" (")
+                            body = f"{tex_escape(head)}\\\\({tex_escape(tail)}" if sep else t3[0]
+                            t3[0] = f"\\parbox[t]{{{float(desc_w):.1f}mm}}{{\\raggedright {body}}}"
                     c_t = [sub_cell, ec, tex_escape(a_lbl), f"{n1} / {n2}", f"{auc:.3f}", *t2]
                     lines.append(" & ".join([*c_t, ba_c, cl_c, *t3]) + r" \\")
                     if len(scopes) > 1 and (i + 1) % n_ana == 0 and i < n_pg - 1:
                         lines.append(r"\addlinespace[0.8pt]")
                     i += 1
             if g_i < len(sec_groups) - 1:
-                lines.append(r"\midrule" if len(scopes) > 1 else r"\addlinespace[0.55pt]")
+                lines.append(
+                    r"\midrule" if len(scopes) > 1 else f"\\addlinespace[{sub_space_pt:g}pt]"
+                )
         if sec_idx < len(sections):
             lines.extend([r"\addlinespace[0.7pt]", r"\midrule"])
     return pd.DataFrame(rows), "\n".join(lines) + "\n"

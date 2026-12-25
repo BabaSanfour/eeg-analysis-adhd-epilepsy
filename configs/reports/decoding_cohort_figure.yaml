@@ -123,21 +123,9 @@ panels:
     xticks: [20, 50, 100, 300, 900]
     max_dropped_rows: 0
     cohort_groups:
-      pooled_01_: all
-      mph_01_: all
-      lis_01_: all
-      pooled_03_: no_autism
-      mph_03_: no_autism
-      lis_03_: no_autism
-      pooled_07_: with_epilepsy
-      pooled_02_: no_epilepsy
-      mph_02_: no_epilepsy
-      lis_02_: no_epilepsy
-      pooled_04_: neither
-      mph_04_: neither
-      lis_04_: neither
-      pooled_05_: mid_grey
-      mph_05_: mid_grey
-      pooled_06_: mid_grey
-      mph_06_: mid_grey
-      lis_06_: mid_grey
+      "^(pooled|mph|lis)_01_": all
+      "^(pooled|mph|lis)_03_": no_autism
+      "^pooled_07_": with_epilepsy
+      "^(pooled|mph|lis)_02_": no_epilepsy
+      "^(pooled|mph|lis)_04_": neither
+      "^((pooled|mph)_05|(pooled|mph|lis)_06)_": mid_grey

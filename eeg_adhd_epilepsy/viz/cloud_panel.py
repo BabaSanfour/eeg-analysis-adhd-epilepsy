@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -37,16 +38,19 @@ def _draw_peaks(
     ]
     scopes = [str(s) for s in peaks_cfg["scopes"]]
     for spec in peaks_cfg["rows"]:
+        skip = set(spec["skip_series"]) if "skip_series" in spec else ()
         col = resolve_color(str(spec["color"]))
         m = (
             (p_df["cohort"] == str(spec["cohort"]))
             & (p_df["target"] == str(spec["target"]))
             & p_df["scope"].isin(scopes)
         )
-        if not (sub_m := p_df.loc[m & p_df["matched"].astype(bool)]).empty:
+        sub_m = p_df.loc[m & p_df["matched"].astype(bool)]
+        if "matched_eeg" not in skip and not sub_m.empty:
             kw = {**_PEAK_KW, "lw": 0.75, "zorder": 5.4} if inc_unm else _PEAK_KW
             ax.scatter(sub_m["n_children_best"], sub_m["highest_auc"], fc=col, **kw)
-        if inc_unm and not (sub_u := p_df.loc[m & (~p_df["matched"].astype(bool))]).empty:
+        sub_u = p_df.loc[m & (~p_df["matched"].astype(bool))]
+        if inc_unm and "unmatched_eeg" not in skip and not sub_u.empty:
             ukw = dict(s=22.0, fc=SURFACE, ec=col, lw=1.15, zorder=5.1)
             ax.scatter(sub_u["n_children_best"], sub_u["highest_auc"], **ukw)
 
@@ -104,14 +108,14 @@ def draw_cloud_panel(
         frac=1.0, random_state=int(panel_cfg["rng_seed"])
     )
     if not outside.empty:
-        cg: Mapping[str, str] = panel_cfg["cohort_groups"]
+        cg = [
+            (re.compile(str(pat)), resolve_color(str(col)))
+            for pat, col in panel_cfg["cohort_groups"].items()
+        ]
         c_list: list[str] = []
         for c_val in outside["cohort"]:
             cs = str(c_val)
-            matched_col = next(
-                (resolve_color(str(col)) for pfx, col in cg.items() if cs.startswith(pfx)),
-                None,
-            )
+            matched_col = next((col for rx, col in cg if rx.search(cs)), None)
             if matched_col is None:
                 raise ValueError(f"Unclassified cohort in cloud panel: {cs!r}.")
             c_list.append(matched_col)
