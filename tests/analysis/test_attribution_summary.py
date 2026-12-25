@@ -1,0 +1,108 @@
+"""Tests for split-half child disjointness, SFS-10 pick rates, and shared matched swaps."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+
+from eeg_adhd_epilepsy.analysis import attribution_summary as asum
+from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
+from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
+
+_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs/analyses/decoding/attribution.yaml"
+_BASE = {"cohort": "c1", "target": "t1", "kind": "descriptors", "matched": True, "variant": "base"}
+
+
+def _meta(scope: str, **cols) -> pd.DataFrame:
+    return pd.DataFrame({**_BASE, "scope": scope, **cols})
+
+
+def _matrix(scope: str, scores: list[np.ndarray], pairs: np.ndarray):
+    meta = _meta(
+        scope,
+        unit_name=("rel_beta", "abs_beta", "kurtosis"),
+        coverage_frac=1.0,
+        analysis_mode="descriptor",
+    )
+    y = np.tile([0, 1], len(pairs) // 2).astype(np.int8)
+    coords = {
+        "y": ("child", y),
+        "child_id": ("child", np.arange(len(pairs))),
+        dsum.MATCH_PAIR_COL: ("child", pairs),
+    }
+    return xr.DataArray(np.vstack(scores).astype(float), coords, ("analysis", "child")), meta
+
+
+@pytest.mark.unit
+def test_shared_swaps_and_split_half_disjointness(monkeypatch):
+    pairs, rng = np.repeat(np.arange(1, 7), 2), np.random.default_rng(7)
+    scores = [np.tile([b, 1.0 - b], 6) + rng.normal(0.0, 0.35, 12) for b in (0.2, 0.3, 0.4)]
+    config = load_yaml_config(_CONFIG_PATH)
+    config["scopes"], config["chance"]["n_shuffles"] = ["EC_baseline", "EO_baseline"], 10
+    config["split_half"] = {"n_splits": 4, "seed": 42}
+    pairs_eo = pairs.copy()
+    pairs_eo[0::2] = np.roll(pairs[0::2], 1)
+    matrices = {
+        "EC_baseline": _matrix("EC_baseline", scores, pairs),
+        "EO_baseline": _matrix("EO_baseline", scores, pairs_eo),
+    }
+    whole_flips = dsum.draw_matched_flips([m[0] for m in matrices.values()], n_shuffles=10)
+    slices = [
+        ({"unit_name": "rel_beta"}, "unit_name == 'rel_beta'", config["scopes"]),
+        ({"unit_name": "missing"}, "unit_name == 'missing'", config["scopes"]),
+        ({"unit_name": "single_scope"}, "unit_name == 'rel_beta'", ["EC_baseline"]),
+    ]
+    summary = asum.summarize_slices(matrices, slices, group_id="g1", config=config, flip_cache={})
+    assert [row["unit_name"] for row in summary] == ["rel_beta", "single_scope"]
+    assert summary[1]["best_scope"] == "EC_baseline"
+    sliced = {s: (matrices[s][0].isel(analysis=[0]), matrices[s][1].iloc[[0]]) for s in matrices}
+    ref = dsum.summarize_chance(
+        sliced, required_scopes=config["scopes"], matched_flips=whole_flips, **config["chance"]
+    )
+    assert np.isclose(summary[0]["highest_auc"], ref["highest_auc"])
+    assert np.isclose(summary[0]["chance_p95"], ref["chance_p95"])
+
+    seen, orig_auc = [], dsum.ranked_auc
+    monkeypatch.setattr(
+        dsum, "ranked_auc", lambda s, y: (seen.append(set(s[np.isfinite(s)])), orig_auc(s, y))[1]
+    )
+    split_half = asum.compute_split_half_spearman_rho(matrices, config=config)
+    assert set(split_half) == {"n_splits", "rho_median", "rho_p05", "rho_p95"}
+    assert not any((seen[i] | seen[i + 2]) & (seen[i + 1] | seen[i + 3]) for i in range(0, 16, 4))
+
+
+@pytest.mark.unit
+def test_sfs10_pick_rates(tmp_path):
+    run_dir = tmp_path / "decoding_base/c1_matched/descriptors_cfg-001"
+    (run_dir / "runs").mkdir(parents=True)
+    (run_dir / "_SUCCESS").write_text("")
+    (run_dir / "config_used.yaml").write_text("representation: recording\n")
+    (run_dir / "runs/sweep_runs.json").write_text("[]")
+    names = ["band_rel_beta_ch-T6", "complexity_lziv_complexity_ch-F7", "band_abs_beta_ch-T6"]
+    meta_js = [
+        json.dumps({"selected_features": m, "feature_names": names}) for m in ([1, 1, 0], [1, 0, 1])
+    ]
+    pd.DataFrame({"fit": "f1", "Model": "logreg", "Fold": [0, 1], "metadata": meta_js}).to_parquet(
+        run_dir / "folds.parquet"
+    )
+    fits_df = _meta(
+        "EC_baseline",
+        fit=["base__matched__c1__descriptors_cfg-001__f1"],
+        model="logreg",
+        representation="recording",
+        analysis_mode="flat",
+        selection_mode="sfs",
+        status="success",
+    )
+    group = {"group_id": "g1", "cohort": "c1", "target": "t1"}
+    cfg = {"variants": {"base": "decoding_base"}, "scopes": ["EC_baseline"]}
+    feat_df, elec_df = asum.summarize_sfs10_selections(fits_df, tmp_path, group=group, config=cfg)
+    feat_got = dict(zip(feat_df["unit_name"], feat_df["fold_presence_pct"], strict=True))
+    elec_got = dict(zip(elec_df["unit_name"], elec_df["fold_presence_pct"], strict=True))
+    assert feat_got == {"abs_beta": 50.0, "lziv_complexity": 50.0, "rel_beta": 100.0}
+    assert elec_got == {"F7": 50.0, "T6": 100.0}

@@ -1,0 +1,24 @@
+# Configuration for Table S13 (frequency-band & artefact-removal sensitivity, 2 row fragments).
+table_type: "feature_sensitivity_table"
+
+paths:
+  labels: "decoding_labels.yaml"
+  descriptors_yaml: "../descriptors.yaml"
+  descriptor_catalog_table: "descriptor_catalog_table.yaml"
+  sensitivity_summary: "derived/attribution/sensitivity_summary.parquet"
+
+outputs:
+  output_dir: "tables"
+  table_stem: "feature_sensitivity_table"
+
+fragments:
+  with_30hz:
+    - {label: "All children", cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl}
+    - {label: "Without autism", cohort: pooled_03_no_autism_total, target: med_adhd_vs_ctrl}
+    - {label: "With epilepsy", cohort: pooled_07_epilepsy_only_total, target: med_adhd_vs_ctrl}
+  without_30hz:
+    - {label: "Without epilepsy", cohort: pooled_02_no_epilepsy_total, target: med_adhd_vs_ctrl}
+    - {label: "Neither epilepsy nor autism", tex_label: 'Neither epilepsy\\nor autism', cohort: pooled_04_no_comorbidities_total, target: med_adhd_vs_ctrl}
+    - {label: "MPH", cohort: mph_01_all_subjects_total, target: med_adhd_vs_ctrl}
+    - {label: "LDX", cohort: lis_01_all_subjects_total, target: med_adhd_vs_ctrl}
+    - {label: "Unmedicated", cohort: unmed_01_all_subjects_total, target: unmed_adhd_vs_ctrl}
