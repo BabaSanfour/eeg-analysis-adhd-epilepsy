@@ -302,21 +302,22 @@ def build_cohort_aggregates(
     groups = {
         key: _summarize_subset(cdf.loc[mask], include_ec_eo=inc) for key, mask, inc in subsets
     }
-    is_med, is_non = cdf["group"] == "adhd_stimulant", cdf["group"] == "non_adhd"
-    sex_u = cdf["sex"].astype(str).str.strip().str.upper()
-    age_g = cdf["age_group"].astype(str).str.strip()
+    med_m, non_m = cdf["group"] == "adhd_stimulant", cdf["group"] == "non_adhd"
+    sex_vals = cdf["sex"].astype(str).str.strip().str.upper()
+    age_vals = cdf["age_group"].astype(str).str.strip()
+    c_masks = (("med_adhd", med_m), ("non_adhd", non_m))
     sex_strat = {
-        f"{p}_{s}": _summarize_subset(cdf.loc[m & (sex_u == c)], include_ec_eo=True)
-        for c, p in (("F", "girls"), ("M", "boys"))
-        for s, m in (("med_adhd", is_med), ("non_adhd", is_non))
+        f"{grp}_{coh}": _summarize_subset(cdf.loc[mask & (sex_vals == code)], include_ec_eo=True)
+        for code, grp in (("F", "girls"), ("M", "boys"))
+        for coh, mask in c_masks
     }
     age_strat = {
-        f"{p}_{s}": _summarize_subset(cdf.loc[m & (age_g == b)], include_ec_eo=True)
-        for b, p in (("5-8", "age_5_8"), ("9-12", "age_9_12"), ("13-18", "age_13_18"))
-        for s, m in (("med_adhd", is_med), ("non_adhd", is_non))
+        f"{grp}_{coh}": _summarize_subset(cdf.loc[mask & (age_vals == band)], include_ec_eo=True)
+        for band, grp in (("5-8", "age_5_8"), ("9-12", "age_9_12"), ("13-18", "age_13_18"))
+        for coh, mask in c_masks
     }
     na, nb, nr = int(cdf["is_analysed"].sum()), len(bids_by), len(raw_by)
-    totals = {
+    dataset_totals = {
         "raw_metadata_rows": len(raw_df),
         "raw_unique_children": nr,
         "clean_bids_rows": len(bids_df),
@@ -326,13 +327,9 @@ def build_cohort_aggregates(
         "analysed_children": na,
         "excluded_children": nr - na,
     }
+    out = dict(dataset_totals=dataset_totals, groups=groups)
     return normalize_cohort_aggregates(
-        {
-            "dataset_totals": totals,
-            "groups": groups,
-            "sex_stratified": sex_strat,
-            "age_stratified": age_strat,
-        }
+        out | dict(sex_stratified=sex_strat, age_stratified=age_strat)
     )
 
 

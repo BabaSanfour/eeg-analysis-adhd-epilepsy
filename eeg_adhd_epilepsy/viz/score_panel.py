@@ -120,49 +120,34 @@ def resolve_score_panel_entries(
         matched=chance_df["matched"].astype(bool),
         search_variant=chance_df["search_variant"].astype(str),
     )
-    if "tracks" in panel_cfg:
-        tracks, sub_col = list(panel_cfg["tracks"]), str(panel_cfg["subgroup_col"])
-        ch = ch.loc[ch["factor"].astype(str) == str(panel_cfg["factor"])]
-        g_cols = ["cohort", "target", "matched", "scope", "kind", "search_variant", sub_col]
-        grouped = {(*k[:-1], str(k[-1])): g for k, g in ch.groupby(g_cols, sort=False)}
-        dys = [(0.5 * (len(tracks) - 1) - i) * 0.28 for i in range(len(tracks))]
-        cells: dict[tuple[int, str], list[tuple[Any, ...]]] = {}
-        for r_i, spec in enumerate(rows):
-            coh, tgt = str(spec["cohort"]), str(spec["target"])
-            sv = str(spec["variant"]) if p_var is None else str(p_var)
-            for sc, _ in scopes:
-                base = (coh, tgt, True, sc, "descriptors", sv)
-                cells[(r_i, sc)] = [
-                    (
-                        dy_s,
-                        "matched_eeg",
-                        True,
-                        "descriptors",
-                        grouped[(*base, str(tr["subgroup"]))].iloc[0],
-                    )
-                    for dy_s, tr in zip(dys, tracks, strict=True)
-                ]
-        return scopes, cells
-    dy = 0.325 if panel_cfg["blocks"] else 0.24
-    s_all = (
-        (+dy, True, "descriptors", "matched_eeg"),
-        (0.00, False, "descriptors", "unmatched_eeg"),
-        (-dy, False, "metadata", "matching_variables_only"),
-    )
-    series_defs = s_all if panel_cfg["include_metadata"] else s_all[:2]
     g_cols = ["cohort", "target", "matched", "scope", "kind", "search_variant"]
+    if "tracks" in panel_cfg:
+        sub_col = str(panel_cfg["subgroup_col"])
+        ch = ch.loc[ch["factor"].astype(str) == str(panel_cfg["factor"])]
+        ch = ch.assign(**{sub_col: ch[sub_col].astype(str)})
+        g_cols.append(sub_col)
+        tag = (0.0, True, "descriptors", "matched_eeg")
+        series_defs = [(*tag, (str(tr["subgroup"]),)) for tr in panel_cfg["tracks"]]
+    else:
+        dy = 0.325 if panel_cfg["blocks"] else 0.24
+        s_all = (
+            (+dy, True, "descriptors", "matched_eeg", ()),
+            (0.00, False, "descriptors", "unmatched_eeg", ()),
+            (-dy, False, "metadata", "matching_variables_only", ()),
+        )
+        series_defs = list(s_all if panel_cfg["include_metadata"] else s_all[:2])
     grouped = {key: grp for key, grp in ch.groupby(g_cols, sort=False)}
-    cells = {}
+    cells: dict[tuple[int, str], list[tuple[Any, ...]]] = {}
     for r_i, spec in enumerate(rows):
         coh, tgt = str(spec["cohort"]), str(spec["target"])
         target_sv = str(spec["variant"]) if p_var is None else str(p_var)
         skip = set(spec["skip_series"]) if "skip_series" in spec else ()
         for sc, _ in scopes:
             found: list[tuple[Any, ...]] = []
-            for dy_s, is_mat, kind, s_name in series_defs:
+            for dy_s, is_mat, kind, s_name, extra in series_defs:
                 if s_name in skip:
                     continue
-                key = (coh, tgt, is_mat, sc, kind, target_sv)
+                key = (coh, tgt, is_mat, sc, kind, target_sv, *extra)
                 sub = grouped[key]
                 if len(sub) != 1:
                     raise ValueError(f"Expected 1 chance_summary row for {key}, found {len(sub)}.")
@@ -194,23 +179,21 @@ def _draw_header(
             ncol=int(panel_cfg["legend_ncol"]),
         )
     )
+    ch_key = str(panel_cfg["chance_legend_key"]) if "tracks" in panel_cfg else "chance_95"
+    chance_patch = mpatches.Patch(
+        fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=str(l_lbls[ch_key])
+    )
     if "tracks" in panel_cfg:
-        h_tr = [
-            mlines.Line2D(
-                [],
-                [],
-                **_style(
-                    "matched_eeg", resolve_color(str(tr["color"])), ms=ms, mew=_LEGEND_MATCHED_MEW
-                ),
-                label=str(tr["label"]),
-            )
+        mk = dict(ms=ms, mew=_LEGEND_MATCHED_MEW)
+        tr_handles = [
+            mlines.Line2D([], [], label=str(tr["label"]), **_style("matched_eeg", col, **mk))
             for tr in panel_cfg["tracks"]
+            for col in (resolve_color(str(tr["color"])),)
         ]
-        ax.add_artist(ax.legend(handles=h_tr, **leg_top))
-        ch_lbl = str(l_lbls[str(panel_cfg["chance_legend_key"])])
-        h_ch = [mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=ch_lbl)]
+        ax.add_artist(ax.legend(handles=tr_handles, **leg_top))
         ch_kw = leg_c | {k: leg_base[k] for k in ("handlelength", "handletextpad")}
-        ax.legend(handles=h_ch, loc="lower left", bbox_to_anchor=(title_x, 0.0), ncol=1, **ch_kw)
+        ch_kw |= dict(loc="lower left", bbox_to_anchor=(title_x, 0.0), ncol=1)
+        ax.legend(handles=[chance_patch], **ch_kw)
         return
     specs = [
         (
@@ -237,9 +220,7 @@ def _draw_header(
             )
         )
     handles: list[Any] = [mlines.Line2D([], [], **st, label=lbl) for st, lbl in specs]
-    handles.append(
-        mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=str(l_lbls["chance_95"]))
-    )
+    handles.append(chance_patch)
     ax.legend(handles=handles, labelspacing=0.20, **leg_top)
     for row_spec in panel_cfg["legend_group_rows"]:
         y_r = float(row_spec["y"])
@@ -338,9 +319,7 @@ def _draw_scope(
         mm_per_u = h_mm / max(1e-6, float(y_lim[1] - y_lim[0]))
         bar_h = float(panel_cfg["chance_bar_height_mm"]) / mm_per_u
         step = float(panel_cfg["track_pitch_mm"]) / mm_per_u
-        track_dys: list[float] | None = [
-            (0.5 * (len(tracks) - 1) - i) * step for i in range(len(tracks))
-        ]
+        track_dys = [(0.5 * (len(tracks) - 1) - i) * step for i in range(len(tracks))]
     else:
         bar_h, track_dys = 0.155 if has_blocks else 0.145, None
     for r_i, spec in enumerate(rows):

@@ -97,11 +97,8 @@ def _render_cohort_blocks(
             blocks[name].append(f"{sp['tex']} & " + " & ".join(cells[k][3] for k in bcols) + r" \\")
     sub_c = [x for k in col_keys for x in (f"{k}_n", f"{k}_pct")]
     cols = ["row_order", "section", "characteristic", "metric_type", *col_keys, *sub_c]
-    return (
-        pd.DataFrame(csv_rows, columns=cols),
-        {k: "\n".join(v) + "\n" for k, v in blocks.items()},
-        denoms,
-    )
+    tex_out = {k: "\n".join(v) + "\n" for k, v in blocks.items()}
+    return pd.DataFrame(csv_rows, columns=cols), tex_out, denoms
 
 
 def build_cohort_characteristics_table(
@@ -116,12 +113,11 @@ def build_cohort_characteristics_table(
     df, blocks, denoms = _render_cohort_blocks(
         config["rows"], groups, cs.ALL_GROUPS, {"analysed": _UPPER, "excluded": _LOWER}
     )
-    c_keys = (
-        ("n_analysed", "analysed"),
-        ("n_stimulant", "adhd_stimulant"),
-        ("n_excluded", "excluded"),
-    )
-    counts = {k: f"{denoms[g]:,}" for k, g in c_keys}
+    counts = {
+        "n_analysed": f"{denoms['analysed']:,}",
+        "n_stimulant": f"{denoms['adhd_stimulant']:,}",
+        "n_excluded": f"{denoms['excluded']:,}",
+    }
     hdrs = config["header_rows"]
     return df, {
         "analysed_header": str(hdrs["analysed"]).format(**counts).rstrip() + "\n",
@@ -136,12 +132,12 @@ def build_stratified_cohort_characteristics_table(
 ) -> tuple[pd.DataFrame, dict[str, str]]:
     """Build stratified cohort characteristics CSV and LaTeX fragments (e.g. by sex or age)."""
     groups = read_json(Path(config["paths"]["cohort_aggregates"]))[str(config["stratified_key"])]
-    col_keys = [str(k) for k in config["column_groups"]]
-    nulls = {str(f): {str(c) for c in cols} for f, cols in config["null_columns"].items()}
+    col_keys = [str(key) for key in config["column_groups"]]
+    nulls = {str(fld): set(map(str, cols)) for fld, cols in config["null_columns"].items()}
     df, blocks, denoms = _render_cohort_blocks(
         config["rows"], groups, col_keys, {"rows": col_keys}, null_columns=nulls
     )
-    counts = {f"n_{k}": f"{denoms[k]:,}" for k in col_keys}
+    counts = {f"n_{key}": f"{denoms[key]:,}" for key in col_keys}
     counts["n_total"] = f"{sum(denoms.values()):,}"
     for tk, ms in config["header_totals"].items():
         counts[str(tk)] = f"{sum(denoms[str(m)] for m in ms):,}"
@@ -207,29 +203,18 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
     )
 
     pb_w, n_ana = float(config["parbox_width_mm"]), len(anas)
-    show_sec_hdrs = bool(config["show_section_headers"])
-    show_cnt_grps = bool(config["show_count_groups_in_section_header"])
-    desc_wrap_w, desc_wrap_min = (
-        config["descriptor_wrap_width_mm"],
-        config["descriptor_wrap_min_len"],
-    )
+    win_tex_keys = ("winning_descriptors_kind", "winning_level_cleaning", "winning_model_tex")
+    desc_w, desc_min = config["descriptor_wrap_width_mm"], config["descriptor_wrap_min_len"]
     sub_space_pt = float(config["subgroup_addlinespace_pt"])
     sections, rows, lines = list(config["sections"]), [], []
 
     for sec_idx, sec in enumerate(sections, start=1):
         sec_title, cnt_grps = str(sec["title"]), str(sec["count_groups"])
         tgt, scopes, sec_groups = str(sec["target"]), [str(s) for s in sec["scopes"]], sec["groups"]
-        if show_sec_hdrs:
-            hdr_tail = (
-                r" \textit{(Group 1 / 2: " + tex_escape(cnt_grps) + r")}" if show_cnt_grps else ""
-            )
-            hdr = (
-                r"\multicolumn{12}{@{}l}{\textbf{"
-                + tex_escape(sec_title)
-                + r"}"
-                + hdr_tail
-                + r"} \\"
-            )
+        if config["show_section_headers"]:
+            show_cnt = bool(config["show_count_groups_in_section_header"])
+            tail = rf" \textit{{(Group 1 / 2: {tex_escape(cnt_grps)})}}" if show_cnt else ""
+            hdr = rf"\multicolumn{{12}}{{@{{}}l}}{{\textbf{{{tex_escape(sec_title)}}}{tail}}} \\"
             if sec_idx > 1:
                 lines.append(r"\addlinespace[1.4pt]")
             lines.extend([hdr, r"\addlinespace[1.1pt]"])
@@ -302,22 +287,13 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                     ba_c = format_interval(ba, blo, bhi, decimals=1) if np.isfinite(ba) else "--"
                     cl_c = f"{g1_c:.1f} / {g2_c:.1f}" if np.isfinite(ba) else "--"
                     t2 = ["--", "--"] if is_meta else [f"{c95:.3f}", f"{pv:.3f}"]
-                    if is_meta:
-                        t3 = ["--"] * 3
-                    else:
-                        d_txt = win["winning_descriptors_kind"]
-                        d_tex = tex_escape(d_txt)
-                        if desc_wrap_w is not None and len(d_txt) > int(desc_wrap_min):
-                            head, sep, tail = d_txt.rpartition(" (")
-                            body = f"{tex_escape(head)}\\\\({tex_escape(tail)}" if sep else d_tex
-                            d_tex = (
-                                f"\\parbox[t]{{{float(desc_wrap_w):.1f}mm}}{{\\raggedright {body}}}"
-                            )
-                        t3 = [
-                            d_tex,
-                            tex_escape(win["winning_level_cleaning"]),
-                            tex_escape(win["winning_model_tex"]),
-                        ]
+                    t3 = ["--"] * 3 if is_meta else [tex_escape(win[k]) for k in win_tex_keys]
+                    if not is_meta and desc_w is not None:
+                        desc_txt = win["winning_descriptors_kind"]
+                        if len(desc_txt) > int(desc_min):
+                            head, sep, tail = desc_txt.rpartition(" (")
+                            body = f"{tex_escape(head)}\\\\({tex_escape(tail)}" if sep else t3[0]
+                            t3[0] = f"\\parbox[t]{{{float(desc_w):.1f}mm}}{{\\raggedright {body}}}"
                     c_t = [sub_cell, ec, tex_escape(a_lbl), f"{n1} / {n2}", f"{auc:.3f}", *t2]
                     lines.append(" & ".join([*c_t, ba_c, cl_c, *t3]) + r" \\")
                     if len(scopes) > 1 and (i + 1) % n_ana == 0 and i < n_pg - 1:
