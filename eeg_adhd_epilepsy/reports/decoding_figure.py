@@ -13,6 +13,7 @@ import pandas as pd
 from coco_pipe.io import read_json, read_table
 from matplotlib.figure import Figure
 
+from eeg_adhd_epilepsy.analysis.descriptor_catalog import build_descriptor_catalog
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     extract_normalisation_table,
     extract_transfer_table,
@@ -31,11 +32,14 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     draw_cloud_legend,
     pub_style,
 )
+from eeg_adhd_epilepsy.viz.heatmap_panel import draw_heatmap_panel, prepare_heatmap_data
 from eeg_adhd_epilepsy.viz.score_panel import (
     draw_interval_panel,
+    draw_paired_panel,
     draw_score_panel,
     resolve_score_panel_entries,
 )
+from eeg_adhd_epilepsy.viz.topomap_panel import draw_topomap_panel, prepare_topomap_items
 from eeg_adhd_epilepsy.viz.utils import save_fig
 from eeg_adhd_epilepsy.viz.workflow_panel import draw_workflow_panel
 
@@ -48,7 +52,18 @@ _PANEL_TABLES = {
     "histograms": ("histogram_data",),
     "cloud": ("analysis_summaries", "chance_summary"),
     "interval": ("medication_contrast",),
+    "paired": ("sensitivity_summary",),
 }
+
+
+def _paired_frame(tables: Mapping[str, Any]) -> pd.DataFrame:
+    subset = tables["sensitivity_summary"].query("group_id == 'all'").reset_index(drop=True)
+    desc_map = dict(tables["descriptor_catalog"][["code_name", "plain_name"]].to_numpy())
+    labels = [
+        desc_map[u] if m == "descriptor" else f"Electrode {u}"
+        for m, u in zip(subset["analysis_mode"], subset["unit_name"], strict=True)
+    ]
+    return subset.assign(display_label=labels)
 
 
 def _interval_frame(pcfg: Mapping[str, Any], grid: Mapping[str, Any]) -> pd.DataFrame:
@@ -62,11 +77,21 @@ def _interval_frame(pcfg: Mapping[str, Any], grid: Mapping[str, Any]) -> pd.Data
 def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
     """Read each derived table required by ``config['panels']`` once via ``coco_pipe.io``."""
     panels, paths = config["panels"], config["paths"]
-    needed = {
-        str(p.get("table", n)) if p["type"] == "score" else n
-        for p in panels
-        for n in _PANEL_TABLES[str(p["type"])]
-    }
+    needed: set[str] = set()
+    for panel in panels:
+        ptype = str(panel["type"])
+        if "source" in panel:
+            needed.add(str(panel["source"]))
+        elif ptype == "score":
+            needed.add(str(panel.get("table", "chance_summary")))
+        elif ptype in _PANEL_TABLES:
+            needed.update(_PANEL_TABLES[ptype])
+        if ptype == "heatmap":
+            needed.add("unit_cross_scope_chance")
+        if panel.get("below_cmap") is not None:
+            needed.add("flat_sfs10_chance")
+    if "descriptors_yaml" in paths:
+        needed.add("descriptor_catalog")
     refs = config["outputs"]["reference_clouds"]
     cloud_items = [*(p for p in panels if p["type"] == "cloud"), *refs]
     if any(i["null_curve_key"] is not None for i in cloud_items):
@@ -74,6 +99,12 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
     labels = config["labels"]
     tables: dict[str, Any] = {}
     for name in sorted(needed):
+        if name == "descriptor_catalog":
+            catalog_cfg = load_yaml_config(Path(paths["descriptor_catalog_table"]))
+            tables[name] = build_descriptor_catalog(
+                Path(paths["descriptors_yaml"]), catalog_cfg=catalog_cfg, labels=labels
+            )
+            continue
         raw_path = paths[name]
         if isinstance(raw_path, list):
             frames = [read_table(Path(item), drop_all_empty=False) for item in raw_path]
@@ -108,6 +139,8 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
                     entry.update(scope_label=sc_l, matched_label=m_l, cell_label=f"{sc_l}, {m_l}")
                 h_out[str(k)] = entry
             tables[name] = h_out
+        else:
+            tables[name] = read_table(Path(raw_path), drop_all_empty=False)
     return tables
 
 
@@ -180,6 +213,12 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                 {"panel": pid, **ir.to_dict()}
                 for _, ir in _interval_frame(pcfg, tables["medication_contrast"]).iterrows()
             )
+        elif ptype == "paired":
+            rows.extend({"panel": pid, **row} for row in _paired_frame(tables).to_dict("records"))
+        elif ptype == "heatmap":
+            rows.extend({"panel": pid, **row} for row in prepare_heatmap_data(pcfg, tables)[1])
+        elif ptype == "topomap":
+            rows.extend({"panel": pid, **row} for row in prepare_topomap_items(pcfg, tables)[1])
         elif ptype == "histograms":
             h_map, src = tables["histogram_data"], str(paths["histogram_data"])
             for i, spec in enumerate(pcfg["groups"]):
@@ -275,6 +314,12 @@ def _draw_panel(
         draw_interval_panel(
             fig, gs[0, 0], pcfg, _interval_frame(pcfg, tables["medication_contrast"])
         )
+    elif ptype == "paired":
+        draw_paired_panel(fig, gs[0, 0], pcfg, _paired_frame(tables))
+    elif ptype == "heatmap":
+        draw_heatmap_panel(fig, gs[0, 0], pcfg, tables)
+    elif ptype == "topomap":
+        draw_topomap_panel(fig, gs[0, 0], pcfg, tables)
     elif ptype in ("score", "histograms", "cloud"):
         tx = (float(pcfg["title_left"]) - l_x) / max(1e-6, r_x - l_x)
         if ptype == "score":

@@ -15,21 +15,31 @@ from matplotlib.figure import Figure
 from matplotlib.gridspec import SubplotSpec
 from matplotlib.transforms import blended_transform_factory
 
+from eeg_adhd_epilepsy.utils.formatting import format_signed_diff
 from eeg_adhd_epilepsy.viz.decoding_style import (
+    COL_AUC_PURPLE,
     COL_DIVIDER,
     COL_GREY,
     COL_LIGHT_GREY,
+    COL_MID_GREY,
     COL_PALE_GREY,
     COL_SLATE,
     INK,
     INK_SEC,
     MM_PER_INCH,
     SURFACE,
+    add_blank_axes,
+    draw_bracket_labels,
     font_pt,
     resolve_color,
 )
 
-__all__ = ["draw_interval_panel", "draw_score_panel", "resolve_score_panel_entries"]
+__all__ = [
+    "draw_interval_panel",
+    "draw_paired_panel",
+    "draw_score_panel",
+    "resolve_score_panel_entries",
+]
 
 _MARKERS: dict[str, dict[str, Any]] = {
     "matched_eeg": {"marker": "o", "ls": "None", "ms": 3.9, "mew": 0.40},
@@ -60,13 +70,6 @@ _LEGEND_UNMATCHED_MEW = 0.85
 _TRANSFER_CHANCE_BAR_HEIGHT_MM = 1.333
 _TRANSFER_CHANCE_LEGEND_KEY = "chance_95_single_analysis"
 _Layout = tuple[list[float], tuple[float, float], list[tuple[Any, ...]], float, list[Any]]
-
-
-def _blank_ax(fig: Figure, spec: SubplotSpec, ylim: tuple[float, float] = (0.0, 1.0)) -> Axes:
-    ax = fig.add_subplot(spec)
-    ax.set(xlim=(0.0, 1.0), ylim=ylim, xticks=[], yticks=[])
-    ax.axis("off")
-    return ax
 
 
 def _col_header(ax: Axes, text: str, *, dy: float = 4.0, linespacing: float | None = 0.95) -> None:
@@ -298,7 +301,7 @@ def _draw_scope(
     wr, cw = list(panel_cfg["col_width_ratios"]), float(panel_cfg["col_wspace"])
     sub_c = gridspec.GridSpecFromSubplotSpec(1, 3, subplot_spec=subspec, width_ratios=wr, wspace=cw)
     ax_p = fig.add_subplot(sub_c[0, 0])
-    ax_a, ax_n = _blank_ax(fig, sub_c[0, 1], y_lim), _blank_ax(fig, sub_c[0, 2], y_lim)
+    ax_a, ax_n = add_blank_axes(fig, sub_c[0, 1], y_lim), add_blank_axes(fig, sub_c[0, 2], y_lim)
     hdr_kw = {**_HDR, "fontsize": font_pt("base")}
     tracks = list(panel_cfg["tracks"]) if "tracks" in panel_cfg else []
     if not has_blocks:
@@ -506,7 +509,7 @@ def draw_interval_panel(
     outer = gridspec.GridSpecFromSubplotSpec(
         3 if has_leg else 2, 1, subspec, height_ratios=list(panel_cfg["height_ratios"]), hspace=0.0
     )
-    ax_t = _blank_ax(fig, outer[0, 0])
+    ax_t = add_blank_axes(fig, outer[0, 0])
     t_kw = {"ha": "left", "va": "top", "clip_on": False, "fontsize": font_pt("title")}
     t_kw |= {"fontweight": "bold", "color": INK}
     if (tl := panel_cfg["title_linespacing"]) is not None:
@@ -522,7 +525,7 @@ def draw_interval_panel(
         }
         ax_t.text(0.0, float(panel_cfg["subtitle_y"]), str(sub), **skw)
     if has_leg:
-        ax_leg = _blank_ax(fig, outer[1, 0])
+        ax_leg = add_blank_axes(fig, outer[1, 0])
         lk = {"marker": "o", "ls": "-", "lw": 1.10, "ms": 3.4, "mec": SURFACE, "mew": 0.35}
         h_leg = [
             mlines.Line2D([], [], color=c, mfc=c, label=str(tr["legend_label"]), **lk)
@@ -551,8 +554,8 @@ def draw_interval_panel(
     pb, pt = (float(v) for v in panel_cfg["ylim_pad"])
     ylim = (yc[-1] - pb * row_w[-1], yc[0] + pt * row_w[0])
 
-    ax_lbl, ax_p = _blank_ax(fig, gs_b[0, 0], ylim), fig.add_subplot(gs_b[0, 1])
-    val_axes = [_blank_ax(fig, gs_b[0, 2 + k], ylim) for k in range(len(val_hdrs))]
+    ax_lbl, ax_p = add_blank_axes(fig, gs_b[0, 0], ylim), fig.add_subplot(gs_b[0, 1])
+    val_axes = [add_blank_axes(fig, gs_b[0, 2 + k], ylim) for k in range(len(val_hdrs))]
     for ax_v, hdr in zip(val_axes, val_hdrs, strict=True):
         _col_header(ax_v, str(hdr), dy=2.2, linespacing=None)
 
@@ -608,3 +611,94 @@ def draw_interval_panel(
         xl, fontsize=font_pt("base"), color=INK, labelpad=1.8, x=float(panel_cfg["xlabel_x"])
     )
     return ax_p
+
+
+_PAIRED_GROUP_LABELS = {"descriptor": "Feature\ntypes", "sensor": "Electrodes"}
+_PAIRED_MARKER_A = dict(marker="o", ls="None", ms=4.2, mfc=COL_AUC_PURPLE, mec=SURFACE, mew=0.45)
+_PAIRED_MARKER_B = dict(ls="None", mfc=SURFACE, mec=COL_AUC_PURPLE, mew=1.0)
+_PAIRED_BAR_KW = dict(left=0.50, color=COL_PALE_GREY, edgecolor="none", alpha=0.85, zorder=1.2)
+
+
+def draw_paired_panel(
+    fig: Figure, subspec: SubplotSpec, panel_cfg: Mapping[str, Any], data_df: pd.DataFrame
+) -> Axes:
+    """Draw a paired before/after AUC comparison panel with signed differences."""
+    outer = gridspec.GridSpecFromSubplotSpec(
+        3, 1, subspec, height_ratios=[8.6, 12.0, 40.5], hspace=0.0
+    )
+    title = str(panel_cfg["title"])
+    t_kw: dict[str, Any] = dict(
+        ha="left", va="top", clip_on=False, fontsize=font_pt("title"), fontweight="bold", color=INK
+    )
+    if "\n" in title:
+        t_kw["linespacing"] = 1.08
+    add_blank_axes(fig, outer[0, 0]).text(0.0, 0.98, title, **t_kw)
+
+    mb = panel_cfg["marker_b"]
+    marker_b = _PAIRED_MARKER_B | {"marker": str(mb["marker"]), "ms": float(mb["ms"])}
+    handles: list[Any] = [
+        mlines.Line2D([], [], **_PAIRED_MARKER_A, label=str(panel_cfg["label_a"])),
+        mlines.Line2D([], [], **marker_b, label=str(mb["label"])),
+    ]
+    if (chance_lbl := panel_cfg["chance_legend_label"]) is not None:
+        handles.append(
+            mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.4, label=str(chance_lbl))
+        )
+    leg_kw = _ILEG | {
+        "loc": "center left",
+        "bbox_to_anchor": (0, 0.5),
+        "ncol": len(handles),
+        "columnspacing": 1.0,
+    }
+    add_blank_axes(fig, outer[1, 0]).legend(handles=handles, fontsize=font_pt("legend"), **leg_kw)
+
+    show_labels, n_rows = bool(panel_cfg["show_labels"]), len(data_df)
+    plot_col, wratios = int(show_labels), list(panel_cfg["col_width_ratios"])
+    wspace = float(panel_cfg["col_wspace"])
+    gs_body = gridspec.GridSpecFromSubplotSpec(
+        1, plot_col + 2, outer[2, 0], width_ratios=wratios, wspace=wspace
+    )
+    row_ys, ylim = [float(n_rows - 1 - i) for i in range(n_rows)], (-0.55, float(n_rows - 1) + 0.55)
+    modes = data_df["analysis_mode"].astype(str).tolist()
+    ax_lbl = add_blank_axes(fig, gs_body[0, 0], ylim) if show_labels else None
+    ax_plot = fig.add_subplot(gs_body[0, plot_col])
+    ax_diff = add_blank_axes(fig, gs_body[0, plot_col + 1], ylim)
+    _col_header(ax_diff, str(panel_cfg["value_header"]), dy=2.2, linespacing=0.95)
+    ax_plot.set(facecolor=SURFACE, xlim=(0.495, 0.656), ylim=ylim)
+
+    col_a, col_b, col_diff = (str(panel_cfg[k]) for k in ("val_a_col", "val_b_col", "diff_col"))
+    base_fs = font_pt("base")
+    lbl_kw = dict(fontsize=base_fs, color=INK, ha="right", va="center", clip_on=False)
+    for idx, (_, row) in enumerate(data_df.iterrows()):
+        y = row_ys[idx]
+        if idx < n_rows - 1:
+            same = modes[idx] == modes[idx + 1]
+            color, lw = (COL_DIVIDER, 0.40) if same else (COL_LIGHT_GREY, 0.65)
+            ax_plot.axhline(y - 0.50, color=color, lw=lw, zorder=0.5)
+            ax_diff.axhline(y - 0.50, color=color, lw=lw, zorder=0.5)
+        if ax_lbl is not None:
+            ax_lbl.text(0.97, y, str(row["display_label"]), **lbl_kw)
+        chance_p95 = float(row["chance_p95"])
+        if np.isfinite(chance_p95) and chance_p95 > 0.50:
+            ax_plot.barh(y, chance_p95 - 0.50, 0.42, **_PAIRED_BAR_KW)
+        val_a, val_b, diff_val = float(row[col_a]), float(row[col_b]), float(row[col_diff])
+        ax_plot.plot([val_a, val_b], [y, y], color=COL_MID_GREY, lw=1.15, zorder=2.4)
+        ax_plot.plot(val_a, y, zorder=4.2, **_PAIRED_MARKER_A)
+        ax_plot.plot(val_b, y, zorder=4.5, **marker_b)
+        if np.isfinite(diff_val):
+            ax_diff.text(
+                0.29, y, format_signed_diff(diff_val), fontsize=base_fs, color=INK, va="center"
+            )
+    if ax_lbl is not None:
+        brackets = [
+            (t, min(ys), max(ys), INK)
+            for k, t in _PAIRED_GROUP_LABELS.items()
+            if (ys := [row_ys[i] for i, m in enumerate(modes) if m == k])
+        ]
+        draw_bracket_labels(ax_lbl, brackets, 0.36, 0.32, linespacing=0.86)
+
+    ticks = (0.50, 0.55, 0.60, 0.65)
+    _style_axis(ax_plot, ticks, [f"{t:.2f}" for t in ticks], 0.50, x_pad=1.6)
+    ax_plot.set_yticks([])
+    ax_plot.set_xlabel("Highest AUC per child", fontsize=base_fs, color=INK, labelpad=2.2, x=0.50)
+    return ax_plot

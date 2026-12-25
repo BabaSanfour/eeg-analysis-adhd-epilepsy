@@ -1,0 +1,93 @@
+# Configuration for Supplementary Figure S6: electrodes by eye state and bandwidth/artefact checks.
+paths:
+  labels: "decoding_labels.yaml"
+  descriptors_yaml: "../descriptors.yaml"
+  descriptor_catalog_table: "descriptor_catalog_table.yaml"
+  unit_by_scope_chance: "derived/attribution/unit_by_scope_chance.parquet"
+  sensitivity_summary: "derived/attribution/sensitivity_summary.parquet"
+
+figure:
+  width_mm: 170.0
+  height_mm: 144.5
+  pdf_dpi: 400
+  png_dpi: 300
+  min_font_pt: 7.0
+  fonts: {base: 7.0, tick: 7.0, legend: 7.0, label: 7.2, value: 7.2, subhead: 7.6, title: 8.5}
+  bottom_legend: null
+  cloud_legend: null
+
+outputs:
+  output_dir: "figures"
+  figure_stem: "feature_electrode_sensitivity"
+  numbers_csv: "figures/feature_electrode_sensitivity_numbers.csv"
+  numbers_format: "standard"
+  max_dropped_rows: 0
+  reference_clouds: []
+
+panels:
+  - id: "a"
+    type: "topomap"
+    source: "unit_by_scope_chance"
+    scopes: [EC_baseline, EO_baseline]
+    groups:
+      - {group_id: all, map_label: "All children", cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl}
+      - {group_id: no_autism, map_label: "Without\nautism", cohort: pooled_03_no_autism_total, target: med_adhd_vs_ctrl}
+      - {group_id: with_epilepsy, map_label: "With\nepilepsy", cohort: pooled_07_epilepsy_only_total, target: med_adhd_vs_ctrl}
+      - {group_id: no_epilepsy, map_label: "Without\nepilepsy", cohort: pooled_02_no_epilepsy_total, target: med_adhd_vs_ctrl}
+      - {group_id: neither, map_label: "Neither epilepsy\nnor autism", cohort: pooled_04_no_comorbidities_total, target: med_adhd_vs_ctrl}
+      - {group_id: mph, map_label: "MPH", cohort: mph_01_all_subjects_total, target: med_adhd_vs_ctrl}
+      - {group_id: ldx, map_label: "LDX", cohort: lis_01_all_subjects_total, target: med_adhd_vs_ctrl}
+      - {group_id: unmed, map_label: "Unmedicated", cohort: unmed_01_all_subjects_total, target: unmed_adhd_vs_ctrl}
+    title: "a   Electrodes by eye state"
+    title_x: 0.008824
+    title_y: 0.989619
+    box: [0.008824, 0.991177, 0.989620, 0.560554]
+    n_cols: 8
+    col_gap_mm: 2.2
+    divider_after: 4
+    row_gap_mm: 6.4
+    top_pad_mm: 13.3
+    row_labels: ["Eyes closed", "Eyes open"]
+    cmap: "auc_purple"
+    below_cmap: null
+    vlim: [0.50, 0.80]
+    value_fmt: "{:.2f}"
+    colorbar:
+      box: [0.105882, 0.544000, 0.141176, 0.013841]
+      tick_labels: ["0.50", "0.65", "0.80"]
+      label: "Highest AUC"
+      label_box_x: 0.008824
+      swatch: null
+    key:
+      box: [0.273529, 0.540000, 0.505882, 0.022145]
+      second_x: 0.44
+
+  - id: "b"
+    type: "paired"
+    title: "b   1\u201345 Hz against 1\u201330 Hz, all children"
+    box: [0.008824, 0.605882, 0.508651, 0.085813]
+    col_width_ratios: [41.5, 38.5, 20.0]
+    col_wspace: 0.03
+    show_labels: true
+    val_a_col: "auc_1_45"
+    val_b_col: "auc_1_30"
+    diff_col: "diff_1_30_minus_1_45"
+    value_header: "1\u201330 Hz\nminus\n1\u201345 Hz"
+    label_a: "1\u201345 Hz"
+    marker_b: {marker: "D", ms: 3.7, label: "1\u201330 Hz"}
+    chance_legend_label: "Chance (95%, pooled)"
+
+  - id: "c"
+    type: "paired"
+    title: "c   All windows against artefacts\nremoved, 1\u201345 Hz"
+    box: [0.635294, 0.988235, 0.508651, 0.085813]
+    col_width_ratios: [38.5, 20.0]
+    col_wspace: 0.04
+    show_labels: false
+    val_a_col: "auc_all_windows"
+    val_b_col: "auc_artefacts_removed"
+    diff_col: "diff_artefacts_minus_all_windows"
+    value_header: "Artefacts\nminus\nall"
+    label_a: "All windows"
+    marker_b: {marker: "s", ms: 3.9, label: "Artefacts removed"}
+    chance_legend_label: null
