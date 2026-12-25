@@ -496,12 +496,10 @@ def _render_s12_grid(
     units: Sequence[tuple[str, str, str]],
     mode: str,
     shared: Mapping[str, Any],
-    *,
-    with_header: bool = False,
 ) -> tuple[str, str | None, pd.DataFrame]:
     brk, padding = r"\\", [""] * (5 - len(groups))
     header_tex = None
-    if with_header:
+    if "header_lines" in groups[0]:
         header_cells = [r"\textbf{Feature type}"]
         for g in groups:
             n_pos = round(float(shared["positive_counts"].loc[(g["cohort"], g["target"])]))
@@ -538,10 +536,10 @@ def _table_s12_part2(
     cat = shared["catalog"]
     units = list(zip(cat["code_name"], cat["plain_name"], cat["family"], strict=True))
     tex_parts, csv_frames = {}, []
-    for spec in config["part2_parts"]:
-        key, hdr = str(spec["key"]), bool(spec["with_header"])
+    for spec in config["part2"]:
+        key = str(spec["key"])
         rows_tex, hdr_tex, frame = _render_s12_grid(
-            str(spec["id"]), config[f"{key}_groups"], units, "descriptor", shared, with_header=hdr
+            str(spec["id"]), spec["groups"], units, "descriptor", shared
         )
         tex_parts[key] = rows_tex
         if hdr_tex is not None:
@@ -653,23 +651,18 @@ def build_feature_sensitivity_table(
     config: Mapping[str, Any],
 ) -> tuple[pd.DataFrame, dict[str, str]]:
     """Build Table S13 CSV (80 rows) and two rows-only LaTeX fragments."""
-    paths, units = config["paths"], list(config["units"])
+    paths = config["paths"]
     desc_map = _load_catalog_maps(paths)["desc_map"]
     sens_df = read_table(Path(paths["sensitivity_summary"]), drop_all_empty=False)
     sens_index = sens_df.set_index(["cohort", "target", "analysis_mode", "unit_name"])
-    unit_modes = [str(u["analysis_mode"]) for u in units]
-    unit_names = [str(u["unit_name"]) for u in units]
-    unit_labels = [
-        desc_map[name] if mode == "descriptor" else f"Electrode {name}"
-        for mode, name in zip(unit_modes, unit_names, strict=True)
+    units = [
+        (str(mode), str(name))
+        for mode, name in sens_df[["analysis_mode", "unit_name"]].drop_duplicates().to_numpy()
     ]
+    unit_labels = [desc_map[n] if m == "descriptor" else f"Electrode {n}" for m, n in units]
     tex_parts, frames, group_order = {}, [], 0
     for fragment_key, groups in config["fragments"].items():
-        keys = [
-            (g["cohort"], g["target"], mode, name)
-            for g in groups
-            for mode, name in zip(unit_modes, unit_names, strict=True)
-        ]
+        keys = [(g["cohort"], g["target"], mode, name) for g in groups for mode, name in units]
         frag_df = sens_index.reindex(keys).reset_index()
         lines, offset = [], 0
         for group_idx, group in enumerate(groups):
@@ -690,7 +683,7 @@ def build_feature_sensitivity_table(
                 metrics.append(f"{p95:.3f}" if np.isfinite(p95) else "--")
                 end = r" \\" if unit_idx == len(units) - 1 else r" \\*"
                 lines.append(" & ".join([*lead, *metrics]) + end)
-                if unit_idx + 1 < len(units) and unit_modes[unit_idx + 1] != unit_modes[unit_idx]:
+                if unit_idx + 1 < len(units) and units[unit_idx + 1][0] != units[unit_idx][0]:
                     lines.append(r"\addlinespace[1.4pt]")
         tex_parts[fragment_key] = "\n".join(lines) + "\n"
         start_ord = group_order - len(groups) + 1

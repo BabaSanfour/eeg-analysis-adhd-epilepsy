@@ -61,7 +61,7 @@ def test_shared_swaps_and_split_half_disjointness(monkeypatch):
         ({"unit_name": "low_cov"}, low_mask, config["scopes"]),
         ({"unit_name": "single_scope"}, {"EC_baseline": rel_mask["EC_baseline"]}, ["EC_baseline"]),
     ]
-    summary = asum.summarize_slices(matrices, tasks, group_id="g1", config=config)
+    summary = asum.summarize_slices(matrices, tasks, group_id="g1", config=config, flip_cache={})
     assert [row["unit_name"] for row in summary] == ["rel_beta", "single_scope"]
     assert summary[1]["best_scope"] == "EC_baseline"
     sliced = {s: (matrices[s][0].isel(analysis=[0]), matrices[s][1].iloc[[0]]) for s in matrices}

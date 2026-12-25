@@ -45,11 +45,10 @@ def summarize_slices(
     *,
     group_id: str,
     config: Mapping[str, Any],
-    flip_cache: dict[tuple[str, ...], Any] | None = None,
+    flip_cache: dict[tuple[str, ...], Any],
 ) -> list[dict[str, Any]]:
     """Run ``summarize_chance`` over slices using whole-cohort matched flips."""
     chance_kwargs = dict(config["chance"])
-    flips_by_scope = {} if flip_cache is None else flip_cache
     cleaned_by_scope: dict[str, xr.DataArray] = {}
     valid_by_scope: dict[str, np.ndarray] = {}
     for scope, (scores, metadata) in matrices_by_scope.items():
@@ -64,21 +63,23 @@ def summarize_slices(
     n_shuffles, seed = int(chance_kwargs["n_shuffles"]), int(chance_kwargs["seed"])
     for tag, masks, scopes in tasks:
         scope_key = tuple(str(scope) for scope in scopes)
-        if scope_key not in flips_by_scope:
-            datasets = [cleaned_by_scope[s] for s in scope_key if s in cleaned_by_scope]
-            flips_by_scope[scope_key] = dsum.draw_matched_flips(
+        if scope_key not in flip_cache:
+            datasets = [cleaned_by_scope[s] for s in scope_key]
+            flip_cache[scope_key] = dsum.draw_matched_flips(
                 datasets, n_shuffles=n_shuffles, seed=seed
             )
-        valid_scopes = [s for s in scope_key if s in masks and np.any(masks[s] & valid_by_scope[s])]
+        valid_scopes = [s for s in scope_key if np.any(masks[s] & valid_by_scope[s])]
         if not valid_scopes:
             continue
         sliced = {}
         for scope in valid_scopes:
             scores, metadata = matrices_by_scope[scope]
             sliced[scope] = (scores.isel(analysis=masks[scope]), metadata.loc[masks[scope]])
-        flips = flips_by_scope[scope_key]
         chance = dsum.summarize_chance(
-            sliced, required_scopes=valid_scopes, matched_flips=flips, **chance_kwargs
+            sliced,
+            required_scopes=valid_scopes,
+            matched_flips=flip_cache[scope_key],
+            **chance_kwargs,
         )
         best_scope = chance.get("best_scope", chance["scope"])
         rows.append({**chance, "best_scope": best_scope, "group_id": group_id, **tag})
@@ -106,7 +107,9 @@ def summarize_sfs10_selections(
     for _, fit_row in fits_df[fits_df["scope"].isin(config["scopes"])].query(query).iterrows():
         variant, _, cohort_name, run_name, raw_fit = str(fit_row["fit"]).split("__", 4)
         run_dir = root / str(config["variants"][variant]) / f"{cohort_name}_matched" / run_name
-        result = sweeps.setdefault(run_dir, read_sweep(run_dir)).result(raw_fit)
+        if run_dir not in sweeps:
+            sweeps[run_dir] = read_sweep(run_dir)
+        result = sweeps[run_dir].result(raw_fit)
         selected_table = result.get_selected_features(str(fit_row["model"]))
         for _, fold_group in selected_table.groupby("Fold", sort=True):
             picked = fold_group.loc[fold_group["Selected"].astype(bool), "FeatureName"]
@@ -166,9 +169,8 @@ def compute_split_half_spearman_rho(
                 aucs = dsum.ranked_auc(scores_arr[:, mask], labels[mask])
                 np.maximum.at(half_max, unit_idx, np.where(np.isfinite(aucs), aucs, -np.inf))
         both = np.isfinite(max_first) & np.isfinite(max_second)
-        if int(both.sum()) >= 3:
-            rhos[split_idx] = float(spearmanr(max_first[both], max_second[both]).statistic)
-    q50, q05, q95 = (float(v) for v in np.percentile(rhos[np.isfinite(rhos)], [50, 5, 95]))
+        rhos[split_idx] = float(spearmanr(max_first[both], max_second[both]).statistic)
+    q50, q05, q95 = (float(v) for v in np.percentile(rhos, [50, 5, 95]))
     return {"n_splits": n_splits, "rho_median": q50, "rho_p05": q05, "rho_p95": q95}
 
 
@@ -183,8 +185,7 @@ def summarize_sensitivity(
     sens_cfg = config["sensitivity"]
     scope, group_id = str(sens_cfg["scope"]), str(group["group_id"])
     scores, metadata = matrices_by_scope[scope]
-    finite_rows = np.any(np.isfinite(scores.to_numpy()), axis=1)
-    cleaned, kept_meta, _ = _clean_matched(scores, metadata, config["chance"], finite_rows)
+    cleaned, kept_meta, cov_mask = _clean_matched(scores, metadata, config["chance"])
     scores_arr, labels = cleaned.to_numpy(), np.asarray(cleaned.coords["y"], dtype=np.int8)
     observed_aucs = dsum._matrix_aucs(scores_arr, labels)
     finite_aucs = np.isfinite(observed_aucs)
@@ -193,16 +194,17 @@ def summarize_sensitivity(
         suffix: kept_meta["variant"].astype(str).isin(variants).to_numpy(dtype=bool)
         for suffix, variants in sens_cfg["variants"].items()
     }
-    mode_col, name_col = kept_meta["analysis_mode"].astype(str), kept_meta["unit_name"].astype(str)
+    mode_col, name_col = metadata["analysis_mode"].astype(str), metadata["unit_name"].astype(str)
     units_and_masks, tasks = [], []
     for unit in sens_cfg["units"]:
         mode, unit_name = str(unit["analysis_mode"]), str(unit["unit_name"])
-        mask = ((mode_col == mode) & (name_col == unit_name)).to_numpy(dtype=bool)
-        units_and_masks.append((mode, unit_name, mask))
-        tasks.append(({"analysis_mode": mode, "unit_name": unit_name}, {scope: mask}, (scope,)))
-    pooled_map = {scope: (cleaned, kept_meta)}
+        full_mask = ((mode_col == mode) & (name_col == unit_name)).to_numpy(dtype=bool)
+        units_and_masks.append((mode, unit_name, full_mask[cov_mask]))
+        tasks.append(
+            ({"analysis_mode": mode, "unit_name": unit_name}, {scope: full_mask}, (scope,))
+        )
     pooled = summarize_slices(
-        pooled_map, tasks, group_id=group_id, config=config, flip_cache=flip_cache
+        matrices_by_scope, tasks, group_id=group_id, config=config, flip_cache=flip_cache
     )
     chance_map = {(r["analysis_mode"], r["unit_name"]): float(r["chance_p95"]) for r in pooled}
     cohort, target = str(group["cohort"]), str(group["target"])
@@ -289,6 +291,7 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
         equal_tasks = []
         for scope, metadata in meta_by_scope.items():
             modes = metadata["analysis_mode"].astype(str)
+            # Descriptor rows leave subfamily NaN; map from catalog.
             sub_col = metadata["subfamily"].fillna(
                 metadata["unit_name"].map(descriptor_to_subfamily)
             )
@@ -352,18 +355,23 @@ def build_attribution_outputs(
     tables["sfs10_electrode_freq"] = pd.concat([pair[1] for pair in sfs_pairs], ignore_index=True)
 
     desc_df = tables["unit_cross_scope_chance"].query("analysis_mode == 'descriptor'")
-    pivoted = desc_df.pivot(index="unit_name", columns="group_id", values="highest_auc")
-    valid_mask = pivoted.notna().astype(int)
-    corr, counts = pivoted.corr(method="spearman", min_periods=3), valid_mask.T @ valid_mask
+    corr = desc_df.pivot(index="unit_name", columns="group_id", values="highest_auc").corr(
+        method="spearman"
+    )
     spearman_rows = []
     for matrix_set, group_ids in config["spearman_matrix_sets"].items():
         for row_idx in range(1, len(group_ids)):
             for col_idx in range(row_idx):
                 g1, g2 = group_ids[row_idx], group_ids[col_idx]
-                row = (str(matrix_set), g1, g2, float(corr.loc[g1, g2]), int(counts.loc[g1, g2]))
-                spearman_rows.append(row)
-    cols = ["matrix_set", "group_1", "group_2", "spearman_rho", "n_units"]
-    tables["spearman_rho"] = pd.DataFrame(spearman_rows, columns=cols)
+                spearman_rows.append(
+                    {
+                        "matrix_set": str(matrix_set),
+                        "group_1": g1,
+                        "group_2": g2,
+                        "spearman_rho": float(corr.loc[g1, g2]),
+                    }
+                )
+    tables["spearman_rho"] = pd.DataFrame(spearman_rows)
     out_dir = Path(output_dir).expanduser().resolve()
     written = {n: write_table(df, out_dir / f"{n}.parquet") for n, df in tables.items()}
     split_half = next(res["split_half"] for res in group_results if "split_half" in res)

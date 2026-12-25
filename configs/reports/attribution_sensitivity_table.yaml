@@ -11,18 +11,6 @@ outputs:
   output_dir: "tables"
   table_stem: "feature_sensitivity_table"
 
-units:
-  - {analysis_mode: descriptor, unit_name: lziv_complexity}
-  - {analysis_mode: descriptor, unit_name: agg_ratio_theta_beta}
-  - {analysis_mode: descriptor, unit_name: rel_beta}
-  - {analysis_mode: descriptor, unit_name: log_abs_gamma}
-  - {analysis_mode: descriptor, unit_name: peak_count}
-  - {analysis_mode: descriptor, unit_name: abs_beta}
-  - {analysis_mode: sensor, unit_name: T6}
-  - {analysis_mode: sensor, unit_name: T5}
-  - {analysis_mode: sensor, unit_name: F7}
-  - {analysis_mode: sensor, unit_name: F8}
-
 fragments:
   with_30hz:
     - {label: "All children", cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl}
