@@ -29,7 +29,7 @@ def test_subgroup_transfer_longitudinal_aucs_and_diffs():
     wmeta = {**dict(zip(wkeys.split(), wvals.split(), strict=True)), "matched": True}
     cfg = {"n_shuffles": 20, "n_perm": 20, "seed": 0, "max_dropped_pairs": 0}
     sc_l, df_l = [], []
-    for col, strata in (("sex", ["F", "M"]), ("age_group", ["5-8", "9-12"])):
+    for col, strata in (("sex", ["girls", "boys"]), ("age_group", ["5-8", "9-12"])):
         pairs = st.build_complete_pairs(pred_df, by_child, col, wmeta["target"])
         sc = st.score_subgroup_transfer(pairs, {"column": col, "strata": strata}, wmeta, cfg)
         sc_l.append(sc)
@@ -37,6 +37,8 @@ def test_subgroup_transfer_longitudinal_aucs_and_diffs():
     sc, df = pd.concat(sc_l, ignore_index=True), pd.concat(df_l, ignore_index=True)
     ids = {"participant_id", "patient_group_id", "subject", "child_id", "match_pair"}
     assert not (ids & (set(sc) | set(df))) and sc["n_cross_stratum_pairs"].eq(0).all()
+    assert sc["subgroup"].tolist() == ["girls", "boys", "5-8", "9-12"]
     assert sc["highest_auc"].tolist() == pytest.approx([0.8125, 0.625, 1.0, 0.4375])
     assert df["diff_obs"].tolist() == pytest.approx([0.1875, 0.5625])
-    assert sc["p_highest"].between(0, 1).all() and df["p_two_sided_plus1"].between(0, 1).all()
+    assert df["p_two_sided_plus1"].tolist() == pytest.approx([10 / 21, 3 / 21])
+    assert sc["p_highest"].between(0, 1).all()

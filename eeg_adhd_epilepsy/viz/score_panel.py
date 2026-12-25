@@ -57,6 +57,8 @@ _ILEG: dict[str, Any] = (
 _LEGEND_MARKER_COLOR = INK
 _LEGEND_MATCHED_MEW = 0.35
 _LEGEND_UNMATCHED_MEW = 0.85
+_TRANSFER_CHANCE_BAR_HEIGHT_MM = 1.333
+_TRANSFER_CHANCE_LEGEND_KEY = "chance_95_single_analysis"
 _Layout = tuple[list[float], tuple[float, float], list[tuple[Any, ...]], float, list[Any]]
 
 
@@ -178,7 +180,7 @@ def _draw_header(
             ncol=int(panel_cfg["legend_ncol"]),
         )
     )
-    ch_key = str(panel_cfg["chance_legend_key"]) if "tracks" in panel_cfg else "chance_95"
+    ch_key = _TRANSFER_CHANCE_LEGEND_KEY if "tracks" in panel_cfg else "chance_95"
     chance_patch = mpatches.Patch(
         fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=str(l_lbls[ch_key])
     )
@@ -316,7 +318,7 @@ def _draw_scope(
     if tracks:
         h_mm = float(subspec.get_position(fig).height) * float(fig.get_figheight()) * MM_PER_INCH
         mm_per_u = h_mm / max(1e-6, float(y_lim[1] - y_lim[0]))
-        bar_h = float(panel_cfg["chance_bar_height_mm"]) / mm_per_u
+        bar_h = _TRANSFER_CHANCE_BAR_HEIGHT_MM / mm_per_u
         step = float(panel_cfg["track_pitch_mm"]) / mm_per_u
         track_dys = [(0.5 * (len(tracks) - 1) - i) * step for i in range(len(tracks))]
     else:

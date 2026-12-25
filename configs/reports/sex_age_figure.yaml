@@ -67,7 +67,6 @@ _transfer_sa: &transfer_sa
   legend_handlelength: 1.00
   legend_handletextpad: 0.34
   legend_columnspacing: 0.95
-  chance_legend_key: "chance_95_single_analysis"
   col_width_ratios: [29.0, 16.5, 19.0]
   col_wspace: 0.05
   scope_wspace: 0.11
@@ -124,10 +123,9 @@ panels:
     title_left: 0.020
     legend_ncol: 2
     track_pitch_mm: 3.20
-    chance_bar_height_mm: 1.333
     tracks:
-      - {subgroup: "F", label: "Girls", color: "girls"}
-      - {subgroup: "M", label: "Boys", color: "boys"}
+      - {subgroup: "girls", label: "Girls", color: "girls"}
+      - {subgroup: "boys", label: "Boys", color: "boys"}
 
   - <<: *score_sa
     id: "c"
@@ -160,7 +158,6 @@ panels:
     title_left: 0.514
     legend_ncol: 3
     track_pitch_mm: 2.666
-    chance_bar_height_mm: 1.333
     tracks:
       - {subgroup: "5-8", label: "5\u20138 years", color: "age_5_8"}
       - {subgroup: "9-12", label: "9\u201312 years", color: "age_9_12"}

@@ -15,6 +15,6 @@ cohorts:
 
 factors:
   - column: sex
-    strata: ["F", "M"]
+    strata: ["girls", "boys"]
   - column: age_group
     strata: ["5-8", "9-12", "13-18"]
