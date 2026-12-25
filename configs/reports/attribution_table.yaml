@@ -1,0 +1,88 @@
+# Configuration for Table S12 (feature & electrode attribution, 11 rows-only LaTeX fragments).
+table_type: "feature_attribution_table"
+
+paths:
+  labels: "decoding_labels.yaml"
+  descriptors_yaml: "../descriptors.yaml"
+  descriptor_catalog_table: "descriptor_catalog_table.yaml"
+  chance_summary: "derived/medication_cross_scope_chance.parquet"
+  analysis_kind_chance: "derived/attribution/analysis_kind_chance.parquet"
+  equal_footing_chance: "derived/attribution/equal_footing_chance.parquet"
+  unit_cross_scope_chance: "derived/attribution/unit_cross_scope_chance.parquet"
+  flat_sfs10_chance: "derived/attribution/flat_sfs10_chance.parquet"
+  sfs10_feature_freq: "derived/attribution/sfs10_feature_freq.parquet"
+  sfs10_electrode_freq: "derived/attribution/sfs10_electrode_freq.parquet"
+
+outputs:
+  output_dir: "tables"
+  table_stem: "feature_attribution_table"
+
+part1_kinds:
+  - {key: all_features_flat, label: "All features"}
+  - {key: one_feature_group, label: "One feature group"}
+  - {key: one_feature_type, label: "One feature type"}
+  - {key: one_electrode, label: "One electrode"}
+  - {key: automatic_selection, label: "Automatic selection"}
+
+part1_groups:
+  - {label: "All children", cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl}
+  - {label: "Without autism", cohort: pooled_03_no_autism_total, target: med_adhd_vs_ctrl}
+  - {label: "With epilepsy", cohort: pooled_07_epilepsy_only_total, target: med_adhd_vs_ctrl}
+  - {label: "Without epilepsy", cohort: pooled_02_no_epilepsy_total, target: med_adhd_vs_ctrl}
+  - {label: "Neither epilepsy nor autism", tex_label: 'Neither epilepsy\\nor autism', cohort: pooled_04_no_comorbidities_total, target: med_adhd_vs_ctrl}
+
+part1b_scopes: [EC_baseline, EO_baseline, pooled]
+part1b_sets:
+  - {key: spectral, label: "Spectral (band power + aperiodic/peaks)"}
+  - {key: complexity, label: "Complexity (entropy, fractal, dynamics)"}
+  - {key: all_features, label: "All features combined"}
+
+part2_parts:
+  - {key: part2a, id: part2a_comorbidity, with_header: false}
+  - {key: part2b, id: part2b_medication, with_header: false}
+  - {key: part2c, id: part2c_sex_age, with_header: false}
+  - {key: part2d, id: part2d_med_comorb_mph_unmed, with_header: true}
+  - {key: part2e, id: part2e_med_comorb_ldx, with_header: true}
+
+part2a_groups: &comorbidity_groups
+  - {label: "All children", cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl}
+  - {label: "Without autism", cohort: pooled_03_no_autism_total, target: med_adhd_vs_ctrl}
+  - {label: "With epilepsy", cohort: pooled_07_epilepsy_only_total, target: med_adhd_vs_ctrl}
+  - {label: "Without epilepsy", cohort: pooled_02_no_epilepsy_total, target: med_adhd_vs_ctrl}
+  - {label: "Neither epilepsy nor autism", cohort: pooled_04_no_comorbidities_total, target: med_adhd_vs_ctrl}
+
+part2b_groups:
+  - {label: "MPH", cohort: mph_01_all_subjects_total, target: med_adhd_vs_ctrl}
+  - {label: "LDX", cohort: lis_01_all_subjects_total, target: med_adhd_vs_ctrl}
+  - {label: "Unmedicated", cohort: unmed_01_all_subjects_total, target: unmed_adhd_vs_ctrl}
+  - {label: "MPH / LDX", cohort: mphldx_01_all_subjects_total, target: ldx_vs_mph}
+  - {label: "Medicated / unmedicated", cohort: medunmed_01_all_subjects_total, target: med_vs_unmed_adhd}
+
+part2c_groups:
+  - {label: "Girls", cohort: pooled_01_all_subjects_female, target: med_adhd_vs_ctrl}
+  - {label: "Boys", cohort: pooled_01_all_subjects_male, target: med_adhd_vs_ctrl}
+  - {label: "5\u20138 yr", cohort: pooled_01_all_subjects_age_5-8, target: med_adhd_vs_ctrl}
+  - {label: "9\u201312 yr", cohort: pooled_01_all_subjects_age_9-12, target: med_adhd_vs_ctrl}
+  - {label: "13\u201318 yr", cohort: pooled_01_all_subjects_age_13-18, target: med_adhd_vs_ctrl}
+
+part2d_groups:
+  - {label: "MPH, Without autism", header_lines: ['\textbf{MPH,}', '\textbf{Without autism}'], cohort: mph_03_no_autism_total, target: med_adhd_vs_ctrl}
+  - {label: "MPH, Without epilepsy", header_lines: ['\textbf{MPH,}', '\textbf{Without epilepsy}'], cohort: mph_02_no_epilepsy_total, target: med_adhd_vs_ctrl}
+  - {label: "MPH, Neither epilepsy nor autism", header_lines: ['\textbf{MPH, Neither}', '\textbf{epilepsy nor autism}'], cohort: mph_04_no_comorbidities_total, target: med_adhd_vs_ctrl}
+  - {label: "Unmedicated, Without autism", header_lines: ['\textbf{Unmedicated,}', '\textbf{Without autism}'], cohort: unmed_03_no_autism_total, target: unmed_adhd_vs_ctrl}
+
+part2e_groups:
+  - {label: "LDX, Without autism", header_lines: ['\textbf{LDX,}', '\textbf{Without autism}'], cohort: lis_03_no_autism_total, target: med_adhd_vs_ctrl}
+  - {label: "LDX, Without epilepsy", header_lines: ['\textbf{LDX,}', '\textbf{Without epilepsy}'], cohort: lis_02_no_epilepsy_total, target: med_adhd_vs_ctrl}
+  - {label: "LDX, Neither epilepsy nor autism", header_lines: ['\textbf{LDX, Neither}', '\textbf{epilepsy nor autism}'], cohort: lis_04_no_comorbidities_total, target: med_adhd_vs_ctrl}
+
+part3_groups: *comorbidity_groups
+
+part4_groups:
+  - {group_id: girls, label: "Girls", cohort: pooled_01_all_subjects_female, target: med_adhd_vs_ctrl}
+  - {group_id: boys, label: "Boys", cohort: pooled_01_all_subjects_male, target: med_adhd_vs_ctrl}
+  - {group_id: age_5_8, label: "5\u20138 years", cohort: pooled_01_all_subjects_age_5-8, target: med_adhd_vs_ctrl}
+  - {group_id: age_9_12, label: "9\u201312 years", cohort: pooled_01_all_subjects_age_9-12, target: med_adhd_vs_ctrl}
+  - {group_id: age_13_18, label: "13\u201318 years", cohort: pooled_01_all_subjects_age_13-18, target: med_adhd_vs_ctrl}
+  - {group_id: mph_ldx, label: "MPH / LDX", cohort: mphldx_01_all_subjects_total, target: ldx_vs_mph}
+  - {group_id: med_unmed, label: "Medicated / unmedicated", cohort: medunmed_01_all_subjects_total, target: med_vs_unmed_adhd}

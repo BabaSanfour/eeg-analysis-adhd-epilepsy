@@ -70,6 +70,7 @@ eeg-align-subject-embeddings = "eeg_adhd_epilepsy.analysis.align_subject_embeddi
 eeg-cohort-summary = "eeg_adhd_epilepsy.analysis.cohort_summary:cli"
 eeg-decoding-extract = "eeg_adhd_epilepsy.analysis.decoding_extract:cli"
 eeg-decoding-summary = "eeg_adhd_epilepsy.analysis.decoding_summary:cli"
+eeg-attribution-summary = "eeg_adhd_epilepsy.analysis.attribution_summary:cli"
 eeg-decoding-figure = "eeg_adhd_epilepsy.reports.decoding_figure:cli"
 eeg-decoding-table = "eeg_adhd_epilepsy.reports.decoding_tables:cli"
 

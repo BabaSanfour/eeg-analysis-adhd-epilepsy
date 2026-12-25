@@ -1,0 +1,88 @@
+# Configuration for feature-type, electrode, SFS-10, Spearman, and sensitivity attribution summaries.
+# Consumed by: eeg-attribution-summary --config configs/analyses/decoding/attribution.yaml ...
+
+labels: "../../reports/decoding_labels.yaml"
+descriptors_yaml: "../../descriptors.yaml"
+descriptor_catalog_table: "../../reports/descriptor_catalog_table.yaml"
+
+scopes: [EC_baseline, EO_baseline, pooled]
+scoped_sensor_scopes: [EC_baseline, EO_baseline]
+
+chance:
+  coverage_fraction: 0.80
+  n_shuffles: 1000
+  ba_n_bootstrap: 0
+  seed: 0
+  max_dropped_rows: 0
+  max_dropped_pairs: 1
+  require_balanced_labels: true
+
+variants:
+  base: decoding_base
+  baserejected: decoding_baserejected
+  base_30hz: decoding_base_30hz
+  baserejected_30hz: decoding_baserejected_30hz
+
+# All 22 matched cohorts behind Figure 4, Supplementary Figures S5-S6, and Tables S12-S13.
+# Every group runs unit_cross_scope_chance; ``parts`` lists additional outputs for each group.
+groups:
+  # Five matched comorbidity groups
+  - {group_id: all, cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl, parts: [kinds, equal_footing, sfs10, by_scope, sensitivity, split_half]}
+  - {group_id: no_autism, cohort: pooled_03_no_autism_total, target: med_adhd_vs_ctrl, parts: [kinds, sfs10, by_scope, sensitivity]}
+  - {group_id: with_epilepsy, cohort: pooled_07_epilepsy_only_total, target: med_adhd_vs_ctrl, parts: [kinds, sfs10, by_scope, sensitivity]}
+  - {group_id: no_epilepsy, cohort: pooled_02_no_epilepsy_total, target: med_adhd_vs_ctrl, parts: [kinds, sfs10, by_scope, sensitivity]}
+  - {group_id: neither, cohort: pooled_04_no_comorbidities_total, target: med_adhd_vs_ctrl, parts: [kinds, sfs10, by_scope, sensitivity]}
+
+  # Three Fig 4 / Table S13 medication groups
+  - {group_id: mph, cohort: mph_01_all_subjects_total, target: med_adhd_vs_ctrl, parts: [sfs10, by_scope, sensitivity]}
+  - {group_id: ldx, cohort: lis_01_all_subjects_total, target: med_adhd_vs_ctrl, parts: [sfs10, by_scope, sensitivity]}
+  - {group_id: unmed, cohort: unmed_01_all_subjects_total, target: unmed_adhd_vs_ctrl, parts: [sfs10, by_scope, sensitivity]}
+
+  # Seven Supplementary Figure S5 / Table S12 Part 2b-2c & Part 4 subgroups
+  - {group_id: girls, cohort: pooled_01_all_subjects_female, target: med_adhd_vs_ctrl, parts: [sfs10]}
+  - {group_id: boys, cohort: pooled_01_all_subjects_male, target: med_adhd_vs_ctrl, parts: [sfs10]}
+  - {group_id: age_5_8, cohort: pooled_01_all_subjects_age_5-8, target: med_adhd_vs_ctrl, parts: [sfs10]}
+  - {group_id: age_9_12, cohort: pooled_01_all_subjects_age_9-12, target: med_adhd_vs_ctrl, parts: [sfs10]}
+  - {group_id: age_13_18, cohort: pooled_01_all_subjects_age_13-18, target: med_adhd_vs_ctrl, parts: [sfs10]}
+  - {group_id: mph_ldx, cohort: mphldx_01_all_subjects_total, target: ldx_vs_mph, parts: [sfs10]}
+  - {group_id: med_unmed, cohort: medunmed_01_all_subjects_total, target: med_vs_unmed_adhd, parts: [sfs10]}
+
+  # Seven medication-within-comorbidity cohorts (Table S12 Parts 2d & 2e)
+  - {group_id: mph_no_autism, cohort: mph_03_no_autism_total, target: med_adhd_vs_ctrl, parts: []}
+  - {group_id: mph_no_epilepsy, cohort: mph_02_no_epilepsy_total, target: med_adhd_vs_ctrl, parts: []}
+  - {group_id: mph_neither, cohort: mph_04_no_comorbidities_total, target: med_adhd_vs_ctrl, parts: []}
+  - {group_id: unmed_no_autism, cohort: unmed_03_no_autism_total, target: unmed_adhd_vs_ctrl, parts: []}
+  - {group_id: ldx_no_autism, cohort: lis_03_no_autism_total, target: med_adhd_vs_ctrl, parts: []}
+  - {group_id: ldx_no_epilepsy, cohort: lis_02_no_epilepsy_total, target: med_adhd_vs_ctrl, parts: []}
+  - {group_id: ldx_neither, cohort: lis_04_no_comorbidities_total, target: med_adhd_vs_ctrl, parts: []}
+
+equal_footing_subfamilies:
+  spectral: [log_abs, rel, abs, ratio, aperiodic, peaks, fit_quality]
+  complexity: [entropy, fractal_complexity, signal_dynamics]
+
+spearman_matrix_sets:
+  fig4_8x8: [all, no_autism, with_epilepsy, no_epilepsy, neither, mph, ldx, unmed]
+  s5_7x7: [girls, boys, age_5_8, age_9_12, age_13_18, mph_ldx, med_unmed]
+
+sensitivity:
+  scope: pooled
+  variants:
+    "1_45": [base, baserejected]
+    "1_30": [base_30hz, baserejected_30hz]
+    all_windows: [base]
+    artefacts_removed: [baserejected]
+  units:
+    - {analysis_mode: descriptor, unit_name: lziv_complexity}
+    - {analysis_mode: descriptor, unit_name: agg_ratio_theta_beta}
+    - {analysis_mode: descriptor, unit_name: rel_beta}
+    - {analysis_mode: descriptor, unit_name: log_abs_gamma}
+    - {analysis_mode: descriptor, unit_name: peak_count}
+    - {analysis_mode: descriptor, unit_name: abs_beta}
+    - {analysis_mode: sensor, unit_name: T6}
+    - {analysis_mode: sensor, unit_name: T5}
+    - {analysis_mode: sensor, unit_name: F7}
+    - {analysis_mode: sensor, unit_name: F8}
+
+split_half:
+  n_splits: 1000
+  seed: 20261217

@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
 __all__ = [
+    "CHANNELS_19",
     "COL_ADHD",
     "COL_BETWEEN_CURVES",
     "COL_CHANCE_CURVE",
@@ -48,6 +49,7 @@ COL_SLATE, COL_GREY, COL_MID_GREY = "#4B5563", "#6B7280", "#8C9099"
 COL_LIGHT_GREY, COL_CLOUD_INSIDE, COL_BETWEEN_CURVES = "#9CA3AF", "#C8CCD2", "#B8BDC5"
 COL_PALE_SLATE = "#CBD5E1"
 COL_PALE_GREY, COL_HIST_NEG, COL_DIVIDER = "#D1D5DB", "#D5D8DD", "#E5E7EB"
+CHANNELS_19 = tuple("Fp1 Fp2 F7 F3 Fz F4 F8 T3 C3 Cz C4 T4 T5 P3 Pz P4 T6 O1 O2".split())
 
 COMORBIDITY_COLORS = {
     "all": "#0072B2",
