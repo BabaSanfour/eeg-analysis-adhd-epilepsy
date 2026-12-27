@@ -64,13 +64,13 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     scientific_config,
     two_label_children,
 )
-from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.reports.decoding import (
     descriptor_feature_metadata,
     generate_decoding_summary_report,
     generate_head_to_head_report,
 )
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 LOGGER = logging.getLogger(__name__)
 

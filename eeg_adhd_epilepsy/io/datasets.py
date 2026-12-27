@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 # Consolidated epochs files store volts.
 _VOLT_SCALES = {"V": 1.0, "mV": 1e3, "uV": 1e6, "µV": 1e6}
 
-IDENTITY_COORDS = frozenset(
+_IDENTITY_COORDS = frozenset(
     {"subject", "session", "run", "task", "condition", "recording_id", "obs_id", "channel"}
 )
 
@@ -201,7 +201,7 @@ def attach_subject_metadata(
     )
     new_coords = dict(container.coords)
     for column in lookup.columns:
-        if column in IDENTITY_COORDS:
+        if column in _IDENTITY_COORDS:
             continue
         new_coords[column] = np.asarray(
             lookup[column].reindex(obs_subjects).to_numpy(), dtype=object
@@ -215,7 +215,7 @@ def attach_subject_metadata(
     )
 
 
-def write_dataset(root: Path, model_key: str, bids_root: Path) -> None:
+def write_embedding_dataset_files(root: Path, model_key: str, bids_root: Path) -> None:
     """Write the dataset files of a model's embedding dataset, scratch or project.
 
     The preproc link is an absolute URI, so it resolves from the scratch copy too,

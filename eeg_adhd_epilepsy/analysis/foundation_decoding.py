@@ -46,7 +46,6 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     resolve_decoding_paths,
     scientific_config,
 )
-from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.reports.decoding import (
     generate_foundation_decoding_comparison,
     generate_foundation_decoding_report,
@@ -54,6 +53,7 @@ from eeg_adhd_epilepsy.reports.decoding import (
 )
 from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 # ---------------------------------------------------------------------------
 # Foundation unit construction

@@ -25,6 +25,7 @@ from eeg_adhd_epilepsy.analysis.cohort_summary import (
     usable_subjects_from_features,
 )
 from eeg_adhd_epilepsy.analysis.dataset import build_dataset
+from eeg_adhd_epilepsy.analysis.descriptor_catalog import analysis_key
 from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
 from eeg_adhd_epilepsy.analysis.utils.ensemble import (
@@ -33,8 +34,6 @@ from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     unit_column,
 )
 from eeg_adhd_epilepsy.analysis.utils.stats import (
-    MATCH_PAIR_COL,
-    analysis_key,
     chance_bounds_auc,
     classify_chance_position,
     drop_incomplete_pairs,
@@ -46,6 +45,7 @@ from eeg_adhd_epilepsy.io.decoding import load_cell_predictions
 from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
 from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
 from eeg_adhd_epilepsy.utils.artifacts import write_table
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = [

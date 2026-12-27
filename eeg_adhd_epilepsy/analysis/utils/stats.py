@@ -10,12 +10,11 @@ import pandas as pd
 import xarray as xr
 from coco_pipe.decoding import ranked_auc
 
+from eeg_adhd_epilepsy.analysis.descriptor_catalog import analysis_key
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
+
 __all__ = [
-    "ANALYSIS_KEY_COLS",
     "BALANCED_ACCURACY_COLS",
-    "DEFAULT_SHUFFLE_SEED",
-    "MATCH_PAIR_COL",
-    "analysis_key",
     "chance_bounds_auc",
     "classify_chance_position",
     "draw_matched_flips",
@@ -24,32 +23,6 @@ __all__ = [
     "summarize_binary_cutoff_accuracy",
     "summarize_chance",
 ]
-
-DEFAULT_SHUFFLE_SEED = 0
-MATCH_PAIR_COL = "match_pair"
-
-ANALYSIS_KEY_COLS = (
-    "variant",
-    "representation",
-    "analysis_mode",
-    "unit_name",
-    "selection_mode",
-    "reduction_mode",
-    "model",
-)
-BALANCED_ACCURACY_COLS = (
-    "bal_acc_pct",
-    "bal_acc_ci95_lo",
-    "bal_acc_ci95_hi",
-    "sens_pct",
-    "spec_pct",
-)
-
-
-def analysis_key(row: Mapping[str, Any] | pd.Series) -> str:
-    """Canonical pipe-delimited analysis identifier for a summary row."""
-    vals = (str(row[c]) if (c in row and pd.notna(row[c])) else "" for c in ANALYSIS_KEY_COLS)
-    return "|".join(vals)
 
 
 def chance_bounds_auc(
@@ -171,7 +144,7 @@ def _matrix_aucs(arr: np.ndarray, labels: np.ndarray) -> np.ndarray:
 
 
 def draw_matched_flips(
-    datasets: Sequence[xr.DataArray], *, n_shuffles: int, seed: int = DEFAULT_SHUFFLE_SEED
+    datasets: Sequence[xr.DataArray], *, n_shuffles: int, seed: int = 0
 ) -> tuple[dict[str, int], np.ndarray]:
     """Draw synchronized within-pair flips once across the union of pair keys."""
     union_p: set[str] = set()
@@ -258,6 +231,15 @@ def _synchronized_null_max(
     return np.maximum.reduce(scope_nulls)
 
 
+BALANCED_ACCURACY_COLS = (
+    "bal_acc_pct",
+    "bal_acc_ci95_lo",
+    "bal_acc_ci95_hi",
+    "sens_pct",
+    "spec_pct",
+)
+
+
 def summarize_binary_cutoff_accuracy(
     y: np.ndarray,
     scores: np.ndarray,
@@ -265,7 +247,7 @@ def summarize_binary_cutoff_accuracy(
     groups: np.ndarray | None = None,
     threshold: float = 0.5,
     n_bootstrap: int = 1000,
-    seed: int = DEFAULT_SHUFFLE_SEED,
+    seed: int = 0,
 ) -> dict[str, float]:
     """Fixed-cutoff sensitivity, specificity, balanced accuracy, and bootstrap 95% CI."""
     y_a, s_a = np.asarray(y, int), np.asarray(scores, float)
@@ -305,7 +287,7 @@ def summarize_chance(
     coverage_fraction: float,
     n_shuffles: int,
     ba_n_bootstrap: int,
-    seed: int = DEFAULT_SHUFFLE_SEED,
+    seed: int = 0,
     max_dropped_rows: int,
     max_dropped_pairs: int | None,
     require_balanced_labels: bool,

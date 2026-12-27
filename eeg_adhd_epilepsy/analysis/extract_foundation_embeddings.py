@@ -36,7 +36,7 @@ from mne_bids import BIDSPath
 
 from eeg_adhd_epilepsy.analysis.utils.subject_resolution import resolve_cohort_subjects
 from eeg_adhd_epilepsy.io.bids import read_participants
-from eeg_adhd_epilepsy.io.datasets import VARIANTS, load_recordings, write_dataset
+from eeg_adhd_epilepsy.io.datasets import VARIANTS, load_recordings, write_embedding_dataset_files
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 LOGGER = logging.getLogger(__name__)
@@ -142,7 +142,7 @@ def run(
     desc = str(config["desc"])
     device = str(config["device"])
     root = Path(derivatives_root) / f"coco-pipe-{model_key}"
-    write_dataset(root, model_key, Path(config["bids_root"]))
+    write_embedding_dataset_files(root, model_key, Path(config["bids_root"]))
     poolings = tuple(model_cfg.get("extra_poolings", ()))
     # An extractor refuses a CUDA device without a GPU, before any data is read (audit D1).
     extractors = {

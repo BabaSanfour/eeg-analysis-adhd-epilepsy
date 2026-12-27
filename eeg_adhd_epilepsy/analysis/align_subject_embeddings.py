@@ -32,7 +32,7 @@ from coco_pipe.io import (
 from coco_pipe.transforms import LeaceEraser
 
 from eeg_adhd_epilepsy.analysis.extract_foundation_embeddings import parse_weights
-from eeg_adhd_epilepsy.io.datasets import VARIANTS, write_dataset
+from eeg_adhd_epilepsy.io.datasets import VARIANTS, write_embedding_dataset_files
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 LOGGER = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ def run(
         recordings = sorted(set(np.asarray(windows.coords["recording_id"]).astype(str)))
         records = [{"recording_id": recording, "status": "written"} for recording in recordings]
     write_embedding_manifest(root, erased_label, records)
-    write_dataset(root, model_key, Path(config["bids_root"]))
+    write_embedding_dataset_files(root, model_key, Path(config["bids_root"]))
     return records
 
 

@@ -21,7 +21,6 @@ from coco_pipe.io.quality import GROUP_BY_COLUMN, run_qc
 from coco_pipe.utils import resolve_n_jobs
 
 from eeg_adhd_epilepsy.analysis.utils.common import pool_containers_streaming, qc_keys
-from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.io.datasets import (
     attach_subject_metadata,
     build_container,
@@ -30,6 +29,7 @@ from eeg_adhd_epilepsy.io.datasets import (
     read_consolidated_epochs,
 )
 from eeg_adhd_epilepsy.qc.feature_qc import compute_grouped_qc_masks
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 logger = logging.getLogger(__name__)
 

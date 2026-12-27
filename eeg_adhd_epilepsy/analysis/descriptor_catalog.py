@@ -14,7 +14,8 @@ from coco_pipe.io import read_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = (
-    "CSV_COLUMNS build_descriptor_catalog load_descriptor_label_maps parse_winning_analysis"
+    "CSV_COLUMNS analysis_key build_descriptor_catalog load_descriptor_label_maps "
+    "parse_winning_analysis"
 ).split()
 
 CSV_COLUMNS = tuple(
@@ -153,6 +154,20 @@ def load_descriptor_label_maps(
         dict(zip(df["code_name"].astype(str), df["winning_plain_name"].astype(str), strict=True)),
         dict(zip(df["subfamily_code"].astype(str), df["subfamily_label"].astype(str), strict=True)),
     )
+
+
+def analysis_key(row: Mapping[str, Any] | pd.Series) -> str:
+    """Canonical pipe-delimited analysis identifier for a summary row."""
+    cols = (
+        "variant",
+        "representation",
+        "analysis_mode",
+        "unit_name",
+        "selection_mode",
+        "reduction_mode",
+        "model",
+    )
+    return "|".join(str(row[c]) if (c in row and pd.notna(row[c])) else "" for c in cols)
 
 
 def parse_winning_analysis(

@@ -26,18 +26,6 @@ def load_cell_predictions(
     return {(str(f), str(m)): part for (f, m), part in preds.groupby(keys, sort=False)}
 
 
-def saved_result(sweep: Any, fit: str) -> tuple[Any, str]:
-    """A fit of a run's :class:`~coco_pipe.decoding.Sweep`, or ``None`` and why: no record,
-    or its last run failed (a model that raised inside the fit makes a failed record)."""
-    rows = sweep.results[sweep.results["fit"] == fit]
-    failed = rows[rows["status"] != "success"]
-    if not failed.empty:
-        return None, str(failed["reason"].iloc[0])
-    if rows.empty:
-        return None, "no successful run"
-    return sweep.result(fit), ""
-
-
 def load_fit_predictions(
     cohort_root: Path, target: str, include: str | None = None, exclude: str | None = None
 ) -> Iterator[tuple[str, pd.DataFrame]]:
@@ -45,14 +33,13 @@ def load_fit_predictions(
     last run succeeded (a failed unit is skipped with its reason)."""
     for runs_path in sorted(Path(cohort_root).glob("*/runs/sweep_runs.json")):
         sweep = read_sweep(runs_path.parent.parent)
-        if sweep.results.empty or "fit" not in sweep.results.columns:
+        res = sweep.results
+        if res.empty or not {"fit", "target"}.issubset(res.columns):
             continue
         selected: dict[str, str] = {}
-        for fit, rows in sweep.results.groupby("fit"):
+        for fit, rows in res[res["target"] == target].groupby("fit"):
             fit_id = str(fit)
             name = f"{sweep.root.name}/{fit_id}"
-            if f"_{target}_" not in Path(fit_id).name:
-                continue
             if (include and not re.search(include, name)) or (exclude and re.search(exclude, name)):
                 continue
             failed = rows[rows["status"] != "success"]
@@ -62,7 +49,7 @@ def load_fit_predictions(
             selected[fit_id] = name
         if not selected:
             continue
-        preds = sweep.predictions(sweep.results[sweep.results["fit"].astype(str).isin(selected)])
+        preds = sweep.predictions(res[res["fit"].astype(str).isin(selected)])
         if preds.empty:
             continue
         for fit_id, fit_preds in preds.groupby(preds["fit"].astype(str), sort=True):

@@ -16,15 +16,13 @@ from coco_pipe.io import read_table
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as ds
 from eeg_adhd_epilepsy.analysis.cohort_summary import select_representative_row
-from eeg_adhd_epilepsy.analysis.utils.stats import (
-    MATCH_PAIR_COL,
-    analysis_key,
-    summarize_chance,
-)
+from eeg_adhd_epilepsy.analysis.descriptor_catalog import analysis_key
+from eeg_adhd_epilepsy.analysis.utils.stats import summarize_chance
 from eeg_adhd_epilepsy.io.bids import read_participants
 from eeg_adhd_epilepsy.io.decoding import load_cell_predictions
 from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP
 from eeg_adhd_epilepsy.utils.artifacts import write_table
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 

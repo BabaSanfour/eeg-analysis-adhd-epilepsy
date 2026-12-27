@@ -13,6 +13,7 @@ import xarray as xr
 from eeg_adhd_epilepsy.analysis import attribution_summary as asum
 from eeg_adhd_epilepsy.analysis.utils import stats
 from eeg_adhd_epilepsy.io.decoding import load_sfs10_fold_selections
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 _CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs/analyses/decoding/attribution.yaml"
@@ -34,7 +35,7 @@ def _matrix(scope: str, scores: list[np.ndarray], pairs: np.ndarray):
     coords = {
         "y": ("child", y),
         "child_id": ("child", np.arange(len(pairs))),
-        stats.MATCH_PAIR_COL: ("child", pairs),
+        MATCH_PAIR_COL: ("child", pairs),
     }
     return xr.DataArray(np.vstack(scores).astype(float), coords, ("analysis", "child")), meta
 

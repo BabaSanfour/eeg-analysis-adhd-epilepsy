@@ -162,3 +162,5 @@ DEFAULT_ANALYSIS_CONDITIONS = (
 )
 
 PHOTO_FREQ_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*hz", flags=re.IGNORECASE)
+
+MATCH_PAIR_COL = "match_pair"

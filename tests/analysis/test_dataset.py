@@ -10,7 +10,6 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
-from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.io import consolidate_epochs
 from eeg_adhd_epilepsy.io.bids import write_preproc_dataset_description
 from eeg_adhd_epilepsy.io.datasets import (
@@ -18,6 +17,7 @@ from eeg_adhd_epilepsy.io.datasets import (
     build_container,
     foundation_embedding_file,
 )
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 
 def _embedding_container(subjects):

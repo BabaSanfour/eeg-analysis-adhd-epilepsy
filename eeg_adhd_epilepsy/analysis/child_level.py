@@ -72,9 +72,8 @@ from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     evaluate,
     unit_column,
 )
-from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
-from eeg_adhd_epilepsy.io.decoding import saved_result
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 logger = logging.getLogger(__name__)
 
@@ -509,10 +508,13 @@ def _fit_id(sweep: Sweep, output_dir: Path) -> str | None:
 
 def unit_scores(sweep: Sweep, fit: str) -> tuple[pd.Series | None, str]:
     """A unit's out-of-fold score per child from its saved fit, or ``None`` and why."""
-    result, reason = saved_result(sweep, fit)
-    if result is None:
-        return None, reason
-    preds = result.get_predictions()
+    rows = sweep.results[sweep.results["fit"] == fit]
+    failed = rows[rows["status"] != "success"]
+    if not failed.empty:
+        return None, str(failed["reason"].iloc[0])
+    if rows.empty:
+        return None, "no successful run"
+    preds = sweep.result(fit).get_predictions()
     ucol = unit_column(preds)
     agg = unit_predictions(preds, unit=ucol, by=())
     score_col = active_proba_columns(preds)[-1]
@@ -521,7 +523,7 @@ def unit_scores(sweep: Sweep, fit: str) -> tuple[pd.Series | None, str]:
 
 def attention_weights(sweep: Sweep, fit: str, meta: pd.DataFrame) -> pd.DataFrame:
     """The attention weight of every window of the test children (mean over restarts)."""
-    raw = saved_result(sweep, fit)[0].raw["abmil"]
+    raw = sweep.result(fit).raw["abmil"]
     return pd.concat(
         [
             pd.DataFrame(

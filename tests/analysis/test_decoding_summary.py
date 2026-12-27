@@ -17,7 +17,6 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
     merge_chance_shards,
 )
 from eeg_adhd_epilepsy.analysis.utils.stats import (
-    MATCH_PAIR_COL,
     chance_bounds_auc,
     classify_chance_position,
     drop_incomplete_pairs,
@@ -25,6 +24,7 @@ from eeg_adhd_epilepsy.analysis.utils.stats import (
     summarize_binary_cutoff_accuracy,
     summarize_chance,
 )
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 _META = dict(
     cohort="c1",
