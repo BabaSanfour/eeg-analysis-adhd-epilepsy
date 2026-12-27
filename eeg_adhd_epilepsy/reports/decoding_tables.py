@@ -691,38 +691,36 @@ def build_feature_sensitivity_table(
 
 
 def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Build completed analysis counts by comparison and design split from ``fits.parquet``."""
+    """Build completed analysis counts by kind, comparison, and modelling choice."""
     df = read_table(Path(config["paths"]["fits_parquet"]), drop_all_empty=False)
-    df = df.loc[df["status"].astype(str) == "success"].copy()
-    is_meta, is_mat = df["kind"] == "metadata", df["matched"].astype(bool)
-    df["bucket"] = np.where(is_meta, "metadata", np.where(is_mat, "eeg_matched", "eeg_unmatched"))
-    conds = [is_meta, df["selection_mode"] == "sfs", df["reduction_mode"] != "all_dimensions"]
-    kinds = ("metadata", "automatic_selection", "all_features_pca")
-    df["analysis_kind"] = np.select(conds, kinds, df["analysis_mode"].astype(str))
-    cols, comps = ["eeg_matched", "eeg_unmatched", "metadata"], config["comparisons"]
-    piv = df.pivot_table(index="target", columns="bucket", aggfunc="size", fill_value=0)
-    piv, coh = piv.reindex(columns=cols, fill_value=0), df.groupby("target")["cohort"].nunique()
-    rows, c_ls, s_ls, n = [], [], [], len(df)
-    _ = [comps[k] for k in piv.index]
-    for key, label in [*comps.items(), ("total", "Total")]:
-        is_tot = key == "total"
-        g = int(df["cohort"].nunique()) if is_tot else int(coh.loc[key])
-        src = piv.sum() if is_tot else piv.loc[key]
-        vals, tot = {c: int(src[c]) for c in cols}, int(src.sum())
-        rows.append(dict(section="comparisons", key=key, label=label, groups=g, total=tot) | vals)
-        cells = [tex_escape(label), *(f"{v:,}" for v in (g, *vals.values(), tot))]
-        c_ls.extend([r"\midrule"] if is_tot else [])
-        c_ls.append(" & ".join(rf"\textbf{{{c}}}" if is_tot else c for c in cells) + r" \\")
-    for idx, split in enumerate(config["splits"]):
-        counts, items, s_lbl = df.groupby(split["column"]).size(), split["items"], split["label"]
-        _ = [items[k] for k in counts.index]
-        s_ls.extend([r"\midrule"] if idx else [])
+    df = df.loc[df["status"].astype(str) == "success"]
+    kr = df["analysis_mode"].astype(str).where(df["reduction_mode"] == "all_dimensions", "pca")
+    kr = kr.mask(df["selection_mode"] == "sfs", "sfs").mask(df["kind"] == "metadata", "metadata")
+    comps, km = config["comparisons"], {s["key"]: s for s in config["kinds"]}
+    piv, mp = pd.crosstab(kr, df["target"]), pd.crosstab(df["matched"], df["target"])
+    _ = [comps[t] for t in piv.columns], [km[k] for k in piv.index]
+    piv, coh = piv.loc[[*km], [*comps]], df.groupby("target")["cohort"].nunique().loc[[*comps]]
+    mp, gk = mp.reindex([True, False], fill_value=0)[[*comps]], df.groupby(kr)
+    part_a = pd.concat([coh.to_frame().T, piv, piv.sum().to_frame().T, mp], ignore_index=True)
+    part_a["total"] = [df["cohort"].nunique(), *part_a.iloc[1:].sum(axis=1)]
+    part_a.index = ["groups", *km, "total", "matched", "unmatched"]
+    kl = [v["label"].format(n=gk[v.get("count_col", "kind")].nunique()[k]) for k, v in km.items()]
+    lbls = ["Groups of children", *kl, "Total", "Of these, matched", "Of these, not matched"]
+    rows, blocks, n = [], {"comparisons": (c_ls := [])}, len(df)
+    for (key, rec), lbl in zip(part_a.astype(int).iterrows(), lbls, strict=True):
+        rows.append(dict(section="comparisons", key=key, label=lbl, **rec.to_dict()))
+        cs = [tex_escape(lbl), *(f"{v:,}" for v in rec)]
+        ln = " & ".join(rf"\textbf{{{c}}}" if key == "total" else c for c in cs) + r" \\"
+        c_ls += [r"\midrule"] * (key == "total") + [ln] + [r"\midrule"] * (key == "groups")
+    for sp in config["splits"]:
+        cnts, items, s_lbl = df.groupby(sp["column"]).size(), sp["items"], sp["label"]
+        s_ls, _ = blocks.setdefault(sp["block"], []), [items[k] for k in cnts.index]
+        s_ls += [r"\midrule"] * bool(s_ls)
         for r_i, (key, label) in enumerate(items.items()):
-            cnt, grp = int(counts.loc[key]), tex_escape(s_lbl) if r_i == 0 else ""
-            rows.append(dict(section="splits", group=s_lbl, key=key, label=label, total=cnt))
+            cnt, grp = int(cnts.loc[key]), tex_escape(s_lbl) if r_i == 0 else ""
+            rows.append(dict(section=sp["block"], group=s_lbl, key=key, label=label, total=cnt))
             s_ls.append(f"{grp} & {tex_escape(label)} & {cnt:,} & {100 * cnt / n:.1f}\\% \\\\")
-    out = {"comparisons": "\n".join(c_ls) + "\n", "splits": "\n".join(s_ls) + "\n"}
-    return pd.DataFrame(rows), out
+    return pd.DataFrame(rows), {k: "\n".join(v) + "\n" for k, v in blocks.items()}
 
 
 _BUILDERS = {

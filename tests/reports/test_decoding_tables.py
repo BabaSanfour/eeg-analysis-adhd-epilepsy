@@ -207,14 +207,14 @@ def test_sex_and_age_cohort_table_header_counts(tmp_path, request):
 def test_analysis_counts_table_excludes_failed_fits(tmp_path):
     r = dict(cohort="c1", target="t1", kind="descriptors", matched=True, scope="ec", variant="b")
     r |= dict(representation="rec", model="lr", analysis_mode="flat", selection_mode="baseline")
-    ok = r | {"reduction_mode": "all_dimensions", "status": "success"}
+    ok = r | {"reduction_mode": "all_dimensions", "unit_name": "u1", "status": "success"}
     rows = [ok, ok | {"matched": False, "selection_mode": "sfs"}]
     rows += [ok | {"cohort": "c2", "kind": "metadata"}, ok | {"cohort": "c3", "status": "failed"}]
     fp = write_table(pd.DataFrame(rows), tmp_path / "f.parquet")
-    splits = [{"column": "scope", "label": "Eye", "items": {"ec": "EC"}}]
-    cfg = {"paths": {"fits_parquet": fp}, "comparisons": {"t1": "Comp"}, "splits": splits}
-    df, _ = dt.build_analysis_counts_table(cfg)
-    tot = df.loc[(df["section"] == "comparisons") & (df["key"] == "total")].iloc[0]
-    assert [tot[c] for c in ("groups", "eeg_matched", "eeg_unmatched", "metadata")] == [2, 1, 1, 1]
+    kinds = [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")]
+    sp = [{"block": "b", "column": "scope", "label": "Eye", "items": {"ec": "EC"}}]
+    cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, kinds=kinds, splits=sp)
+    comp = dt.build_analysis_counts_table(cfg)[0].set_index("key")["total"]
+    assert [comp[k] for k in ("groups", "total", "matched", "unmatched")] == [2, 3, 2, 1]
     for bad in ({"comparisons": {"t1": "C", "x": "X"}}, {"comparisons": {}}):
         pytest.raises(KeyError, dt.build_analysis_counts_table, cfg | bad)
