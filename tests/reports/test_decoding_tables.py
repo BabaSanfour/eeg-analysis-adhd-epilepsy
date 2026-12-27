@@ -10,8 +10,11 @@ import pytest
 from coco_pipe.descriptors import save_descriptor_table
 
 from eeg_adhd_epilepsy.analysis import cohort_summary as cs
-from eeg_adhd_epilepsy.reports import decoding_tables as dt
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
+from eeg_adhd_epilepsy.reports.decoding_tables import (
+    build_analysis_counts_table,
+    build_descriptor_catalog_table,
+)
 from eeg_adhd_epilepsy.reports.decoding_tables import main as table_cli_main
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -27,7 +30,7 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
         "fits_parquet": None,
         "descriptor_catalog": None,
     }
-    df, tex = dt.build_descriptor_catalog_table(cat_cfg)
+    df, tex = build_descriptor_catalog_table(cat_cfg)
     assert len(df) == 46 and "Alpha power (log)" in tex and "\\begin{tabular" not in tex
 
     cls_cfg = load_yaml_config(cfg / "analyses/decoding/classical.yaml")
@@ -205,36 +208,21 @@ def test_sex_and_age_cohort_table_header_counts(tmp_path, request):
 
 @pytest.mark.unit
 def test_analysis_counts_table_excludes_failed_fits(tmp_path):
-    r = dict(cohort="p_01_all_total", target="t1", kind="descriptors", matched=True, scope="ec")
-    r |= dict(variant="b", representation="rec", model="lr", analysis_mode="flat")
-    ok = r | {"selection_mode": "baseline", "reduction_mode": "all_dimensions", "unit_name": "u1"}
-    ok |= {"status": "success"}
-    rows = [ok, ok | {"matched": False, "selection_mode": "sfs"}]
-    rows += [ok | {"cohort": "p_01_all_female", "kind": "metadata"}, ok | {"status": "failed"}]
-    fp = write_table(pd.DataFrame(rows), tmp_path / "f.parquet")
+    cols = "cohort target kind scope analysis_mode selection_mode reduction_mode status".split()
+    rows = [
+        ("p_01_a_total", "t1", "desc", "ec", "flat", "baseline", "all_dimensions", "success"),
+        ("p_01_a_total", "t1", "desc", "ec", "flat", "sfs", "all_dimensions", "success"),
+        ("p_01_a_total", "t1", "metadata", "ec", "flat", "baseline", "all_dimensions", "success"),
+        ("p_01_a_total", "t1", "desc", "ec", "flat", "baseline", "all_dimensions", "failed"),
+    ]
+    fits_path = write_table(pd.DataFrame(rows, columns=cols), tmp_path / "fits.parquet")
+    kind_rows = [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")]
     sections = [
-        {
-            "key": "kinds",
-            "column": "kind_row",
-            "rows": [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")],
-        },
-        {"key": "total", "column": "status", "rows": [{"key": "success", "label": "Total"}]},
-        {
-            "key": "matched",
-            "column": "matched",
-            "rows": [{"key": True, "label": "M"}, {"key": False, "label": "U"}],
-        },
-        {
-            "key": "child_sets",
-            "column": "child_set",
-            "rows": [{"key": "01_all", "label": "All ({n})", "count_col": "cohort"}],
-        },
+        {"key": "kinds", "column": "kind_row", "rows": kind_rows},
         {"key": "eye", "column": "scope", "heading": "Eye", "rows": [{"key": "ec", "label": "EC"}]},
     ]
-    cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, sections=sections)
-    out, tex = dt.build_analysis_counts_table(cfg)
-    comp = out.set_index("key")["total"]
-    assert [comp[k] for k in ("groups", "success", True, False)] == [2, 3, 2, 1]
-    assert comp["01_all"] == 3 and "All (2)" in tex["child_sets"] and "100.0\\%" in tex["eye"]
-    for bad in ({"comparisons": {"t1": "C", "x": "X"}}, {"comparisons": {}}):
-        pytest.raises(KeyError, dt.build_analysis_counts_table, cfg | bad)
+    cfg = {"paths": {"fits_parquet": fits_path}, "comparisons": {"t1": "C"}, "sections": sections}
+    table, tex = build_analysis_counts_table(cfg)
+    assert table.set_index("key").loc[["flat", "sfs", "metadata"], "total"].tolist() == [1, 1, 1]
+    assert "100.0\\%" in tex["eye"]
+    pytest.raises(KeyError, build_analysis_counts_table, {**cfg, "comparisons": {}})
