@@ -11,6 +11,8 @@ outputs:
   output_dir: "tables"
   table_stem: "feature_sensitivity_table"
 
+parbox_width_mm: 27.0
+
 fragments:
   with_30hz:
     - {label: "All children", cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl}

@@ -23,22 +23,22 @@ variants:
   base_30hz: decoding_base_30hz
   baserejected_30hz: decoding_baserejected_30hz
 
-# All 22 matched cohorts behind Figure 4, Supplementary Figures S5-S6, and Tables S12-S13.
+# Matched cohorts for feature, electrode, and sensitivity summaries.
 # Every group runs unit_cross_scope_chance; ``parts`` lists additional outputs for each group.
 groups:
-  # Five matched comorbidity groups
+  # Comorbidity groups
   - {group_id: all, cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl, parts: [kinds, equal_footing, sfs10, by_scope, sensitivity, split_half]}
   - {group_id: no_autism, cohort: pooled_03_no_autism_total, target: med_adhd_vs_ctrl, parts: [kinds, sfs10, by_scope, sensitivity]}
   - {group_id: with_epilepsy, cohort: pooled_07_epilepsy_only_total, target: med_adhd_vs_ctrl, parts: [kinds, sfs10, by_scope, sensitivity]}
   - {group_id: no_epilepsy, cohort: pooled_02_no_epilepsy_total, target: med_adhd_vs_ctrl, parts: [kinds, sfs10, by_scope, sensitivity]}
   - {group_id: neither, cohort: pooled_04_no_comorbidities_total, target: med_adhd_vs_ctrl, parts: [kinds, sfs10, by_scope, sensitivity]}
 
-  # Three Fig 4 / Table S13 medication groups
+  # Medication groups
   - {group_id: mph, cohort: mph_01_all_subjects_total, target: med_adhd_vs_ctrl, parts: [sfs10, by_scope, sensitivity]}
   - {group_id: ldx, cohort: lis_01_all_subjects_total, target: med_adhd_vs_ctrl, parts: [sfs10, by_scope, sensitivity]}
   - {group_id: unmed, cohort: unmed_01_all_subjects_total, target: unmed_adhd_vs_ctrl, parts: [sfs10, by_scope, sensitivity]}
 
-  # Seven Supplementary Figure S5 / Table S12 Part 2b-2c & Part 4 subgroups
+  # Sex, age, and drug comparison groups
   - {group_id: girls, cohort: pooled_01_all_subjects_female, target: med_adhd_vs_ctrl, parts: [sfs10]}
   - {group_id: boys, cohort: pooled_01_all_subjects_male, target: med_adhd_vs_ctrl, parts: [sfs10]}
   - {group_id: age_5_8, cohort: pooled_01_all_subjects_age_5-8, target: med_adhd_vs_ctrl, parts: [sfs10]}
@@ -47,7 +47,7 @@ groups:
   - {group_id: mph_ldx, cohort: mphldx_01_all_subjects_total, target: ldx_vs_mph, parts: [sfs10]}
   - {group_id: med_unmed, cohort: medunmed_01_all_subjects_total, target: med_vs_unmed_adhd, parts: [sfs10]}
 
-  # Seven medication-within-comorbidity cohorts (Table S12 Parts 2d & 2e)
+  # Medication-within-comorbidity groups
   - {group_id: mph_no_autism, cohort: mph_03_no_autism_total, target: med_adhd_vs_ctrl, parts: []}
   - {group_id: mph_no_epilepsy, cohort: mph_02_no_epilepsy_total, target: med_adhd_vs_ctrl, parts: []}
   - {group_id: mph_neither, cohort: mph_04_no_comorbidities_total, target: med_adhd_vs_ctrl, parts: []}

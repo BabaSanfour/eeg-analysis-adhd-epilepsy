@@ -355,18 +355,15 @@ def build_medication_contrast_table(
     return pd.concat(csv_frames, ignore_index=True), tex_parts
 
 
-_PART1_PARBOX_MM, _S13_PARBOX_MM = 26.0, 27.0
-_S13_VALUE_COLS = (
-    "auc_1_45 auc_1_30 diff_1_30_minus_1_45 "
-    "auc_all_windows auc_artefacts_removed diff_artefacts_minus_all_windows"
-).split()
+def _format_auc(value: float, above_chance: bool) -> str:
+    return rf"\textbf{{{value:.3f}}}" if above_chance else f"{value:.3f}"
 
 
 def _format_attribution_cell(record: pd.Series, scope_short: Mapping[str, str]) -> str:
     auc = float(record["highest_auc"])
     if not np.isfinite(auc):
         return "--"
-    auc_tex = rf"\textbf{{{auc:.3f}}}" if bool(record["above_chance"]) else f"{auc:.3f}"
+    auc_tex = _format_auc(auc, bool(record["above_chance"]))
     scope = scope_short[str(record["best_scope"])]
     p95, p_val = float(record["chance_p95"]), float(record["p_highest"])
     return f"{auc_tex} ({scope}; {p95:.3f}, {p_val:.3f})"
@@ -380,16 +377,7 @@ def _format_group_cell(group: Mapping[str, Any], n_rows: int, width_mm: float) -
     return f"\\multirow[t]{{{n_rows}}}{{*}}[0pt]{{{parbox}}}"
 
 
-def _format_sensitivity_value(value: float, chance_p95: float | None = None) -> str:
-    if not np.isfinite(value):
-        return "--"
-    if chance_p95 is None:
-        return format_signed_diff(value, minus="$-$")
-    is_above = np.isfinite(chance_p95) and value > chance_p95 + 1e-12
-    return rf"\textbf{{{value:.3f}}}" if is_above else f"{value:.3f}"
-
-
-def _render_s12_winner_part(
+def _render_best_analysis_rows(
     part_id: str,
     groups_df: pd.DataFrame,
     items: Sequence[Mapping[str, Any]],
@@ -428,7 +416,7 @@ def _render_s12_winner_part(
     return "\n".join(lines) + "\n", frame
 
 
-def _render_s12_grid(
+def _render_unit_by_group_rows(
     part_id: str,
     groups: Sequence[Mapping[str, Any]],
     units_df: pd.DataFrame,
@@ -475,7 +463,7 @@ def _render_s12_grid(
     return "\n".join(lines) + "\n", header_tex, frame.drop(columns=["family"])
 
 
-def _table_s12_part4(
+def _render_electrode_and_selection_rows(
     config: Mapping[str, Any], shared: Mapping[str, Any]
 ) -> tuple[str, pd.DataFrame]:
     brk, tables = r"\\", shared["tables"]
@@ -498,7 +486,7 @@ def _table_s12_part4(
     elec_max, elec_top = _top_picks(tables["sfs10_electrode_freq"])
 
     lines, csv_rows = [], []
-    for row_order, group in enumerate(config["part4_groups"], 1):
+    for row_order, group in enumerate(config["electrode_and_selection_groups"], 1):
         gid, key, label = group["group_id"], (group["cohort"], group["target"]), group["label"]
         best_rec, n_above, sfs = best_sensors.loc[key], int(n_above_map[key]), sfs_index.loc[key]
         best_ch = str(best_rec["unit_name"])
@@ -507,7 +495,7 @@ def _table_s12_part4(
         top_elecs = [ch for ch in CHANNELS_19 if ch in elec_top[gid]]
         sfs_above, sfs_auc = bool(sfs["above_chance"]), float(sfs["highest_auc"])
         sfs_p95, sfs_p = float(sfs["chance_p95"]), float(sfs["p_highest"])
-        sfs_auc_tex = rf"\textbf{{{sfs_auc:.3f}}}" if sfs_above else f"{sfs_auc:.3f}"
+        sfs_auc_tex = _format_auc(sfs_auc, sfs_above)
         feat_parts = [
             *(tex_escape(n) + "," for n in top_feats[:-1]),
             rf"{tex_escape(top_feats[-1])} ({round(max_f)}\%)",
@@ -529,7 +517,7 @@ def _table_s12_part4(
         csv_rows.append(
             {
                 **best_rec.to_dict(),
-                "part": "part4_s5_elec_and_selection",
+                "part": "electrodes_and_selection",
                 "row_order": row_order,
                 "group": label,
                 "best_electrode": best_ch,
@@ -550,7 +538,7 @@ def _table_s12_part4(
 def build_feature_attribution_table(
     config: Mapping[str, Any],
 ) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Build Table S12 CSV and 11 rows-only LaTeX fragments."""
+    """Build feature and electrode attribution CSV and LaTeX row fragments."""
     paths = config["paths"]
     labels = load_yaml_config(Path(paths["labels"]))
     catalog_cfg = load_yaml_config(Path(paths["descriptor_catalog_table"]))
@@ -578,35 +566,38 @@ def build_feature_attribution_table(
         "positive_counts": pos_cnt,
     }
 
-    p1_groups, p1_kinds = config["part1_groups"], config["part1_kinds"]
-    p1_gdf = pd.DataFrame(p1_groups)[["cohort", "target", "label"]].rename(
+    parbox_mm = float(config["parbox_width_mm"])
+    kind_groups, analysis_kinds = config["analysis_kind_groups"], config["analysis_kinds"]
+    kind_groups_df = pd.DataFrame(kind_groups)[["cohort", "target", "label"]].rename(
         columns={"label": "group"}
     )
-    p1_gdf["group_tex"] = [
-        _format_group_cell(g, len(p1_kinds), _PART1_PARBOX_MM) for g in p1_groups
+    kind_groups_df["group_tex"] = [
+        _format_group_cell(g, len(analysis_kinds), parbox_mm) for g in kind_groups
     ]
-    p1_fmt = "{n_analyses_best_scope:,.0f} / {n_analyses_kept_total:,.0f} ({n_pos_best:.0f})"
-    p1_tex, p1_df = _render_s12_winner_part(
-        "part1_kinds",
-        p1_gdf,
-        p1_kinds,
+    kind_count_fmt = (
+        "{n_analyses_best_scope:,.0f} / {n_analyses_kept_total:,.0f} ({n_pos_best:.0f})"
+    )
+    kinds_tex, kinds_df = _render_best_analysis_rows(
+        "analysis_kinds",
+        kind_groups_df,
+        analysis_kinds,
         "analysis_kind",
         tables["analysis_kind_chance"],
-        p1_fmt,
+        kind_count_fmt,
         shared,
     )
-    p1b_scopes = [str(s) for s in config["part1b_scopes"]]
-    p1b_gdf = pd.DataFrame(
+    equal_scopes = [str(s) for s in config["spectral_vs_complexity_scopes"]]
+    equal_groups_df = pd.DataFrame(
         {
-            "scope": p1b_scopes,
+            "scope": equal_scopes,
             "group": "All children",
-            "group_tex": [tex_escape(labels["table_scopes"][sc]) for sc in p1b_scopes],
+            "group_tex": [tex_escape(labels["table_scopes"][sc]) for sc in equal_scopes],
         }
     )
-    p1b_tex, p1b_df = _render_s12_winner_part(
-        "part1b_spectral_vs_complexity",
-        p1b_gdf,
-        config["part1b_sets"],
+    equal_tex, equal_df = _render_best_analysis_rows(
+        "spectral_vs_complexity",
+        equal_groups_df,
+        config["spectral_vs_complexity_sets"],
         "equal_footing_set",
         tables["equal_footing_chance"],
         "{n_analyses_kept:,.0f} ({n_pos_best:.0f})",
@@ -616,29 +607,33 @@ def build_feature_attribution_table(
     desc_units = catalog[["code_name", "plain_name", "family"]].rename(
         columns={"code_name": "unit_name", "plain_name": "unit_label"}
     )
-    tex_parts, csv_frames = {"part1": p1_tex, "part1b": p1b_tex}, [p1_df, p1b_df]
-    for spec in config["part2"]:
-        rows_tex, hdr_tex, frame = _render_s12_grid(
-            str(spec["id"]), spec["groups"], desc_units, "descriptor", shared
+    tex_parts = {"analysis_kinds": kinds_tex, "spectral_vs_complexity": equal_tex}
+    csv_frames = [kinds_df, equal_df]
+    for spec in config["feature_type_sections"]:
+        name = str(spec["name"])
+        rows_tex, hdr_tex, frame = _render_unit_by_group_rows(
+            name, spec["groups"], desc_units, "descriptor", shared
         )
-        tex_parts[str(spec["key"])] = rows_tex
+        tex_parts[name] = rows_tex
         if hdr_tex is not None:
-            tex_parts[f"{spec['key']}_header"] = hdr_tex
+            tex_parts[f"{name}_header"] = hdr_tex
         csv_frames.append(frame)
     elec_units = pd.DataFrame(
         {"unit_name": list(CHANNELS_19), "unit_label": list(CHANNELS_19), "family": ""}
     )
-    tex_parts["part3"], _, p3_df = _render_s12_grid(
-        "part3_electrodes", config["part3_groups"], elec_units, "sensor", shared
+    tex_parts["electrodes"], _, electrodes_df = _render_unit_by_group_rows(
+        "electrodes", config["electrode_groups"], elec_units, "sensor", shared
     )
-    tex_parts["part4"], p4_df = _table_s12_part4(config, shared)
-    return pd.concat([*csv_frames, p3_df, p4_df], ignore_index=True), tex_parts
+    tex_parts["electrodes_and_selection"], selection_df = _render_electrode_and_selection_rows(
+        config, shared
+    )
+    return pd.concat([*csv_frames, electrodes_df, selection_df], ignore_index=True), tex_parts
 
 
 def build_feature_sensitivity_table(
     config: Mapping[str, Any],
 ) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Build Table S13 CSV (80 rows) and two rows-only LaTeX fragments."""
+    """Build frequency-band and artefact-removal sensitivity CSV and LaTeX row fragments."""
     paths = config["paths"]
     desc_map, _ = dc.load_descriptor_label_maps(
         descriptors_yaml=Path(paths["descriptors_yaml"]),
@@ -652,11 +647,16 @@ def build_feature_sensitivity_table(
         desc_map[n] if m == "descriptor" else f"Electrode {n}"
         for m, n in units_df[["analysis_mode", "unit_name"]].itertuples(index=False)
     ]
+    value_cols = (
+        "auc_1_45 auc_1_30 diff_1_30_minus_1_45 "
+        "auc_all_windows auc_artefacts_removed diff_artefacts_minus_all_windows"
+    ).split()
+    parbox_mm = float(config["parbox_width_mm"])
     n_units, tex_parts, frames, group_order = len(units_df), {}, [], 0
     for fragment_key, groups in config["fragments"].items():
         groups_df = pd.DataFrame(groups)[["cohort", "target"]]
         groups_df["group_order"] = range(group_order + 1, group_order + len(groups) + 1)
-        groups_df["group_tex"] = [_format_group_cell(g, n_units, _S13_PARBOX_MM) for g in groups]
+        groups_df["group_tex"] = [_format_group_cell(g, n_units, parbox_mm) for g in groups]
         group_order += len(groups)
         frag_df = groups_df.merge(units_df, how="cross").merge(
             sens_df, on=["cohort", "target", "analysis_mode", "unit_name"], how="left"
@@ -668,10 +668,15 @@ def build_feature_sensitivity_table(
                 lines.append(r"\midrule")
             n_pos = str(round(float(rec["cohort_max_n_pos"]))) if unit_idx == 0 else ""
             gcell = group_tex.iloc[idx] if unit_idx == 0 else ""
-            vals = [
-                _format_sensitivity_value(float(rec[c]), None if c[:5] == "diff_" else p95)
-                for c in _S13_VALUE_COLS
-            ]
+            vals = []
+            for col in value_cols:
+                val = float(rec[col])
+                if not np.isfinite(val):
+                    vals.append("--")
+                elif col.startswith("diff_"):
+                    vals.append(format_signed_diff(val, minus="$-$"))
+                else:
+                    vals.append(_format_auc(val, np.isfinite(p95) and val > p95 + 1e-12))
             vals.append(f"{p95:.3f}" if np.isfinite(p95) else "--")
             end = r" \\" if unit_idx == n_units - 1 else r" \\*"
             lines.append(" & ".join([gcell, n_pos, tex_escape(rec["unit_label"]), *vals]) + end)

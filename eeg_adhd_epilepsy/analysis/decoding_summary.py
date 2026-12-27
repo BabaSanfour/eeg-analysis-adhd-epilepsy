@@ -268,23 +268,18 @@ def _matrix_aucs(arr: np.ndarray, labels: np.ndarray) -> np.ndarray:
     return out[:, 0] if np.asarray(labels).ndim == 1 else out
 
 
-def _matched_buckets(data: xr.DataArray) -> tuple[np.ndarray, np.ndarray, list[Any]]:
-    arr, labels = data.to_numpy(), np.asarray(data.coords["y"], dtype=np.int8)
-    pair_raw = np.asarray(data.coords[MATCH_PAIR_COL])
-    pair_2d = pair_raw if pair_raw.ndim == 2 else np.broadcast_to(pair_raw, arr.shape[:2])
-    buckets = [
-        (row_ids, f_cols, [str(val) for val in pair_2d[row_ids[0], f_cols]])
-        for row_ids, f_cols in _row_buckets(arr, pair_2d)
-        if len(f_cols) >= 2 and len(np.unique(labels[f_cols])) >= 2
-    ]
-    return arr, labels, buckets
-
-
 def draw_matched_flips(
     datasets: Sequence[xr.DataArray], *, n_shuffles: int, seed: int = DEFAULT_SHUFFLE_SEED
 ) -> tuple[dict[str, int], np.ndarray]:
     """Draw synchronized within-pair flips once across the union of pair keys."""
-    keys = sorted({k for ds in datasets for _, _, pkeys in _matched_buckets(ds)[2] for k in pkeys})
+    union_p: set[str] = set()
+    for data in datasets:
+        arr = data.to_numpy()
+        fin = np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
+        pair_raw = np.asarray(data.coords[MATCH_PAIR_COL])
+        vals = pair_raw[fin] if pair_raw.ndim == 2 else pair_raw[np.any(fin, axis=0)]
+        union_p.update(str(v) for v in np.unique(vals))
+    keys = sorted(union_p)
     flips = np.random.default_rng(seed).integers(0, 2, size=(n_shuffles, len(keys)), dtype=np.int8)
     return {key: idx for idx, key in enumerate(keys)}, flips
 
@@ -300,11 +295,32 @@ def _synchronized_null_max(
     """Per-shuffle max AUC across score matrices with exact row-level label synchronization."""
     if n_shuffles <= 0:
         return np.array([], dtype=np.float64)
+    rng = np.random.default_rng(seed)
+
     if matched:
-        prepared = [_matched_buckets(data) for data in datasets]
-        key_i, flips = matched_flips or draw_matched_flips(
-            datasets, n_shuffles=n_shuffles, seed=seed
-        )
+        union_p: set[str] = set()
+        prepared: list[
+            tuple[np.ndarray, np.ndarray, list[tuple[list[int], np.ndarray, list[str]]]]
+        ] = []
+        for data in datasets:
+            arr = data.to_numpy()
+            y = np.asarray(data.coords["y"], dtype=np.int8)
+            n_rows, n_ch = arr.shape[:2]
+            mp_raw = np.asarray(data.coords[MATCH_PAIR_COL])
+            mp_2d = mp_raw if mp_raw.ndim == 2 else np.broadcast_to(mp_raw, (n_rows, n_ch))
+            b_list = []
+            for row_ids, f_cols in _row_buckets(arr, mp_2d):
+                if len(f_cols) < 2 or len(np.unique(y[f_cols])) < 2:
+                    continue
+                p_keys = [str(v) for v in mp_2d[row_ids[0], f_cols]]
+                union_p.update(p_keys)
+                b_list.append((row_ids, f_cols, p_keys))
+            prepared.append((arr, y, b_list))
+        if matched_flips is None:
+            key_i = {k: i for i, k in enumerate(sorted(union_p))}
+            flips = rng.integers(0, 2, size=(n_shuffles, len(key_i)), dtype=np.int8)
+        else:
+            key_i, flips = matched_flips
         scope_nulls = []
         for arr, y, b_list in prepared:
             sc_max = np.full(n_shuffles, -np.inf, dtype=np.float64)
@@ -343,7 +359,7 @@ def _synchronized_null_max(
         ]
         prepared_u.append((arr, y, cids, b_list_u))
     key_i = {k: i for i, k in enumerate(sorted(union_c))}
-    u_draws = np.random.default_rng(seed).random((n_shuffles, len(key_i)))
+    u_draws = rng.random((n_shuffles, len(key_i)))
     row_ar = np.arange(n_shuffles)[:, None]
     scope_nulls = []
     for arr, y, cids, b_list_u in prepared_u:
