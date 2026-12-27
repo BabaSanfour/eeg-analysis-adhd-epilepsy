@@ -36,7 +36,7 @@ outputs:
   numbers_format: "cloud_summary"
   max_dropped_rows: 0
 
-_score_s4: &score_s4
+_score_panel: &score_panel
   type: "score"
   title_pad: 3.0
   title_left: 0.018
@@ -71,7 +71,7 @@ _score_s4: &score_s4
   variant: "all"
 
 panels:
-  - <<: *score_s4
+  - <<: *score_panel
     id: "a"
     title: "a   All medicated ADHD against non-ADHD children, by age group and eye state"
     box: [0.124, 0.986, 0.981339, 0.480527]
@@ -98,7 +98,7 @@ panels:
       - {label: "9\u201312 yr", cohort: "pooled_04_no_comorbidities_age_9-12", target: "med_adhd_vs_ctrl", color: "age_9_12", group_key: "neither_age_9-12"}
       - {label: "13\u201318 yr", cohort: "pooled_04_no_comorbidities_age_13-18", target: "med_adhd_vs_ctrl", color: "age_13_18", group_key: "neither_age_13-18"}
 
-  - <<: *score_s4
+  - <<: *score_panel
     id: "b"
     title: "b   Each drug against non-ADHD children, by age group and eye state"
     box: [0.124, 0.986, 0.428195, 0.214604]

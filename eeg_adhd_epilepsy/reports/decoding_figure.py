@@ -13,6 +13,10 @@ import pandas as pd
 from coco_pipe.io import read_json, read_table
 from matplotlib.figure import Figure
 
+from eeg_adhd_epilepsy.analysis.decoding_summary import (
+    prepare_histogram_panels,
+    select_cloud_rows,
+)
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     extract_normalisation_table,
     extract_transfer_table,
@@ -22,7 +26,7 @@ from eeg_adhd_epilepsy.io.report_paths import parse_report_cli, resolve_report_p
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 from eeg_adhd_epilepsy.viz.child_histograms_panel import draw_child_histograms_panel
-from eeg_adhd_epilepsy.viz.cloud_panel import draw_cloud_panel, select_cloud_rows
+from eeg_adhd_epilepsy.viz.cloud_panel import draw_cloud_panel
 from eeg_adhd_epilepsy.viz.cohort_panel import draw_cohort_panel
 from eeg_adhd_epilepsy.viz.decoding_style import MM_PER_INCH, SURFACE, pub_style
 from eeg_adhd_epilepsy.viz.heatmap_panel import draw_correlation_panel, draw_heatmap_panel
@@ -85,7 +89,7 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
         else:
             tables[name] = read_table(Path(raw_path), drop_all_empty=False)
 
-    panel_data: dict[str, pd.DataFrame] = {}
+    panel_data: dict[str, Any] = {}
     for pcfg in config["panels"]:
         pid, ptype = str(pcfg["id"]), str(pcfg["type"])
         if ptype == "interval":
@@ -136,6 +140,15 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
                     for g in pcfg["groups"]
                 ],
                 ignore_index=True,
+            )
+        elif ptype == "histograms":
+            panel_data[pid] = prepare_histogram_panels(pcfg, tables["histogram_data"])
+        elif ptype == "cloud":
+            panel_data[pid] = select_cloud_rows(
+                tables["analysis_summaries"],
+                query=str(pcfg["query"]),
+                max_dropped_rows=int(pcfg["max_dropped_rows"]),
+                label=f"Cloud panel {pid!r}",
             )
     tables["panel_data"] = panel_data
     return tables
@@ -205,10 +218,6 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                                 float(r["highest_auc"]) < float(pcfg["clamp_below_x"]) - 1e-12
                             )
                         rows.append(rec)
-        elif pid in tables["panel_data"]:
-            rows.extend(
-                {"panel": pid, **row} for row in tables["panel_data"][pid].to_dict("records")
-            )
         elif ptype == "histograms":
             h_map, src = tables["histogram_data"], str(paths["histogram_data"])
             for i, spec in enumerate(pcfg["groups"]):
@@ -226,12 +235,7 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                 cloud_specs.append((pid, query, pcfg["null_curve_key"]))
             else:
                 src = "; ".join(map(str, paths["analysis_summaries"]))
-                sub, _ = select_cloud_rows(
-                    tables["analysis_summaries"],
-                    query=query,
-                    max_dropped_rows=int(pcfg["max_dropped_rows"]),
-                    label=f"Cloud panel {pid!r}",
-                )
+                sub, _ = tables["panel_data"][pid]
                 for pos in ("inside", "above", "below"):
                     cnt = int((sub["chance_position"] == pos).sum())
                     pct = round(100.0 * cnt / len(sub), 4)
@@ -244,6 +248,10 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                             source_file=src,
                         )
                     )
+        elif pid in tables["panel_data"]:
+            rows.extend(
+                {"panel": pid, **row} for row in tables["panel_data"][pid].to_dict("records")
+            )
 
     if "reference_clouds" in outputs:
         cloud_specs.extend(
@@ -254,11 +262,15 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
         df, src = tables["analysis_summaries"], "; ".join(map(str, paths["analysis_summaries"]))
         for pid, query, ck in cloud_specs:
             curve = tables["null_curves"][str(ck)] if ck is not None else None
-            sub, n_drop = select_cloud_rows(
-                df,
-                query=query,
-                max_dropped_rows=max_dropped,
-                label=f"Cloud summary {pid!r}",
+            sub, n_drop = (
+                tables["panel_data"][pid]
+                if pid in tables["panel_data"]
+                else select_cloud_rows(
+                    df,
+                    query=query,
+                    max_dropped_rows=max_dropped,
+                    label=f"Cloud summary {pid!r}",
+                )
             )
             pos = sub["chance_position"].to_numpy()
             n_tot = len(sub)
@@ -317,14 +329,14 @@ def _draw_panel(
             t_key = str(pcfg["table"]) if "table" in pcfg else "chance_summary"
             draw_score_panel(fig, gs[0, 0], pcfg, tables[t_key], title_x=tx)
         elif ptype == "histograms":
-            draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
+            draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["panel_data"][pid], title_x=tx)
         else:
             peaks_arg = [by_id[str(k)] for k in pcfg["peaks_from_panel"]]
             nc = tables["null_curves"] if pcfg["null_curve_key"] is not None else None
             draw_cloud_panel(
                 fig.add_subplot(gs[0, 0]),
                 pcfg,
-                tables["analysis_summaries"],
+                tables["panel_data"][pid][0],
                 tables["chance_summary"],
                 peaks_arg,
                 title_x=tx,

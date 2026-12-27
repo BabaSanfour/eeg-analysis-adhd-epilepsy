@@ -35,7 +35,7 @@ outputs:
   numbers_format: "cloud_summary"
   max_dropped_rows: 0
 
-_score_s3: &score_s3
+_score_panel: &score_panel
   type: "score"
   title_pad: 3.0
   title_left: 0.018
@@ -70,7 +70,7 @@ _score_s3: &score_s3
   variant: "all"
 
 panels:
-  - <<: *score_s3
+  - <<: *score_panel
     id: "a"
     title: "a   All medicated ADHD against non-ADHD children, by sex and eye state"
     box: [0.124, 0.986, 0.976724, 0.523276]
@@ -94,7 +94,7 @@ panels:
       - {label: "Girls", cohort: "pooled_04_no_comorbidities_female", target: "med_adhd_vs_ctrl", color: "girls", group_key: "neither_girls", skip_series: ["matched_eeg"]}
       - {label: "Boys", cohort: "pooled_04_no_comorbidities_male", target: "med_adhd_vs_ctrl", color: "boys", group_key: "neither_boys"}
 
-  - <<: *score_s3
+  - <<: *score_panel
     id: "b"
     title: "b   Each drug against non-ADHD children, by sex and eye state"
     box: [0.124, 0.986, 0.457759, 0.252586]

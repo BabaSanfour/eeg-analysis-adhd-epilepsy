@@ -884,7 +884,7 @@ def _require_fully_realised(sid: str, block_name: str, sc: Mapping[str, Any]) ->
 def extract_normalisation_table(
     grid: Mapping[str, Any], schemes: Sequence[Mapping[str, Any]]
 ) -> pd.DataFrame:
-    """Extract fully realised unmedicated-vs-medicated AUC difference rows for Fig 2c & Table S6."""
+    """Extract fully realised unmedicated-vs-medicated AUC differences for normalisation tables."""
     src, rows = str(grid["source_file"]), []
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])

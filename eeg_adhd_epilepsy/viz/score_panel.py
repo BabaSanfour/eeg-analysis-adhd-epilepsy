@@ -150,10 +150,8 @@ def resolve_score_panel_entries(
                 if s_name in skip:
                     continue
                 key = (coh, tgt, is_mat, sc, kind, target_sv, *extra)
-                sub = grouped[key]
-                if len(sub) != 1:
-                    raise ValueError(f"Expected 1 chance_summary row for {key}, found {len(sub)}.")
-                found.append((dy_s, s_name, is_mat, kind, sub.iloc[0]))
+                ((_, row),) = grouped[key].iterrows()
+                found.append((dy_s, s_name, is_mat, kind, row))
             cells[(r_i, sc)] = found
     return scopes, cells
 
