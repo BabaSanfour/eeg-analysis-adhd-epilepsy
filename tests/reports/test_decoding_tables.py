@@ -211,6 +211,7 @@ def test_analysis_counts_table_excludes_failed_fits(tmp_path):
     cols = "cohort target kind scope analysis_mode selection_mode reduction_mode status".split()
     rows = [
         ("p_01_a_total", "t1", "desc", "ec", "flat", "baseline", "all_dimensions", "success"),
+        ("p_01_a_total", "t2", "desc", "ec", "flat", "baseline", "all_dimensions", "success"),
         ("p_01_a_total", "t1", "desc", "ec", "flat", "sfs", "all_dimensions", "success"),
         ("p_01_a_total", "t1", "metadata", "ec", "flat", "baseline", "all_dimensions", "success"),
         ("p_01_a_total", "t1", "desc", "ec", "flat", "baseline", "all_dimensions", "failed"),
@@ -221,8 +222,12 @@ def test_analysis_counts_table_excludes_failed_fits(tmp_path):
         {"key": "kinds", "column": "kind_row", "rows": kind_rows},
         {"key": "eye", "column": "scope", "heading": "Eye", "rows": [{"key": "ec", "label": "EC"}]},
     ]
-    cfg = {"paths": {"fits_parquet": fits_path}, "comparisons": {"t1": "C"}, "sections": sections}
+    cfg = {
+        "paths": {"fits_parquet": fits_path},
+        "comparisons": {"t1": "C", "t2": "D"},
+        "sections": sections,
+    }
     table, tex = build_analysis_counts_table(cfg)
-    assert table.set_index("key").loc[["flat", "sfs", "metadata"], "total"].tolist() == [1, 1, 1]
+    assert table.set_index("key").loc[["flat", "sfs", "metadata"], "total"].tolist() == [2, 1, 1]
     assert "100.0\\%" in tex["eye"]
-    pytest.raises(KeyError, build_analysis_counts_table, {**cfg, "comparisons": {}})
+    pytest.raises(KeyError, build_analysis_counts_table, {**cfg, "comparisons": {"t1": "C"}})
