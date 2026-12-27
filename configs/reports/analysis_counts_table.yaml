@@ -1,4 +1,4 @@
-# Configuration for Supplementary Table SM2: completed analysis counts from fits.parquet.
+# Configuration for completed analysis counts from fits.parquet.
 table_type: "analysis_counts"
 
 paths:

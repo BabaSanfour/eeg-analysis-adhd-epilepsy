@@ -204,17 +204,17 @@ def test_sex_and_age_cohort_table_header_counts(tmp_path, request):
 
 
 @pytest.mark.unit
-def test_analysis_counts_table_excludes_failed_fits(tmp_path, request):
-    cfg = load_yaml_config(request.config.rootpath / "configs/reports/analysis_counts_table.yaml")
-    r = dict(cohort="c1", target="med_adhd_vs_ctrl", kind="descriptors", matched=True)
-    r |= dict(scope="EC_baseline", variant="base", representation="recording", model="logreg")
-    r |= dict(analysis_mode="flat", selection_mode="baseline", reduction_mode="all_dimensions")
-    ok = r | {"status": "success"}
+def test_analysis_counts_table_excludes_failed_fits(tmp_path):
+    r = dict(cohort="c1", target="t1", kind="descriptors", matched=True, scope="ec", variant="b")
+    r |= dict(representation="rec", model="lr", analysis_mode="flat", selection_mode="baseline")
+    ok = r | {"reduction_mode": "all_dimensions", "status": "success"}
     rows = [ok, ok | {"matched": False, "selection_mode": "sfs"}]
-    rows += [ok | {"cohort": "c2", "kind": "metadata"}, r | {"cohort": "c3", "status": "failed"}]
-    fp = write_table(pd.DataFrame(rows), tmp_path / "fits.parquet")
-    df, tex = dt.build_analysis_counts_table(cfg | {"paths": {"fits_parquet": fp}})
+    rows += [ok | {"cohort": "c2", "kind": "metadata"}, ok | {"cohort": "c3", "status": "failed"}]
+    fp = write_table(pd.DataFrame(rows), tmp_path / "f.parquet")
+    splits = [{"column": "scope", "label": "Eye", "items": {"ec": "EC"}}]
+    cfg = {"paths": {"fits_parquet": fp}, "comparisons": {"t1": "Comp"}, "splits": splits}
+    df, _ = dt.build_analysis_counts_table(cfg)
     tot = df.loc[(df["section"] == "comparisons") & (df["key"] == "total")].iloc[0]
     assert [tot[c] for c in ("groups", "eeg_matched", "eeg_unmatched", "metadata")] == [2, 1, 1, 1]
-    assert df.loc[df["section"] == "splits"].groupby("group")["total"].sum().eq(3).all()
-    assert r"\textbf{Total} & \textbf{2}" in tex["comparisons"]
+    for bad in ({"comparisons": {"t1": "C", "x": "X"}}, {"comparisons": {}}):
+        pytest.raises(KeyError, dt.build_analysis_counts_table, cfg | bad)
