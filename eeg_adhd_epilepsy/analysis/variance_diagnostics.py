@@ -40,9 +40,10 @@ from joblib import Parallel, delayed, parallel_backend
 from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_info
 
-from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container, foundation_embedding_file
+from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container
 from eeg_adhd_epilepsy.analysis.utils.decoding import class_order_skip_reason
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root, read_participants
+from eeg_adhd_epilepsy.io.datasets import foundation_embedding_file
 from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 

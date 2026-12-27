@@ -23,7 +23,6 @@ from typing import Any
 
 import numpy as np
 from coco_pipe.io import (
-    DataContainer,
     embedding_label,
     embedding_path,
     load_embeddings,
@@ -32,24 +31,11 @@ from coco_pipe.io import (
 )
 from coco_pipe.transforms import LeaceEraser
 
-from eeg_adhd_epilepsy.analysis.extract_foundation_embeddings import (
-    VARIANTS,
-    parse_weights,
-    write_dataset,
-)
+from eeg_adhd_epilepsy.analysis.extract_foundation_embeddings import parse_weights
+from eeg_adhd_epilepsy.io.datasets import VARIANTS, write_dataset
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 LOGGER = logging.getLogger(__name__)
-
-
-def load_windows(root: Path, label: str, task: str) -> DataContainer:
-    """Every window vector of one label, from its all-recordings file."""
-    path = embedding_path(root, label, "window", task=task).fpath
-    if not path.exists():
-        raise FileNotFoundError(f"No all-recordings window file {path}; merge {label} first.")
-    container = load_embeddings(path)
-    LOGGER.info("%s: %d windows, shape %s.", label, len(container.X), container.X.shape)
-    return container
 
 
 def run(
@@ -62,7 +48,11 @@ def run(
     """Write the LEACE file of one weight set; return the records of its manifest."""
     label = embedding_label(str(config["desc"]), seed=seed)
     root = Path(derivatives_root) / f"coco-pipe-{model_key}"
-    windows = load_windows(root, label, config["task"])
+    path = embedding_path(root, label, "window", task=config["task"]).fpath
+    if not path.exists():
+        raise FileNotFoundError(f"No all-recordings window file {path}; merge {label} first.")
+    windows = load_embeddings(path)
+    LOGGER.info("%s: %d windows, shape %s.", label, len(windows.X), windows.X.shape)
     eraser = LeaceEraser(**config["alignment"]["leace"])
     erased_label = embedding_label(label, transform=eraser.label)
     try:

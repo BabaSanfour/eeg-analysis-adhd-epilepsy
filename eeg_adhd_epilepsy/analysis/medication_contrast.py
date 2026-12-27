@@ -953,16 +953,18 @@ def extract_transfer_table(
 
 
 def _switched_unmedicated_ids(
-    participants_tsv: Path, descriptor_table_path: Path, plan: MedicationContrastPlan
+    participants_df: pd.DataFrame, descriptor_df: pd.DataFrame, plan: MedicationContrastPlan
 ) -> set[str]:
-    """Child IDs that also have a medicated ADHD recording in ``descriptor_table_path``."""
-    part = read_participants(participants_tsv)
-    raw = pd.read_parquet(descriptor_table_path, columns=["subject", "condition"])
-    subs = set(raw.loc[raw["condition"].isin(plan.conditions), "subject"].map(bids_subject))
-    in_age = part["age_group"].astype(str).isin(AGE_GROUP_LABELS[1:])
-    cand = part.loc[part["subject"].map(bids_subject).isin(subs) & in_age]
+    """Child IDs that also have a medicated ADHD recording in ``descriptor_df``."""
+    subs = set(
+        descriptor_df.loc[descriptor_df["condition"].isin(plan.conditions), "subject"].map(
+            bids_subject
+        )
+    )
+    in_age = participants_df["age_group"].astype(str).isin(AGE_GROUP_LABELS[1:])
+    cand = participants_df.loc[participants_df["subject"].map(bids_subject).isin(subs) & in_age]
     med = rows_matching(cand, plan.groups["medicated"], len(cand))
-    return set(cand.loc[med, patient_id_col(part)].astype(str).str.strip())
+    return set(cand.loc[med, patient_id_col(participants_df)].astype(str).str.strip())
 
 
 def load_children(
@@ -1041,8 +1043,10 @@ def load_children(
     if bool(config["exclude_switched_unmedicated"]):
         members_raw = child_groups(deduped, plan)
         ever_med = _switched_unmedicated_ids(
-            Path(config["metadata"]).expanduser(),
-            Path(config["descriptor_table_path"]).expanduser(),
+            read_participants(Path(config["metadata"]).expanduser()),
+            pd.read_parquet(
+                Path(config["descriptor_table_path"]).expanduser(), columns=["subject", "condition"]
+            ),
             plan,
         )
         switched = members_raw["unmedicated"].intersection(pd.Index(sorted(ever_med)))

@@ -21,38 +21,25 @@ from typing import Any
 
 import numpy as np
 import torch
-from coco_pipe.decoding import get_foundation_model_spec
 from coco_pipe.decoding.foundation_models import (
     FoundationEmbeddingExtractor,
     extract_weight_sets,
-    normalize_inclusive_endpoint,
 )
 from coco_pipe.io import (
     DataContainer,
-    NoDataError,
     embedding_label,
     embeddings_up_to_date,
-    write_embedding_dataset,
     write_embedding_manifest,
     write_recording_embeddings,
 )
 from mne_bids import BIDSPath
 
-from eeg_adhd_epilepsy.analysis.dataset import build_container
 from eeg_adhd_epilepsy.analysis.utils.subject_resolution import resolve_cohort_subjects
-from eeg_adhd_epilepsy.io.bids import DerivativeStage, get_derivative_root, read_participants
+from eeg_adhd_epilepsy.io.bids import read_participants
+from eeg_adhd_epilepsy.io.datasets import VARIANTS, load_recordings, write_dataset
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 LOGGER = logging.getLogger(__name__)
-
-# What each epoch variant of the preproc derivative holds. Every job gives
-# descriptions.tsv all of them, so it comes out the same whichever job writes it last.
-VARIANTS = {
-    "base": "Epochs of the preprocessed recordings",
-    "baserejected": (
-        "Epochs of the preprocessed recordings, without those overlapping a BAD_ annotation"
-    ),
-}
 
 
 def parse_weights(tokens: Sequence[str], seeds: Sequence[int]) -> list[int | None]:
@@ -68,61 +55,6 @@ def parse_weights(tokens: Sequence[str], seeds: Sequence[int]) -> list[int | Non
             raise ValueError(f"Weight set {token!r} is named twice.")
         weights.append(seed)
     return weights
-
-
-def write_dataset(root: Path, model_key: str, bids_root: Path) -> None:
-    """Write the dataset files of a model's embedding dataset, scratch or project.
-
-    The preproc link is an absolute URI, so it resolves from the scratch copy too,
-    whose ``../preproc`` has no ``dataset_description.json``.
-    """
-    spec = get_foundation_model_spec(model_key)
-    preproc_root = get_derivative_root(Path(bids_root), DerivativeStage.PREPROC)
-    write_embedding_dataset(
-        root,
-        VARIANTS,
-        name=f"{spec.display_name or model_key} embeddings",
-        dataset_links={"preproc": preproc_root.absolute().as_uri()},
-    )
-
-
-def load_recordings(
-    config: dict[str, Any],
-    model_cfg: dict[str, Any],
-    subjects: list[str],
-    *,
-    n_jobs: int,
-) -> DataContainer | None:
-    """Every requested condition of ``subjects``, cut at the model's window length.
-
-    None when no recording of theirs has one. A recording that cannot be read
-    raises: it is not a recording without epochs (audit C4).
-    """
-    segment_duration = float(model_cfg["segment_duration"])
-    try:
-        container = build_container(
-            bids_root=Path(config["bids_root"]),
-            use_derivatives=True,
-            subjects=subjects,
-            task=config["task"],
-            segment_duration=segment_duration,
-            desc=config["desc"],
-            condition=list(config["conditions"]),
-            units="uV",
-            n_jobs=n_jobs,
-        )
-    except NoDataError:
-        return None
-    failures = container.meta.get("load_failures") or []
-    if failures:
-        raise RuntimeError(f"{len(failures)} recording(s) could not be loaded: {failures}")
-    container, _ = normalize_inclusive_endpoint(
-        container,
-        segment_duration=segment_duration,
-        expected_sfreq=float(container.meta["sfreq"]),
-        on_mismatch="error",
-    )
-    return container
 
 
 def embed_recording(

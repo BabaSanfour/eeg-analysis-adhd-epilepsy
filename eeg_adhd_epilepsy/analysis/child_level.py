@@ -63,11 +63,11 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     linear_experiment_config,
     load_condition_scope,
     resolve_decoding_paths,
-    saved_result,
     scientific_config,
     two_label_children,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, evaluate, late_fusion
+from eeg_adhd_epilepsy.io.decoding import saved_result
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 logger = logging.getLogger(__name__)

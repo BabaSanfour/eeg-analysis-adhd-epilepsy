@@ -389,8 +389,6 @@ def test_foundation_comparison_aggregates_models_modes_and_capabilities(tmp_path
 
 
 def test_capability_matrix_preserves_scientific_notation_config_hash(tmp_path):
-    from eeg_adhd_epilepsy.analysis.foundation_decoding import _load_capability_matrix
-
     decoding_base = tmp_path / "decoding"
     run_root = decoding_base / "dataset" / "foundation_cfg-1e6901662335"
     _run_sweep(run_root, _foundation_unit_specs(model_keys=("luna",)))
@@ -407,8 +405,6 @@ def test_capability_matrix_preserves_scientific_notation_config_hash(tmp_path):
             }
         ]
     ).to_csv(run_root / "capability_matrix.csv", index=False)
-
-    assert _load_capability_matrix(run_root)[0]["config_hash"] == "1e6901662335"
 
     outputs = generate_foundation_decoding_comparison(
         bids_root=tmp_path / "BIDS",

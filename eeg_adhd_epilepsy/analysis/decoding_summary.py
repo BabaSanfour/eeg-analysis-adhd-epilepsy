@@ -33,6 +33,7 @@ from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     ranked_auc,
 )
 from eeg_adhd_epilepsy.io.bids import read_participants
+from eeg_adhd_epilepsy.io.decoding import load_cell_predictions
 from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
 from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
 from eeg_adhd_epilepsy.utils.artifacts import write_table
@@ -56,8 +57,6 @@ __all__ = [
     "draw_matched_flips",
     "drop_incomplete_pairs",
     "eval_log_interp_bounds",
-    "load_cell_predictions",
-    "load_cell_score_matrix",
     "merge_chance_shards",
     "summarize_binary_cutoff_accuracy",
     "summarize_chance",
@@ -799,8 +798,12 @@ def build_histogram_data(
         pool = grp.loc[grp["above_chance"].astype(bool)] if grp["above_chance"].any() else grp
         best = pool.loc[pool["highest_auc"].idxmax()]
         scope, matched = str(best["scope"]), bool(best["matched"])
-        cell = dict(cohort=coh, target=tgt, matched=matched, scope=scope)
-        scores, meta = load_cell_score_matrix(fits_df, predictions_dir, kind="descriptors", **cell)
+        cell = dict(cohort=coh, target=tgt, matched=matched, scope=scope, kind="descriptors")
+        sub = fits_df.loc[fits_df["status"] == "success"]
+        for k, v in cell.items():
+            sub = sub.loc[sub[k] == v]
+        preds = load_cell_predictions(predictions_dir, **cell)
+        scores, meta = build_score_matrix(sub, preds, matched=matched, within_child_targets=())
         data = drop_incomplete_pairs(scores, require_balanced_labels=True) if matched else scores
         keys = [analysis_key(r) for _, r in meta.iterrows()]
         vec = data.to_numpy()[keys.index(str(best["best_analysis"]))]
@@ -851,28 +854,6 @@ def build_schematic_counts(
         "coverage_fraction": float(coverage_fraction),
         "n_shuffles": int(n_shuffles),
     }
-
-
-def load_cell_predictions(
-    predictions_dir: Path, *, cohort: str, target: str, matched: bool, scope: str, kind: str
-) -> dict[tuple[str, str], pd.DataFrame]:
-    """Read one extracted per-cell predictions parquet grouped by ``(fit, Model)``."""
-    tag = "matched" if matched else "unmatched"
-    fn = f"{cohort}__{target}__{tag}__{scope}__{kind}.parquet"
-    preds = read_table(Path(predictions_dir).expanduser() / fn, drop_all_empty=False)
-    keys = [preds["fit"].astype(str), preds["Model"].astype(str)]
-    return {(str(f), str(m)): part for (f, m), part in preds.groupby(keys, sort=False)}
-
-
-def load_cell_score_matrix(
-    fits_df: pd.DataFrame, predictions_dir: Path, **cell: Any
-) -> tuple[xr.DataArray, pd.DataFrame]:
-    """Load one cell's successful fits and predictions into an anonymous score matrix."""
-    sub = fits_df.loc[fits_df["status"] == "success"]
-    for k in ("cohort", "target", "matched", "scope", "kind"):
-        sub = sub.loc[sub[k] == cell[k]]
-    preds = load_cell_predictions(predictions_dir, **cell)
-    return build_score_matrix(sub, preds, matched=bool(cell["matched"]), within_child_targets=())
 
 
 def _summarize_group(

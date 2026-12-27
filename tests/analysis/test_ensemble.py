@@ -9,8 +9,8 @@ from coco_pipe.decoding import (
     execute_decoding_sweep,
 )
 
-from eeg_adhd_epilepsy.analysis.ensemble import load_fits
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
+from eeg_adhd_epilepsy.io.decoding import load_fit_predictions
 
 
 def _predictions(scores, labels, rows_per_child=3):
@@ -115,13 +115,14 @@ def test_load_fits_reads_sweeps_and_filters_by_fit_and_status(tmp_path):
     ]
     execute_decoding_sweep(units, [], config={"n_jobs": 1}, output_root=run_root)
 
-    fits = load_fits(tmp_path, "adhd")
+    raw_fits = load_fit_predictions(tmp_path, "adhd")
     key_a = "run_a/artifacts/fits/fit_EO_adhd_a"
     key_b = "run_a/artifacts/fits/fit_EO_adhd_b"
-    assert list(fits) == [key_a, key_b]
-    for frame in fits.values():
+    assert list(raw_fits) == [key_a, key_b]
+    for preds in raw_fits.values():
+        frame = child_scores(preds)
         assert len(frame) == 6
         assert set(frame["y"]) == {0, 1}
         assert frame["score"].between(0.0, 1.0).all()
-    assert load_fits(tmp_path, "adhd", exclude="adhd_[ab]") == {}
-    assert list(load_fits(tmp_path, "adhd", include="run_a/.*adhd_a")) == [key_a]
+    assert load_fit_predictions(tmp_path, "adhd", exclude="adhd_[ab]") == {}
+    assert list(load_fit_predictions(tmp_path, "adhd", include="run_a/.*adhd_a")) == [key_a]

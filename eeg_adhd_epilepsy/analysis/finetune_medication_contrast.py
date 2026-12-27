@@ -20,7 +20,6 @@ import argparse
 import gc
 import json
 import logging
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,7 +65,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     two_label_children,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores
-from eeg_adhd_epilepsy.utils.artifacts import write_text_atomic
+from eeg_adhd_epilepsy.utils.artifacts import write_table, write_text_atomic
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 logger = logging.getLogger(__name__)
@@ -355,13 +354,6 @@ def _fit_condition(
     return pd.concat(parts, ignore_index=True)
 
 
-def _write_part(path: Path, frame: pd.DataFrame) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    frame.to_parquet(tmp, index=False)
-    os.replace(tmp, path)
-
-
 def _unpack_part(frame: pd.DataFrame) -> tuple[pd.Series, pd.Series | None]:
     oof_df = frame[frame["role"] == "oof"]
     oof = pd.Series(oof_df["score"].to_numpy(dtype=float), index=oof_df["child"].astype(str))
@@ -403,7 +395,7 @@ def _make_scorer(
             raise FineTuneFitError(
                 f"Fine-tune fit failed for draw={draw}, fit={fit}, cond={cond}: {exc}"
             ) from exc
-        _write_part(part_path, frame)
+        write_table(frame, part_path)
         return _unpack_part(frame)
 
     return score

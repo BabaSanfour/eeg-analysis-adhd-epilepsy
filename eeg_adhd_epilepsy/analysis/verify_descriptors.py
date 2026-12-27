@@ -28,17 +28,17 @@ from pathlib import Path
 
 import mne
 
-from eeg_adhd_epilepsy.analysis.utils.descriptor_shards import (
-    SHARD_FILES,
-    SHARD_RECORD,
-    find_shards,
-    read_shard_record,
-)
 from eeg_adhd_epilepsy.io.bids import (
     DerivativeStage,
     bids_subject,
     get_derivative_root,
     read_participants,
+)
+from eeg_adhd_epilepsy.io.descriptor_shards import (
+    SHARD_FILES,
+    SHARD_RECORD,
+    find_shards,
+    read_shard_record,
 )
 from eeg_adhd_epilepsy.io.report_paths import (
     ReportStage,

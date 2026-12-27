@@ -6,17 +6,19 @@ from coco_pipe.io import DataContainer
 from eeg_adhd_epilepsy.analysis import consolidate_epochs
 from eeg_adhd_epilepsy.analysis.dataset import (
     MATCH_PAIR_COL,
-    attach_subject_metadata,
-    build_container,
     build_dataset,
     cap_windows_per_child,
     children_in_all,
     filter_cohort_container,
-    foundation_embedding_file,
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
 from eeg_adhd_epilepsy.io.bids import write_preproc_dataset_description
+from eeg_adhd_epilepsy.io.datasets import (
+    attach_subject_metadata,
+    build_container,
+    foundation_embedding_file,
+)
 
 
 def _embedding_container(subjects):

@@ -18,6 +18,7 @@ from eeg_adhd_epilepsy.analysis.cohort_summary import select_representative_row
 from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.utils.ensemble import ranked_auc
 from eeg_adhd_epilepsy.io.bids import read_participants
+from eeg_adhd_epilepsy.io.decoding import load_cell_predictions
 from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -171,7 +172,7 @@ def build_subgroup_transfer_tables(
         cohort_fits = fits_ok.query("cohort == @cohort and scope == @scope")
         key_mask = [ds.analysis_key(row) == code for _, row in cohort_fits.iterrows()]
         fit_row = cohort_fits.loc[key_mask].iloc[0]
-        preds = ds.load_cell_predictions(
+        preds = load_cell_predictions(
             preds_root, cohort=cohort, target=target, matched=True, scope=scope, kind="descriptors"
         )[(str(fit_row["fit"]), str(fit_row["model"]))]
         winner_meta = dict(

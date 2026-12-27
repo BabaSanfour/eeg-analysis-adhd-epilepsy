@@ -37,11 +37,8 @@ from coco_pipe.io import (
 )
 from mne_bids import BIDSPath, find_matching_paths
 
-from eeg_adhd_epilepsy.analysis.extract_foundation_embeddings import (
-    VARIANTS,
-    parse_weights,
-    write_dataset,
-)
+from eeg_adhd_epilepsy.analysis.extract_foundation_embeddings import parse_weights
+from eeg_adhd_epilepsy.io.datasets import VARIANTS, write_dataset
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 LOGGER = logging.getLogger(__name__)

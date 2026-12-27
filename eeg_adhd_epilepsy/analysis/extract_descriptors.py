@@ -42,14 +42,7 @@ from coco_pipe.io import DataContainer, NoDataError
 from coco_pipe.io.quality import drop_epoch_outliers
 from mne_bids import get_entities_from_fname
 
-from eeg_adhd_epilepsy.analysis.dataset import build_container
 from eeg_adhd_epilepsy.analysis.utils.common import require_config
-from eeg_adhd_epilepsy.analysis.utils.descriptor_shards import (
-    EPOCH_TABLE,
-    SHARD_RECORD,
-    descriptor_dataset_description,
-    recording_tables,
-)
 from eeg_adhd_epilepsy.analysis.utils.subject_resolution import (
     resolve_cohort_subjects,
     resolve_metadata_row,
@@ -62,6 +55,13 @@ from eeg_adhd_epilepsy.io.bids import (
     get_derivative_root,
     read_participants,
     write_bidsignore,
+)
+from eeg_adhd_epilepsy.io.datasets import build_container
+from eeg_adhd_epilepsy.io.descriptor_shards import (
+    EPOCH_TABLE,
+    SHARD_RECORD,
+    descriptor_dataset_description,
+    recording_tables,
 )
 from eeg_adhd_epilepsy.io.report_paths import (
     ReportStage,

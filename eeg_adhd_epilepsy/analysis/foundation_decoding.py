@@ -383,17 +383,6 @@ def _foundation_primary_mask(frame: pd.DataFrame) -> pd.Series:
     return (frame["status"] == "success") & frame["primary"].fillna(False).astype(bool)
 
 
-def _load_capability_matrix(derivative_root: Path) -> list[dict[str, Any]]:
-    """Read the persisted capability matrix (for reports/reuse), or []."""
-    path = derivative_root / "capability_matrix.csv"
-    if not path.exists():
-        return []
-    try:
-        return pd.read_csv(path, dtype=CSV_TEXT_DTYPES).to_dict("records")
-    except pd.errors.EmptyDataError:
-        return []
-
-
 def _selected_evals(config: dict[str, Any]) -> list[dict[str, Any]]:
     """The cohort's evals named in ``targets`` (e.g. ``--targets``), else every eval but
     those in ``exclude_targets`` (the positive controls: fine-tuning decodes the clinical
@@ -569,7 +558,15 @@ def run(config: dict[str, Any]) -> Path:
                 },
             )
 
-        capability_records = _load_capability_matrix(derivative_root)
+        cap_path = derivative_root / "capability_matrix.csv"
+        try:
+            capability_records = (
+                pd.read_csv(cap_path, dtype=CSV_TEXT_DTYPES).to_dict("records")
+                if cap_path.exists()
+                else []
+            )
+        except pd.errors.EmptyDataError:
+            capability_records = []
         sweep = read_sweep(derivative_root)
         if config.get("detailed_unit_reports", False):
             coco_pipe.report.render_unit_reports(
