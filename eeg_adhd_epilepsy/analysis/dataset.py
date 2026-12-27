@@ -254,6 +254,7 @@ def select_eligible(
         coords={**container.coords, "_row_pos": np.arange(container.X.shape[0], dtype=int)}
     )
     if min_windows_per_child:
+        # Keep a child in a condition only when it has at least min_windows_per_child windows there.
         keys = pd.Series(np.asarray(tagged.coords["subject"]).astype(str))
         if "condition" in tagged.coords:
             keys = keys + "|" + pd.Series(np.asarray(tagged.coords["condition"]).astype(str))
