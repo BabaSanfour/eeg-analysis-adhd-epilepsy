@@ -212,7 +212,7 @@ def test_analysis_counts_table_excludes_failed_fits(tmp_path):
     rows += [ok | {"cohort": "c2", "kind": "metadata"}, ok | {"cohort": "c3", "status": "failed"}]
     fp = write_table(pd.DataFrame(rows), tmp_path / "f.parquet")
     kinds = [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")]
-    sp = [{"block": "b", "column": "scope", "label": "Eye", "items": {"ec": "EC"}}]
+    sp = [{"key": "eye", "column": "scope", "label": "Eye", "items": {"ec": "EC"}}]
     cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, kinds=kinds, splits=sp)
     comp = dt.build_analysis_counts_table(cfg)[0].set_index("key")["total"]
     assert [comp[k] for k in ("groups", "total", "matched", "unmatched")] == [2, 3, 2, 1]

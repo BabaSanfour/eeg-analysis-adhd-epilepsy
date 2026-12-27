@@ -27,14 +27,14 @@ kinds:
   - {key: metadata, label: "Matching variables only"}
 
 splits:
-  - block: eye_and_cleaning
+  - key: eye_state
     column: scope
     label: "Eye state"
     items:
       EC_baseline: "Eyes closed"
       EO_baseline: "Eyes open"
       pooled: "Both eye states"
-  - block: eye_and_cleaning
+  - key: cleaning_and_band
     column: variant
     label: "Cleaning and frequency band"
     items:
@@ -42,13 +42,13 @@ splits:
       baserejected: "Artefacts removed, 1–45 Hz"
       base_30hz: "All windows, 1–30 Hz"
       baserejected_30hz: "Artefacts removed, 1–30 Hz"
-  - block: level_and_model
+  - key: level
     column: representation
     label: "Level"
     items:
       recording: "Recording level"
       epoch: "Window level"
-  - block: level_and_model
+  - key: model
     column: model
     label: "Model"
     items:
