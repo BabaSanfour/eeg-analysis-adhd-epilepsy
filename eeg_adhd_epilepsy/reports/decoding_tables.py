@@ -696,15 +696,16 @@ def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame
     df = df.loc[df["status"].astype(str) == "success"]
     kr = df["analysis_mode"].astype(str).where(df["reduction_mode"] == "all_dimensions", "pca")
     kr = kr.mask(df["selection_mode"] == "sfs", "sfs").mask(df["kind"] == "metadata", "metadata")
-    comps, km = config["comparisons"], {s["key"]: s for s in config["kinds"]}
-    piv, mp = pd.crosstab(kr, df["target"]), pd.crosstab(df["matched"], df["target"])
-    _ = [comps[t] for t in piv.columns], [km[k] for k in piv.index]
-    piv, coh = piv.loc[[*km], [*comps]], df.groupby("target")["cohort"].nunique().loc[[*comps]]
-    mp, gk = mp.reindex([True, False], fill_value=0)[[*comps]], df.groupby(kr)
+    comps, ks = config["comparisons"], config["kinds"]
+    k_map, t_ord = {s["key"]: s["label"] for s in ks}, list(comps.values())
+    t_s, k_s = df["target"].map(comps.__getitem__), kr.map(k_map.__getitem__)
+    piv = pd.crosstab(k_s, t_s).loc[list(k_map.values()), t_ord]
+    coh, gk = df.groupby(t_s)["cohort"].nunique().loc[t_ord], df.groupby(kr)
+    mp = pd.crosstab(df["matched"], t_s).reindex([True, False], fill_value=0)[t_ord]
     part_a = pd.concat([coh.to_frame().T, piv, piv.sum().to_frame().T, mp], ignore_index=True)
+    part_a.columns, part_a.index = list(comps), ["groups", *k_map, "total", "matched", "unmatched"]
     part_a["total"] = [df["cohort"].nunique(), *part_a.iloc[1:].sum(axis=1)]
-    part_a.index = ["groups", *km, "total", "matched", "unmatched"]
-    kl = [v["label"].format(n=gk[v.get("count_col", "kind")].nunique()[k]) for k, v in km.items()]
+    kl = [s["label"].format(n=gk[s.get("count_col", "kind")].nunique()[s["key"]]) for s in ks]
     lbls = ["Groups of children", *kl, "Total", "Of these, matched", "Of these, not matched"]
     rows, blocks, n = [], {"comparisons": (c_ls := [])}, len(df)
     for (key, rec), lbl in zip(part_a.astype(int).iterrows(), lbls, strict=True):
@@ -713,11 +714,11 @@ def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame
         ln = " & ".join(rf"\textbf{{{c}}}" if key == "total" else c for c in cs) + r" \\"
         c_ls += [r"\midrule"] * (key == "total") + [ln] + [r"\midrule"] * (key == "groups")
     for sp in config["splits"]:
-        cnts, items, s_lbl = df.groupby(sp["column"]).size(), sp["items"], sp["label"]
-        s_ls, _ = blocks.setdefault(sp["block"], []), [items[k] for k in cnts.index]
+        items, s_lbl, s_ls = sp["items"], sp["label"], blocks.setdefault(sp["block"], [])
+        cnts = df[sp["column"]].map(items.__getitem__).value_counts().loc[list(items.values())]
         s_ls += [r"\midrule"] * bool(s_ls)
         for r_i, (key, label) in enumerate(items.items()):
-            cnt, grp = int(cnts.loc[key]), tex_escape(s_lbl) if r_i == 0 else ""
+            cnt, grp = int(cnts.loc[label]), tex_escape(s_lbl) if r_i == 0 else ""
             rows.append(dict(section=sp["block"], group=s_lbl, key=key, label=label, total=cnt))
             s_ls.append(f"{grp} & {tex_escape(label)} & {cnt:,} & {100 * cnt / n:.1f}\\% \\\\")
     return pd.DataFrame(rows), {k: "\n".join(v) + "\n" for k, v in blocks.items()}
