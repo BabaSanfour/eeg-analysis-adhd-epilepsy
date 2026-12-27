@@ -385,7 +385,7 @@ def merge_variance_diagnostics(
 ) -> pd.DataFrame:
     """Replace the diagnostic assessment cells present in ``rows`` within ``existing``."""
     incoming = pd.DataFrame(rows)
-    if existing is None or existing.empty:
+    if existing is None:
         return incoming
     incoming_assessments = pd.MultiIndex.from_frame(incoming.loc[:, _ASSESSMENT_KEY_COLUMNS])
     existing_assessments = pd.MultiIndex.from_frame(existing.loc[:, _ASSESSMENT_KEY_COLUMNS])

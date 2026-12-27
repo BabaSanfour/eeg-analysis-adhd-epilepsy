@@ -348,9 +348,10 @@ def build_cohort_counts(
 
 
 def build_histogram_data(
+    fits_df: pd.DataFrame,
+    predictions_dir: Path,
     chance_df: pd.DataFrame,
     group_specs: Sequence[Mapping[str, Any]],
-    scores_by_cell: Mapping[tuple[str, str, bool, str], tuple[xr.DataArray, pd.DataFrame]],
 ) -> dict[str, dict[str, Any]]:
     """Select each group's best cell and precompute anonymous code-keyed histogram data."""
     desc = chance_df.query("kind == 'descriptors' and search_variant == 'all'")
@@ -361,7 +362,8 @@ def build_histogram_data(
         pool = grp.loc[grp["above_chance"].astype(bool)] if grp["above_chance"].any() else grp
         best = pool.loc[pool["highest_auc"].idxmax()]
         scope, matched = str(best["scope"]), bool(best["matched"])
-        scores, meta = scores_by_cell[(coh, tgt, matched, scope)]
+        cell = dict(cohort=coh, target=tgt, matched=matched, scope=scope)
+        scores, meta = load_cell_score_matrix(fits_df, predictions_dir, kind="descriptors", **cell)
         data = drop_incomplete_pairs(scores, require_balanced_labels=True) if matched else scores
         keys = [analysis_key(r) for _, r in meta.iterrows()]
         vec = data.to_numpy()[keys.index(str(best["best_analysis"]))]
@@ -557,25 +559,7 @@ def build_decoding_figure_inputs(
         coverage_fraction=float(summary_cfg["coverage_fraction"]),
         n_shuffles=int(summary_cfg["n_shuffles"]),
     )
-    desc = chance_df.query("kind == 'descriptors' and search_variant == 'all'")
-    scores_by_cell: dict[tuple[str, str, bool, str], tuple[xr.DataArray, pd.DataFrame]] = {}
-    for spec in group_specs:
-        coh, tgt = str(spec["cohort"]), str(spec["target"])
-        grp = desc.loc[(desc["cohort"] == coh) & (desc["target"] == tgt)]
-        pool = grp.loc[grp["above_chance"].astype(bool)] if grp["above_chance"].any() else grp
-        best = pool.loc[pool["highest_auc"].idxmax()]
-        key = (coh, tgt, bool(best["matched"]), str(best["scope"]))
-        if key not in scores_by_cell:
-            scores_by_cell[key] = load_cell_score_matrix(
-                fits_df,
-                predictions_dir,
-                cohort=coh,
-                target=tgt,
-                matched=key[2],
-                scope=key[3],
-                kind="descriptors",
-            )
-    hists = build_histogram_data(chance_df, group_specs, scores_by_cell)
+    hists = build_histogram_data(fits_df, predictions_dir, chance_df, group_specs)
     return {
         "cohort_counts": write_json(output_dir / "cohort_counts.json", cohort),
         "histogram_data": write_json(output_dir / "histogram_data.json", hists),
