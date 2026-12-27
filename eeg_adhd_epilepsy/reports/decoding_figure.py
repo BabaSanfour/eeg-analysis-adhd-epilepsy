@@ -345,9 +345,9 @@ def build_decoding_figure(
         fig = plt.figure(figsize=figsize, facecolor=SURFACE)
         for pcfg in config["panels"]:
             _draw_panel(fig, pcfg, tables, by_id)
-        if "bottom_legend" in fcfg and fcfg["bottom_legend"] is not None:
+        if "bottom_legend" in fcfg:
             draw_bottom_legend(fig, fcfg["bottom_legend"], float(fcfg["width_mm"]))
-        if "cloud_legend" in fcfg and fcfg["cloud_legend"] is not None:
+        if "cloud_legend" in fcfg:
             draw_cloud_legend(fig, fcfg["cloud_legend"])
         out_dir, stem = Path(out["output_dir"]), str(out["figure_stem"])
         pdf_p = save_fig(

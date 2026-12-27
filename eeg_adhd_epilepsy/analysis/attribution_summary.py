@@ -256,12 +256,8 @@ def build_panel_tables(
         .merge(tables["sfs10_electrode_freq"][feat_cols], on=["group_id", "unit_name"], how="left")
         .merge(sfs_ch, on=["cohort", "target"], how="left")
     )
-    by_sc = tables["unit_by_scope_chance"]
-    elec_parts = [
-        cross_elec,
-        *([by_sc.query("analysis_mode == 'sensor'")] if not by_sc.empty else []),
-    ]
-    elec = pd.concat(elec_parts, ignore_index=True)
+    by_sc = tables["unit_by_scope_chance"].query("analysis_mode == 'sensor'")
+    elec = pd.concat([cross_elec, by_sc], ignore_index=True)
     elec["channel_order"] = elec["unit_name"].astype(str).map(ch_order).astype(int)
     elec = elec.sort_values(["scope", "group_id", "channel_order"], kind="stable").reset_index(
         drop=True
@@ -269,10 +265,9 @@ def build_panel_tables(
     for flag, col in (("is_highest_auc", "highest_auc"), ("is_highest_pick", "fold_presence_pct")):
         elec[flag] = False
         valid = elec.loc[elec[col].notna()]
-        if not valid.empty:
-            elec.loc[
-                valid.groupby(["cohort", "target", "scope"], sort=False)[col].idxmax(), flag
-            ] = True
+        elec.loc[valid.groupby(["cohort", "target", "scope"], sort=False)[col].idxmax(), flag] = (
+            True
+        )
     return {
         "feature_panel_summary": feature_panel,
         "descriptor_spearman_rho": spearman_rho,

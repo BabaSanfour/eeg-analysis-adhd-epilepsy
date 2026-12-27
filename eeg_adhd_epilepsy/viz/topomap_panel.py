@@ -14,6 +14,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 from matplotlib.gridspec import SubplotSpec
 
+from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.viz import decoding_style as ds
 from eeg_adhd_epilepsy.viz import panel_parts as pp
 
@@ -22,7 +23,7 @@ from eeg_adhd_epilepsy.viz import panel_parts as pp
 def _mne_info_19() -> Any:
     legacy = {"T3": "T7", "T4": "T8", "T5": "P7", "T6": "P8"}
     return info_from_montage(
-        [legacy[ch] if ch in legacy else ch for ch in ds.CHANNELS_19],
+        [legacy[ch] if ch in legacy else ch for ch in BASIC_1020_CHANNELS],
         montage="easycap-M1",
         sfreq=200.0,
     )
@@ -32,7 +33,7 @@ def draw_topomap_panel(
     fig: Figure, subspec: SubplotSpec, panel_cfg: Mapping[str, Any], panel_df: pd.DataFrame
 ) -> None:
     """Render a 2x4 or 2x8 grid of 19-channel scalp maps from precomputed ``panel_df``."""
-    pos, channels = subspec.get_position(fig), ds.CHANNELS_19
+    pos, channels = subspec.get_position(fig), BASIC_1020_CHANNELS
     n_ch, groups = len(channels), list(panel_cfg["groups"])
     fig_w, fig_h = fig.get_size_inches() * ds.MM_PER_INCH
     diam = 16.4
