@@ -106,3 +106,49 @@ def test_sfs10_pick_rates(tmp_path):
     elec_got = dict(zip(elec_df["unit_name"], elec_df["fold_presence_pct"], strict=True))
     assert feat_got == {"abs_beta": 50.0, "lziv_complexity": 50.0, "rel_beta": 100.0}
     assert elec_got == {"F7": 50.0, "T6": 100.0}
+
+
+@pytest.mark.unit
+def test_build_panel_tables():
+    codes, sfs = ["f_c", "f_e1", "f_e2", "f_dec"], ["rel", "fit_quality", "entropy", "ratio"]
+    cat = pd.DataFrame({"code_name": codes, "plain_name": codes, "subfamily_code": sfs})
+    uc = "group_id cohort target scope analysis_mode unit_name highest_auc above_chance".split()
+    g1, g2 = ("all", "c1", (0.8, 0.6, 0.7, 0.5)), ("other", "c2", (0.7, 0.5, 0.6, 0.8))
+    ur = [
+        (g, c, "t1", "best", "descriptor", u, a, u == "f_c")
+        for g, c, xs in (g1, g2)
+        for u, a in zip(codes, xs, strict=True)
+    ]
+    ur += [
+        ("all", "c1", "t1", "best", "sensor", ch, v, True)
+        for ch, v in (("Fp1", 0.61), ("T6", 0.74))
+    ]
+    fc, sc = ["group_id", "unit_name", "fold_presence_pct"], ["cohort", "target", "above_chance"]
+    ff = [
+        ("all", "f_e2", 60.0),
+        ("all", "f_e1", 40.0),
+        ("all", "f_dec", 10.0),
+        ("other", "f_dec", 99.0),
+    ]
+    ef, sf = [("all", "Fp1", 80.0), ("all", "T6", 20.0)], [("c1", "t1", True), ("c2", "t1", False)]
+    fp_cfg = {"consistent_cohorts": ["c1", "c2"], "extra_pick_group": "all", "extra_pick_count": 2}
+    out = asum.build_panel_tables(
+        {
+            "unit_cross_scope_chance": pd.DataFrame(ur, columns=uc),
+            "unit_by_scope_chance": pd.DataFrame(),
+            "sfs10_feature_freq": pd.DataFrame(ff, columns=fc),
+            "sfs10_electrode_freq": pd.DataFrame(ef, columns=fc),
+            "flat_sfs10_chance": pd.DataFrame(sf, columns=sc),
+        },
+        catalog=cat,
+        config={"feature_panel": fp_cfg},
+    )
+    fp = out["feature_panel_summary"].query("group_id == 'all'").sort_values("row_order")
+    assert fp["unit_name"].tolist() == ["f_c", "f_e1", "f_e2"]
+    assert fp["is_consistent"].tolist() == [True, False, False]
+    assert fp["subfamily_code"].tolist() == ["rel", "fit_quality", "entropy"]
+    rho = out["descriptor_spearman_rho"].set_index(["group_1", "group_2"])["spearman_rho"]
+    assert np.isclose(rho.loc[("all", "all")], 1.0) and np.isclose(rho.loc[("all", "other")], -0.2)
+    el = out["electrode_panel_summary"].set_index("unit_name")
+    assert el.loc["T6", "is_highest_auc"] and not el.loc["Fp1", "is_highest_auc"]
+    assert el.loc["Fp1", "is_highest_pick"] and not el.loc["T6", "is_highest_pick"]

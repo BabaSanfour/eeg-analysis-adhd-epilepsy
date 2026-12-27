@@ -1,9 +1,7 @@
 # Configuration for Supplementary Figure S6: electrodes by eye state and bandwidth/artefact checks.
 paths:
   labels: "decoding_labels.yaml"
-  descriptors_yaml: "../descriptors.yaml"
-  descriptor_catalog_table: "descriptor_catalog_table.yaml"
-  unit_by_scope_chance: "derived/attribution/unit_by_scope_chance.parquet"
+  electrode_panel_summary: "derived/attribution/electrode_panel_summary.parquet"
   sensitivity_summary: "derived/attribution/sensitivity_summary.parquet"
 
 figure:
@@ -13,8 +11,6 @@ figure:
   png_dpi: 300
   min_font_pt: 7.0
   fonts: {base: 7.0, tick: 7.0, legend: 7.0, label: 7.2, value: 7.2, subhead: 7.6, title: 8.5}
-  bottom_legend: null
-  cloud_legend: null
 
 outputs:
   output_dir: "figures"
@@ -22,13 +18,23 @@ outputs:
   numbers_csv: "figures/feature_electrode_sensitivity_numbers.csv"
   numbers_format: "standard"
   max_dropped_rows: 0
-  reference_clouds: []
+
+_paired_base: &paired_base
+  type: "paired"
+  group_id: "all"
+  height_ratios: [8.1, 12.5, 40.5]
+  xlim: [0.495, 0.656]
+  xticks: [0.50, 0.55, 0.60, 0.65]
+  ref_x: 0.50
+  xlabel: "Highest AUC per child"
 
 panels:
   - id: "a"
     type: "topomap"
-    source: "unit_by_scope_chance"
+    source: "electrode_panel_summary"
     scopes: [EC_baseline, EO_baseline]
+    value_col: "highest_auc"
+    highest_col: "is_highest_auc"
     groups:
       - {label: "All children", cohort: pooled_01_all_subjects_total, target: med_adhd_vs_ctrl}
       - {label: "Without\nautism", cohort: pooled_03_no_autism_total, target: med_adhd_vs_ctrl}
@@ -49,7 +55,6 @@ panels:
     top_pad_mm: 13.8
     row_labels: ["Eyes closed", "Eyes open"]
     cmap: "auc_purple"
-    below_cmap: null
     vlim: [0.50, 0.80]
     value_fmt: "{:.2f}"
     colorbar:
@@ -57,18 +62,20 @@ panels:
       tick_labels: ["0.50", "0.65", "0.80"]
       label: "Highest AUC"
       label_box_x: 0.008824
-      swatch: null
     key:
       box: [0.273529, 0.540000, 0.505882, 0.022145]
       second_x: 0.44
+      above_chance_label: "Above chance (95%)"
+      highest_label: "Highest electrode"
 
-  - id: "b"
-    type: "paired"
+  - <<: *paired_base
+    id: "b"
     title: "b   1\u201345 Hz against 1\u201330 Hz, all children"
     box: [0.008824, 0.605882, 0.508651, 0.085813]
     col_width_ratios: [40.0, 38.5, 20.0]
     col_wspace: 0.0457
     show_labels: true
+    group_labels: {descriptor: "Feature\ntypes", sensor: "Electrodes"}
     val_a_col: "auc_1_45"
     val_b_col: "auc_1_30"
     diff_col: "diff_1_30_minus_1_45"
@@ -77,8 +84,8 @@ panels:
     marker_b: {marker: "D", ms: 3.7, label: "1\u201330 Hz"}
     chance_legend_label: "Chance (95%, pooled)"
 
-  - id: "c"
-    type: "paired"
+  - <<: *paired_base
+    id: "c"
     title: "c   All windows against artefacts\nremoved, 1\u201345 Hz"
     box: [0.635294, 0.988235, 0.508651, 0.085813]
     col_width_ratios: [38.5, 20.0]
@@ -90,4 +97,3 @@ panels:
     value_header: "Artefacts removed\nminus all windows\nAUC"
     label_a: "All windows"
     marker_b: {marker: "s", ms: 3.9, label: "Artefacts removed"}
-    chance_legend_label: null
