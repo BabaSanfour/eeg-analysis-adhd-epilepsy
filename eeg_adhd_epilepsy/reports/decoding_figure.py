@@ -14,7 +14,7 @@ from coco_pipe.io import read_json, read_table
 from matplotlib.figure import Figure
 
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
-    prepare_histogram_panels,
+    histogram_percentages,
     select_cloud_rows,
 )
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
@@ -142,7 +142,10 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
                 ignore_index=True,
             )
         elif ptype == "histograms":
-            panel_data[pid] = prepare_histogram_panels(pcfg, tables["histogram_data"])
+            gkeys = [str(g["group_key"]) for g in pcfg["groups"]]
+            panel_data[pid] = histogram_percentages(
+                tables["histogram_data"], gkeys, n_bins=int(pcfg.get("n_bins", 12))
+            )
         elif ptype == "cloud":
             panel_data[pid] = select_cloud_rows(
                 tables["analysis_summaries"],
@@ -329,7 +332,10 @@ def _draw_panel(
             t_key = str(pcfg["table"]) if "table" in pcfg else "chance_summary"
             draw_score_panel(fig, gs[0, 0], pcfg, tables[t_key], title_x=tx)
         elif ptype == "histograms":
-            draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["panel_data"][pid], title_x=tx)
+            bins, pcts = tables["panel_data"][pid]
+            draw_child_histograms_panel(
+                fig, gs[0, 0], pcfg, tables["histogram_data"], bins, pcts, title_x=tx
+            )
         else:
             peaks_arg = [by_id[str(k)] for k in pcfg["peaks_from_panel"]]
             nc = tables["null_curves"] if pcfg["null_curve_key"] is not None else None

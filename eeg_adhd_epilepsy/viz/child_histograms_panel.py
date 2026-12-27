@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import matplotlib.gridspec as gridspec
@@ -60,27 +61,33 @@ def _draw_bars(
     dist: Mapping[str, Any],
     p_pos: np.ndarray,
     p_neg: np.ndarray,
-    geom: Mapping[str, Any],
+    *,
+    xlim: tuple[float, float],
+    centers: np.ndarray,
+    bw: float,
+    y_half: float,
+    xticks: Sequence[float],
+    yticks: Sequence[int],
     idx: int,
     n_cols: int,
     panel_cfg: Mapping[str, Any],
 ) -> None:
     above = bool(dist["above_chance"])
-    ax.set(xlim=(geom["lo_x"], geom["hi_x"]), ylim=(-geom["y_half"], geom["y_half"]))
+    ax.set(xlim=xlim, ylim=(-y_half, y_half))
     pos_fc = resolve_color(str(spec["color"])) if above else COL_MID_GREY
     ax.bar(
-        geom["centers"],
+        centers,
         p_pos,
-        width=geom["bw"] * 0.90,
+        width=bw * 0.90,
         color=pos_fc,
         edgecolor=INK if above else COL_SLATE,
         lw=0.30,
         zorder=2.5,
     )
     ax.bar(
-        geom["centers"],
+        centers,
         -p_neg,
-        width=geom["bw"] * 0.90,
+        width=bw * 0.90,
         color=COL_HIST_NEG,
         edgecolor=COL_GREY,
         lw=0.30,
@@ -94,12 +101,12 @@ def _draw_bars(
         lw=0.80,
         zorder=4.0,
     )
-    ax.set_xticks(geom["xticks"])
-    ax.set_xticklabels([f"{v:.1f}" for v in geom["xticks"]], color=INK_SEC)
+    ax.set_xticks(xticks)
+    ax.set_xticklabels([f"{v:.1f}" for v in xticks], color=INK_SEC)
     ax.tick_params(axis="x", length=1.8, width=0.5, pad=1.4)
     if idx == 0:
-        ax.set_yticks(geom["yticks"])
-        ax.set_yticklabels([str(abs(v)) for v in geom["yticks"]], color=INK)
+        ax.set_yticks(yticks)
+        ax.set_yticklabels([str(abs(v)) for v in yticks], color=INK)
         ax.tick_params(axis="y", length=1.8, width=0.5, pad=1.4)
         ax.set_ylabel(
             str(panel_cfg["ylabel"]),
@@ -119,19 +126,32 @@ def draw_child_histograms_panel(
     fig: Figure,
     subspec: SubplotSpec,
     panel_cfg: Mapping[str, Any],
-    prepared: Mapping[str, Any],
+    histograms: Mapping[str, Mapping[str, Any]],
+    bins: np.ndarray,
+    percentages: Mapping[str, tuple[np.ndarray, np.ndarray]],
     *,
     title_x: float = 0.0,
 ) -> None:
-    """Draw mirrored per-child score histograms directly from precomputed ``prepared`` data."""
-    geom, items = prepared["geom"], prepared["items"]
+    """Draw mirrored per-child score histograms from precomputed bin edges and percentages."""
+    lo_x, hi_x = float(bins[0]), float(bins[-1])
+    bw = float(bins[1] - bins[0])
+    centers = 0.5 * (bins[:-1] + bins[1:])
+    max_p = max(max(float(p.max()), float(n.max())) for p, n in percentages.values())
+    y_half = max(12.0, max_p * 1.15)
+    step = 10 if y_half <= 28 else (15 if y_half <= 42 else 20)
+    top_t = max(step, int(math.floor((max_p * 1.02) / step) * step))
+    yticks = [-top_t, 0, top_t]
+    t_lo, t_hi = round(lo_x + 0.1 * (hi_x - lo_x), 1), round(hi_x - 0.1 * (hi_x - lo_x), 1)
+    xticks = sorted({t_lo, round(0.5 * (t_lo + t_hi), 1), t_hi})
+
     ax_t = fig.add_subplot(subspec)
     ax_t.axis("off")
     ax_t.set_facecolor("none")
     pad_kw = {"pad": float(panel_cfg["title_pad"])} if "title_pad" in panel_cfg else {}
     ax_t.set_title(str(panel_cfg["title"]), loc="left", **pad_kw).set_x(title_x)
 
-    n_cols = len(items)
+    groups = panel_cfg["groups"]
+    n_cols = len(groups)
     last_scale = float(panel_cfg.get("last_col_scale", 1.12))
     widths = [1.0] * (n_cols - 1) + [last_scale]
     hdr_r = float(panel_cfg.get("header_height_ratio", 0.285))
@@ -144,8 +164,24 @@ def draw_child_histograms_panel(
         hspace=float(panel_cfg.get("header_hspace", 0.06)),
         wspace=float(panel_cfg.get("col_wspace", 0.16)),
     )
-    for idx, (spec, dist, p_pos, p_neg) in enumerate(items):
+    for idx, spec in enumerate(groups):
+        gkey = str(spec["group_key"])
+        dist = histograms[gkey]
+        p_pos, p_neg = percentages[gkey]
         _draw_header(fig.add_subplot(gs[0, idx]), spec, dist, panel_cfg)
         _draw_bars(
-            fig.add_subplot(gs[1, idx]), spec, dist, p_pos, p_neg, geom, idx, n_cols, panel_cfg
+            fig.add_subplot(gs[1, idx]),
+            spec,
+            dist,
+            p_pos,
+            p_neg,
+            xlim=(lo_x, hi_x),
+            centers=centers,
+            bw=bw,
+            y_half=y_half,
+            xticks=xticks,
+            yticks=yticks,
+            idx=idx,
+            n_cols=n_cols,
+            panel_cfg=panel_cfg,
         )

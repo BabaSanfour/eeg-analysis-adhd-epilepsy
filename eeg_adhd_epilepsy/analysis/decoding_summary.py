@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import math
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -58,9 +57,9 @@ __all__ = [
     "build_null_curves",
     "build_schematic_counts",
     "build_score_matrix",
+    "histogram_percentages",
     "load_cell_score_matrix",
     "merge_chance_shards",
-    "prepare_histogram_panels",
     "select_cloud_rows",
     "summarize_histogram_group",
 ]
@@ -403,41 +402,31 @@ def select_cloud_rows(
     return raw.loc[valid], n_drop
 
 
-def prepare_histogram_panels(
-    panel_cfg: Mapping[str, Any], histograms: Mapping[str, Mapping[str, Any]]
-) -> dict[str, Any]:
-    """Compute shared bin edges, axis bounds, and ADHD/non-ADHD histogram percentages."""
-    splits = []
-    for spec in panel_cfg["groups"]:
-        dist = histograms[str(spec["group_key"])]
+def histogram_percentages(
+    histograms: Mapping[str, Mapping[str, Any]],
+    group_keys: Sequence[str],
+    *,
+    n_bins: int = 12,
+) -> tuple[np.ndarray, dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """Compute shared bin edges and ADHD/non-ADHD child percentages per group."""
+    splits: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for gkey in group_keys:
+        dist = histograms[gkey]
         y, sc = np.asarray(dist["labels"], int), np.asarray(dist["scores"], float)
         ok = np.isfinite(sc) & np.isin(y, [0, 1])
-        splits.append((spec, dist, sc[ok & (y == 1)], sc[ok & (y == 0)]))
-    cat = np.concatenate([np.concatenate([sn, sp]) for _, _, sp, sn in splits])
+        splits[gkey] = (sc[ok & (y == 1)], sc[ok & (y == 0)])
+    cat = np.concatenate([np.concatenate([sn, sp]) for sp, sn in splits.values()])
     lo_x = float(np.floor(np.percentile(cat, 0.5) * 20.0) / 20.0)
     hi_x = float(np.ceil(np.percentile(cat, 99.5) * 20.0) / 20.0)
-    bins = np.linspace(lo_x, hi_x, int(panel_cfg.get("n_bins", 12)) + 1)
-    h_pos = [100.0 * np.histogram(sp, bins=bins)[0] / len(sp) for _, _, sp, _ in splits]
-    h_neg = [100.0 * np.histogram(sn, bins=bins)[0] / len(sn) for _, _, _, sn in splits]
-    max_p = max(max(float(p.max()), float(n.max())) for p, n in zip(h_pos, h_neg, strict=True))
-    y_half = max(12.0, max_p * 1.15)
-    step = 10 if y_half <= 28 else (15 if y_half <= 42 else 20)
-    top_t = max(step, int(math.floor((max_p * 1.02) / step) * step))
-    t_lo, t_hi = round(lo_x + 0.1 * (hi_x - lo_x), 1), round(hi_x - 0.1 * (hi_x - lo_x), 1)
-    geom = {
-        "lo_x": lo_x,
-        "hi_x": hi_x,
-        "bw": float(bins[1] - bins[0]),
-        "centers": 0.5 * (bins[:-1] + bins[1:]),
-        "y_half": y_half,
-        "yticks": [-top_t, 0, top_t],
-        "xticks": sorted({t_lo, round(0.5 * (t_lo + t_hi), 1), t_hi}),
+    bins = np.linspace(lo_x, hi_x, int(n_bins) + 1)
+    pcts = {
+        gkey: (
+            100.0 * np.histogram(sp, bins=bins)[0] / len(sp),
+            100.0 * np.histogram(sn, bins=bins)[0] / len(sn),
+        )
+        for gkey, (sp, sn) in splits.items()
     }
-    items = [
-        (spec, dist, pp, pn)
-        for (spec, dist, _, _), pp, pn in zip(splits, h_pos, h_neg, strict=True)
-    ]
-    return {"geom": geom, "items": items}
+    return bins, pcts
 
 
 def build_schematic_counts(
