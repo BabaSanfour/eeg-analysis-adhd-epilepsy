@@ -26,16 +26,15 @@ outputs:
 panels:
   - id: "a"
     type: "heatmap"
-    mode: "split_block"
     source: "unit_cross_scope_chance"
     groups:
-      - {group_id: girls, label: "Girls", cohort: pooled_01_all_subjects_female, target: med_adhd_vs_ctrl}
-      - {group_id: boys, label: "Boys", cohort: pooled_01_all_subjects_male, target: med_adhd_vs_ctrl}
-      - {group_id: age_5_8, label: "5\u20138 years", cohort: pooled_01_all_subjects_age_5-8, target: med_adhd_vs_ctrl}
-      - {group_id: age_9_12, label: "9\u201312 years", cohort: pooled_01_all_subjects_age_9-12, target: med_adhd_vs_ctrl}
-      - {group_id: age_13_18, label: "13\u201318 years", cohort: pooled_01_all_subjects_age_13-18, target: med_adhd_vs_ctrl}
-      - {group_id: mph_ldx, label: "MPH / LDX", cohort: mphldx_01_all_subjects_total, target: ldx_vs_mph}
-      - {group_id: med_unmed, label: "Medicated /\nunmedicated", cohort: medunmed_01_all_subjects_total, target: med_vs_unmed_adhd}
+      - {label: "Girls", cohort: pooled_01_all_subjects_female, target: med_adhd_vs_ctrl}
+      - {label: "Boys", cohort: pooled_01_all_subjects_male, target: med_adhd_vs_ctrl}
+      - {label: "5\u20138 years", cohort: pooled_01_all_subjects_age_5-8, target: med_adhd_vs_ctrl}
+      - {label: "9\u201312 years", cohort: pooled_01_all_subjects_age_9-12, target: med_adhd_vs_ctrl}
+      - {label: "13\u201318 years", cohort: pooled_01_all_subjects_age_13-18, target: med_adhd_vs_ctrl}
+      - {label: "MPH / LDX", cohort: mphldx_01_all_subjects_total, target: ldx_vs_mph}
+      - {label: "Medicated /\nunmedicated", cohort: medunmed_01_all_subjects_total, target: med_vs_unmed_adhd}
     title: "a   Feature types"
     title_x: 0.011765
     title_y: 0.989906
@@ -60,8 +59,7 @@ panels:
         label: "At or below chance"
 
   - id: "b"
-    type: "heatmap"
-    mode: "lower_triangle"
+    type: "correlation"
     group_order: [all, no_autism, with_epilepsy, no_epilepsy, neither, mph, ldx, unmed]
     y_labels: ["Without autism", "With epilepsy", "Without epilepsy", "Neither epilepsy\nnor autism", "MPH", "LDX", "Unmedicated"]
     x_labels: ["All\nchildren", "Without\nautism", "With\nepilepsy", "Without\nepilepsy", "Neither", "MPH", "LDX"]
@@ -77,8 +75,7 @@ panels:
       swatch: null
 
   - id: "c"
-    type: "heatmap"
-    mode: "lower_triangle"
+    type: "correlation"
     group_order: [girls, boys, age_5_8, age_9_12, age_13_18, mph_ldx, med_unmed]
     y_labels: ["Boys", "5\u20138 years", "9\u201312 years", "13\u201318 years", "MPH / LDX", "Medicated /\nunmedicated"]
     x_labels: ["Girls", "Boys", "5\u20138 y", "9\u201312 y", "13\u201318 y", "MPH /\nLDX"]

@@ -8,6 +8,7 @@ from typing import Any
 
 import matplotlib.colors as mcolors
 import matplotlib.lines as mlines
+import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
@@ -34,6 +35,7 @@ __all__ = [
     "DEFAULT_FONTS",
     "INK",
     "INK_SEC",
+    "LABEL_LINESPACING",
     "MEDICATION_COLORS",
     "MM_PER_INCH",
     "PANEL_TITLE_PAD_PT",
@@ -41,6 +43,7 @@ __all__ = [
     "SURFACE",
     "add_blank_axes",
     "draw_bracket_labels",
+    "draw_panel_title_and_colorbar",
     "font_pt",
     "pub_style",
     "resolve_color",
@@ -50,7 +53,7 @@ __all__ = [
     "draw_cloud_legend",
 ]
 
-MM_PER_INCH, PANEL_TITLE_PAD_PT = 25.4, 4.5
+MM_PER_INCH, PANEL_TITLE_PAD_PT, LABEL_LINESPACING = 25.4, 4.5, 1.0
 INK, INK_SEC, SURFACE = "#0B0B0B", "#4F4E4B", "#FFFFFF"
 COL_ADHD, COL_CHANCE_CURVE, COL_CHARCOAL = "#111827", "#1F2937", "#374151"
 COL_SLATE, COL_GREY, COL_MID_GREY = "#4B5563", "#6B7280", "#8C9099"
@@ -175,7 +178,6 @@ def draw_bracket_labels(
     brackets: Sequence[tuple[str, float, float, str]],
     line_x: float,
     text_x: float,
-    linespacing: float = 0.85,
     transform: Any | None = None,
 ) -> None:
     """Draw vertical group brackets with bold right-aligned labels."""
@@ -187,12 +189,57 @@ def draw_bracket_labels(
         ha="right",
         va="center",
         transform=tx,
-        linespacing=linespacing,
+        linespacing=LABEL_LINESPACING,
         clip_on=False,
     )
     for label, y0, y1, color in brackets:
         ax.plot([line_x, line_x], [y0 - 0.34, y1 + 0.34], **line_kw)
         ax.text(text_x, 0.5 * (y0 + y1), label, color=color, **txt_kw)
+
+
+def draw_panel_title_and_colorbar(
+    fig: Figure,
+    panel_cfg: Mapping[str, Any],
+    cmap_name: str,
+    vlim: tuple[float, float],
+) -> None:
+    """Draw a figure-level panel title and optional horizontal colourbar with swatch."""
+    fig.text(
+        float(panel_cfg["title_x"]),
+        float(panel_cfg["title_y"]),
+        str(panel_cfg["title"]),
+        fontsize=font_pt("title"),
+        fontweight="bold",
+        color=INK,
+        va="top",
+        linespacing=LABEL_LINESPACING,
+    )
+    if (cbar_cfg := panel_cfg["colorbar"]) is None:
+        return
+    x0, y0, width, height = (float(val) for val in cbar_cfg["box"])
+    vmin, vmax = vlim
+    norm = (
+        mcolors.TwoSlopeNorm(0.0, vmin, vmax)
+        if vmin < 0.0 < vmax
+        else mcolors.Normalize(vmin, vmax, clip=True)
+    )
+    legend_fs = font_pt("legend")
+    mappable = plt.cm.ScalarMappable(norm, resolve_heatmap_cmap(cmap_name))
+    cbar = fig.colorbar(
+        mappable, cax=fig.add_axes((x0, y0, width, height)), orientation="horizontal"
+    )
+    ticks = [vmin, 0.5 * (vmin + vmax), vmax]
+    cbar.set_ticks(ticks, labels=[str(lbl) for lbl in cbar_cfg["tick_labels"]])
+    cbar.ax.tick_params(labelsize=legend_fs, length=1.4, width=0.45, pad=1.0, colors=INK)
+    cbar.outline.set(linewidth=0.45, edgecolor=INK_SEC)
+    text_kw = {"fontsize": legend_fs, "va": "center"}
+    lbl_x = float(cbar_cfg["label_box_x"])
+    fig.text(lbl_x, y0 + 0.5 * height, str(cbar_cfg["label"]), color=INK, **text_kw)
+    if (swatch := cbar_cfg["swatch"]) is not None:
+        swatch_ax, rect_w = add_blank_axes(fig, swatch["box"]), float(swatch["rect_width"])
+        rect = mpatches.Rectangle((0.01, 0.18), rect_w, 0.64, lw=0.45)
+        swatch_ax.add_patch(rect).set(fc=str(swatch["facecolor"]), ec=COL_LIGHT_GREY)
+        swatch_ax.text(0.03 + rect_w, 0.5, str(swatch["label"]), color=INK_SEC, **text_kw)
 
 
 def resolve_heatmap_cmap(name: str) -> mcolors.Colormap:

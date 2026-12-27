@@ -32,7 +32,12 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     draw_cloud_legend,
     pub_style,
 )
-from eeg_adhd_epilepsy.viz.heatmap_panel import draw_heatmap_panel, prepare_heatmap_data
+from eeg_adhd_epilepsy.viz.heatmap_panel import (
+    draw_correlation_panel,
+    draw_heatmap_panel,
+    prepare_correlation_data,
+    prepare_heatmap_data,
+)
 from eeg_adhd_epilepsy.viz.score_panel import (
     draw_interval_panel,
     draw_paired_panel,
@@ -45,22 +50,12 @@ from eeg_adhd_epilepsy.viz.workflow_panel import draw_workflow_panel
 
 __all__ = ["build_decoding_figure", "load_figure_tables", "main"]
 
-_PANEL_TABLES = {
-    "cohort": ("cohort_counts",),
-    "workflow": ("schematic_counts",),
-    "score": ("chance_summary",),
-    "histograms": ("histogram_data",),
-    "cloud": ("analysis_summaries", "chance_summary"),
-    "interval": ("medication_contrast",),
-    "paired": ("sensitivity_summary",),
-}
-
 
 def _paired_frame(tables: Mapping[str, Any]) -> pd.DataFrame:
     subset = tables["sensitivity_summary"].query("group_id == 'all'").reset_index(drop=True)
     desc_map = dict(tables["descriptor_catalog"][["code_name", "plain_name"]].to_numpy())
     labels = [
-        desc_map[u] if m == "descriptor" else f"Electrode {u}"
+        desc_map[u] if m == "descriptor" else str(u)
         for m, u in zip(subset["analysis_mode"], subset["unit_name"], strict=True)
     ]
     return subset.assign(display_label=labels)
@@ -75,37 +70,17 @@ def _interval_frame(pcfg: Mapping[str, Any], grid: Mapping[str, Any]) -> pd.Data
 
 
 def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Read each derived table required by ``config['panels']`` once via ``coco_pipe.io``."""
-    panels, paths = config["panels"], config["paths"]
-    needed: set[str] = set()
-    for panel in panels:
-        ptype = str(panel["type"])
-        if "source" in panel:
-            needed.add(str(panel["source"]))
-        elif ptype == "score":
-            needed.add(str(panel.get("table", "chance_summary")))
-        elif ptype in _PANEL_TABLES:
-            needed.update(_PANEL_TABLES[ptype])
-        if ptype == "heatmap":
-            needed.add("unit_cross_scope_chance")
-        if panel.get("below_cmap") is not None:
-            needed.add("flat_sfs10_chance")
-    if "descriptors_yaml" in paths:
-        needed.add("descriptor_catalog")
-    refs = config["outputs"]["reference_clouds"]
-    cloud_items = [*(p for p in panels if p["type"] == "cloud"), *refs]
-    if any(i["null_curve_key"] is not None for i in cloud_items):
-        needed.add("null_curves")
-    labels = config["labels"]
+    """Read every derived table listed under ``config['paths']`` once via ``coco_pipe.io``."""
+    paths, labels = config["paths"], config["labels"]
     tables: dict[str, Any] = {}
-    for name in sorted(needed):
-        if name == "descriptor_catalog":
-            catalog_cfg = load_yaml_config(Path(paths["descriptor_catalog_table"]))
-            tables[name] = build_descriptor_catalog(
-                Path(paths["descriptors_yaml"]), catalog_cfg=catalog_cfg, labels=labels
-            )
+    if "descriptors_yaml" in paths:
+        catalog_cfg = load_yaml_config(Path(paths["descriptor_catalog_table"]))
+        tables["descriptor_catalog"] = build_descriptor_catalog(
+            Path(paths["descriptors_yaml"]), catalog_cfg=catalog_cfg, labels=labels
+        )
+    for name, raw_path in paths.items():
+        if name in ("labels", "descriptors_yaml", "descriptor_catalog_table"):
             continue
-        raw_path = paths[name]
         if isinstance(raw_path, list):
             frames = [read_table(Path(item), drop_all_empty=False) for item in raw_path]
             df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
@@ -217,6 +192,8 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
             rows.extend({"panel": pid, **row} for row in _paired_frame(tables).to_dict("records"))
         elif ptype == "heatmap":
             rows.extend({"panel": pid, **row} for row in prepare_heatmap_data(pcfg, tables)[1])
+        elif ptype == "correlation":
+            rows.extend({"panel": pid, **row} for row in prepare_correlation_data(pcfg, tables)[1])
         elif ptype == "topomap":
             rows.extend({"panel": pid, **row} for row in prepare_topomap_items(pcfg, tables)[1])
         elif ptype == "histograms":
@@ -318,6 +295,8 @@ def _draw_panel(
         draw_paired_panel(fig, gs[0, 0], pcfg, _paired_frame(tables))
     elif ptype == "heatmap":
         draw_heatmap_panel(fig, gs[0, 0], pcfg, tables)
+    elif ptype == "correlation":
+        draw_correlation_panel(fig, gs[0, 0], pcfg, tables)
     elif ptype == "topomap":
         draw_topomap_panel(fig, gs[0, 0], pcfg, tables)
     elif ptype in ("score", "histograms", "cloud"):

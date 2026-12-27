@@ -9,11 +9,11 @@ from typing import Any
 import mne
 import numpy as np
 from coco_pipe.viz import info_from_montage
+from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 from matplotlib.gridspec import SubplotSpec
 
 from eeg_adhd_epilepsy.viz import decoding_style as ds
-from eeg_adhd_epilepsy.viz.heatmap_panel import _finish_panel
 
 _LEGACY_1020_MAP = {"T3": "T7", "T4": "T8", "T5": "P7", "T6": "P8"}
 _MAP_DIAM_MM = 16.4
@@ -51,16 +51,17 @@ def prepare_topomap_items(
         ]
         subset = sensor_idx.reindex(keys).reset_index()
 
-    items, n_ch, block_idx = [], len(channels), 0
+    items, n_channels, block_idx = [], len(channels), 0
     val_col = "fold_presence_pct" if is_sfs else "highest_auc"
     for _ in scopes:
         for group in groups:
-            chunk = subset.iloc[block_idx * n_ch : (block_idx + 1) * n_ch]
+            chunk = subset.iloc[block_idx * n_channels : (block_idx + 1) * n_channels]
             block_idx += 1
             values = chunk[val_col].to_numpy(float)
             sig_mask = None if is_sfs else chunk["above_chance"].eq(True).to_numpy(bool)
             above = bool(above_index.loc[(group["cohort"], group["target"])]) if is_sfs else None
-            items.append((str(group["map_label"]), values, sig_mask, int(np.argmax(values)), above))
+            map_label = str(group.get("map_label", group["label"]))
+            items.append((map_label, values, sig_mask, int(np.argmax(values)), above))
     return items, subset.to_dict("records")
 
 
@@ -86,10 +87,10 @@ def draw_topomap_panel(
     row_ys = [top_mm + top_pad + r * (_MAP_DIAM_MM + row_gap) for r in range(2)]
     base_fs = ds.font_pt("base")
     if row_labels is not None:
-        r_kw = dict(fontsize=base_fs, fontweight="bold", color=ds.INK, ha="right", va="center")
-        for r_i, text in enumerate(row_labels):
-            ry = 1.0 - (row_ys[r_i] + 0.5 * _MAP_DIAM_MM) / fig_h
-            fig.text((x0 - 1.7) / fig_w, ry, str(text), **r_kw)
+        row_kw = dict(fontsize=base_fs, fontweight="bold", color=ds.INK, ha="right", va="center")
+        for row_idx, text in enumerate(row_labels):
+            row_y = 1.0 - (row_ys[row_idx] + 0.5 * _MAP_DIAM_MM) / fig_h
+            fig.text((x0 - 1.7) / fig_w, row_y, str(text), **row_kw)
     if has_div:
         div_x = (col_xs[int(divider_after)] + _MAP_DIAM_MM + 0.5 * div_gap) / fig_w
         div_top, div_bot = row_ys[0] - 7.0, row_ys[-1] + _MAP_DIAM_MM + 3.4
@@ -122,43 +123,44 @@ def draw_topomap_panel(
         for line in map_ax.lines:
             if line.get_linestyle() != "None" and line.get_marker() != "o":
                 line.set_linewidth(0.50)
-        scatter = next(
-            (
-                c
-                for c in map_ax.collections
-                if hasattr(c, "get_offsets") and len(c.get_offsets()) == 19
-            ),
-            None,
-        )
-        if scatter is not None:
-            scatter.set(sizes=[1.05**2], linewidths=0.25)
-            coords = np.asarray(scatter.get_offsets(), dtype=float)
-            if sig_mask is not None and np.any(sig_mask):
-                px, py = coords[sig_mask, 0], coords[sig_mask, 1]
-                for ms, mec, mew, zo in ((3.9, ds.SURFACE, 1.25, 7.5), (3.3, ds.INK, 0.72, 8.0)):
-                    map_ax.plot(px, py, ms=ms, mec=mec, mew=mew, zorder=zo, **_RING_STYLE)
-            bx, by = coords[best_idx]
-            map_ax.plot(bx, by, zorder=9.0, clip_on=False, **_STAR_STYLE)
-        cx = (col_xs[col_idx] + 0.5 * diam) / fig_w
-        if not top_only or row_idx == 0:
-            hb, ls = (above if is_split else True), (0.90 if top_only else 0.84)
-            hy = 1.0 - (row_ys[row_idx] - 0.45) / fig_h
-            hkw = dict(
-                va="bottom",
-                fontweight="bold" if hb else "normal",
-                color=ds.INK if hb else ds.COL_GREY,
-                linespacing=ls,
-            )
-            fig.text(cx, hy, label, **hkw, **txt_base)
-        fb = above if is_split else bool(sig_mask[best_idx])
-        fy = 1.0 - (row_ys[row_idx] + diam + 0.45) / fig_h
-        footer = f"{channels[best_idx]} ({value_fmt.format(values[best_idx])})"
-        fkw = dict(
-            va="top", fontweight="bold" if fb else "normal", color=ds.INK if fb else ds.COL_GREY
-        )
-        fig.text(cx, fy, footer, **fkw, **txt_base)
+        scatter = next(c for c in map_ax.collections if isinstance(c, PathCollection))
+        scatter.set(sizes=[1.05**2], linewidths=0.25)
+        coords = np.asarray(scatter.get_offsets(), dtype=float)
+        if sig_mask is not None and np.any(sig_mask):
+            px, py = coords[sig_mask, 0], coords[sig_mask, 1]
+            for ms, mec, mew, zo in ((3.9, ds.SURFACE, 1.25, 7.5), (3.3, ds.INK, 0.72, 8.0)):
+                map_ax.plot(px, py, ms=ms, mec=mec, mew=mew, zorder=zo, **_RING_STYLE)
+        bx, by = coords[best_idx]
+        map_ax.plot(bx, by, zorder=9.0, clip_on=False, **_STAR_STYLE)
 
-    _finish_panel(fig, panel_cfg, main_cmap, vlim)
+        center_x = (col_xs[col_idx] + 0.5 * diam) / fig_w
+        if not top_only or row_idx == 0:
+            header_bold = above if is_split else True
+            header_y = 1.0 - (row_ys[row_idx] - 0.55) / fig_h
+            fig.text(
+                center_x,
+                header_y,
+                label,
+                va="bottom",
+                fontweight="bold" if header_bold else "normal",
+                color=ds.INK if header_bold else ds.COL_GREY,
+                linespacing=ds.LABEL_LINESPACING,
+                **txt_base,
+            )
+        footer_bold = above if is_split else bool(sig_mask[best_idx])
+        footer_y = 1.0 - (row_ys[row_idx] + diam + 0.55) / fig_h
+        footer_text = f"{channels[best_idx]} ({value_fmt.format(values[best_idx])})"
+        fig.text(
+            center_x,
+            footer_y,
+            footer_text,
+            va="top",
+            fontweight="bold" if footer_bold else "normal",
+            color=ds.INK if footer_bold else ds.COL_GREY,
+            **txt_base,
+        )
+
+    ds.draw_panel_title_and_colorbar(fig, panel_cfg, main_cmap, vlim)
     if (key_cfg := panel_cfg["key"]) is not None:
         key_ax = ds.add_blank_axes(fig, key_cfg["box"])
         second_x, legend_fs = float(key_cfg["second_x"]), ds.font_pt("legend")

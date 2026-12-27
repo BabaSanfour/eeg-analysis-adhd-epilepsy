@@ -26,6 +26,7 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     COL_SLATE,
     INK,
     INK_SEC,
+    LABEL_LINESPACING,
     MM_PER_INCH,
     SURFACE,
     add_blank_axes,
@@ -624,14 +625,14 @@ def draw_paired_panel(
 ) -> Axes:
     """Draw a paired before/after AUC comparison panel with signed differences."""
     outer = gridspec.GridSpecFromSubplotSpec(
-        3, 1, subspec, height_ratios=[8.6, 12.0, 40.5], hspace=0.0
+        3, 1, subspec, height_ratios=[7.2, 11.4, 42.5], hspace=0.0
     )
     title = str(panel_cfg["title"])
     t_kw: dict[str, Any] = dict(
         ha="left", va="top", clip_on=False, fontsize=font_pt("title"), fontweight="bold", color=INK
     )
     if "\n" in title:
-        t_kw["linespacing"] = 1.08
+        t_kw["linespacing"] = LABEL_LINESPACING
     add_blank_axes(fig, outer[0, 0]).text(0.0, 0.98, title, **t_kw)
 
     mb = panel_cfg["marker_b"]
@@ -645,8 +646,8 @@ def draw_paired_panel(
             mpatches.Patch(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.4, label=str(chance_lbl))
         )
     leg_kw = _ILEG | {
-        "loc": "center left",
-        "bbox_to_anchor": (0, 0.5),
+        "loc": "upper left",
+        "bbox_to_anchor": (0.0, 0.96),
         "ncol": len(handles),
         "columnspacing": 1.0,
     }
@@ -663,7 +664,7 @@ def draw_paired_panel(
     ax_lbl = add_blank_axes(fig, gs_body[0, 0], ylim) if show_labels else None
     ax_plot = fig.add_subplot(gs_body[0, plot_col])
     ax_diff = add_blank_axes(fig, gs_body[0, plot_col + 1], ylim)
-    _col_header(ax_diff, str(panel_cfg["value_header"]), dy=2.2, linespacing=0.95)
+    _col_header(ax_diff, str(panel_cfg["value_header"]), dy=2.2, linespacing=LABEL_LINESPACING)
     ax_plot.set(facecolor=SURFACE, xlim=(0.495, 0.656), ylim=ylim)
 
     col_a, col_b, col_diff = (str(panel_cfg[k]) for k in ("val_a_col", "val_b_col", "diff_col"))
@@ -686,16 +687,14 @@ def draw_paired_panel(
         ax_plot.plot(val_a, y, zorder=4.2, **_PAIRED_MARKER_A)
         ax_plot.plot(val_b, y, zorder=4.5, **marker_b)
         if np.isfinite(diff_val):
-            ax_diff.text(
-                0.29, y, format_signed_diff(diff_val), fontsize=base_fs, color=INK, va="center"
-            )
+            ax_diff.text(0.50, y, format_signed_diff(diff_val), fontsize=base_fs, color=INK, **_CTR)
     if ax_lbl is not None:
         brackets = [
             (t, min(ys), max(ys), INK)
             for k, t in _PAIRED_GROUP_LABELS.items()
             if (ys := [row_ys[i] for i, m in enumerate(modes) if m == k])
         ]
-        draw_bracket_labels(ax_lbl, brackets, 0.36, 0.32, linespacing=0.86)
+        draw_bracket_labels(ax_lbl, brackets, 0.32, 0.28)
 
     ticks = (0.50, 0.55, 0.60, 0.65)
     _style_axis(ax_plot, ticks, [f"{t:.2f}" for t in ticks], 0.50, x_pad=1.6)
