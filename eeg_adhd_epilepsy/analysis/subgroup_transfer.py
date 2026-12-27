@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
+from coco_pipe.decoding import ranked_auc
 from coco_pipe.io import read_table
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as ds
@@ -18,7 +19,6 @@ from eeg_adhd_epilepsy.analysis.cohort_summary import select_representative_row
 from eeg_adhd_epilepsy.analysis.utils.stats import (
     MATCH_PAIR_COL,
     analysis_key,
-    ranked_auc,
     summarize_chance,
 )
 from eeg_adhd_epilepsy.io.bids import read_participants

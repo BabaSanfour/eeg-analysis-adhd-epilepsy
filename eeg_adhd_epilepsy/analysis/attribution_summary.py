@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
+from coco_pipe.decoding import ranked_auc
 from coco_pipe.descriptors import naming as cpn
 from coco_pipe.io import read_table, write_json
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
@@ -109,8 +110,8 @@ def compute_split_half_spearman_rho(
         first_aucs, second_aucs = [], []
         for arr, y, cids, _ in prepared:
             in_first = np.isin(cids, first_ids)
-            first_aucs.append(stats.ranked_auc(arr[:, in_first], y[in_first]))
-            second_aucs.append(stats.ranked_auc(arr[:, ~in_first], y[~in_first]))
+            first_aucs.append(ranked_auc(arr[:, in_first], y[in_first]))
+            second_aucs.append(ranked_auc(arr[:, ~in_first], y[~in_first]))
         scores_df = pd.DataFrame(
             {"first": np.concatenate(first_aucs), "second": np.concatenate(second_aucs)}
         )
@@ -133,7 +134,7 @@ def summarize_sensitivity(
     scope, group_id = str(sens_cfg["scope"]), str(group["group_id"])
     scores, meta = matrices_by_scope[scope]
     scores_arr, labels = scores.to_numpy(), np.asarray(scores.coords["y"], dtype=np.int8)
-    scored = meta.assign(auc=stats.ranked_auc(scores_arr, labels))
+    scored = meta.assign(auc=ranked_auc(scores_arr, labels))
     slices = [
         (
             u,

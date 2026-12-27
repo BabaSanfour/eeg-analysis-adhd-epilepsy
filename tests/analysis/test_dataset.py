@@ -5,7 +5,6 @@ from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis.dataset import (
     build_dataset,
-    cap_windows_per_child,
     children_in_all,
     filter_cohort_container,
     match_groups,
@@ -361,13 +360,16 @@ def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():
     container = _embedding_container(["0001"] * 12 + ["0002"] * 3)
     cap = {"EO_baseline": 5}
 
-    capped = cap_windows_per_child(container, cap)
+    capped = container.subsample(cap, by=("subject", "condition"), random_state=0)
 
     subjects = list(np.asarray(capped.coords["subject"]))
     assert subjects.count("0001") == 5 and subjects.count("0002") == 3
-    alone = cap_windows_per_child(container.isel(obs=np.arange(12)), cap)
+    alone = container.isel(obs=np.arange(12)).subsample(
+        cap, by=("subject", "condition"), random_state=0
+    )
     assert list(np.asarray(alone.ids)) == list(np.asarray(capped.ids))[:5]
-    assert cap_windows_per_child(container, {"EC_baseline": 5}).X.shape[0] == 15
+    other = container.subsample({"EC_baseline": 5}, by=("subject", "condition"), random_state=0)
+    assert other.X.shape[0] == 15
 
 
 def test_build_dataset_scales_consolidated_epochs_without_reading_fifs(bids_root):

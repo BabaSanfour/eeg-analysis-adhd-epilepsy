@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
-from scipy.stats import rankdata
+from coco_pipe.decoding import ranked_auc
 
 __all__ = [
     "ANALYSIS_KEY_COLS",
@@ -21,7 +21,6 @@ __all__ = [
     "draw_matched_flips",
     "drop_incomplete_pairs",
     "eval_log_interp_bounds",
-    "ranked_auc",
     "summarize_binary_cutoff_accuracy",
     "summarize_chance",
 ]
@@ -80,24 +79,6 @@ def classify_chance_position(aucs: Any, lo: Any, hi: Any) -> np.ndarray:
     """Classify analysis AUCs as ``'above'``, ``'below'``, or ``'inside'`` ``[lo, hi]``."""
     vals = np.asarray(aucs, dtype=float)
     return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
-
-
-def ranked_auc(scores: np.ndarray, labels: np.ndarray) -> np.ndarray:
-    """Tie-averaged Mann-Whitney ROC-AUC for 1D/2D score rows and 1D/2D binary label vectors."""
-    arr, lab = np.asarray(scores, dtype=np.float64), np.asarray(labels, dtype=np.float64)
-    ranks = rankdata(np.atleast_2d(arr), axis=-1, nan_policy="omit")
-    y_t = np.atleast_2d(lab).T
-    finite = np.isfinite(ranks)
-    n1, n0 = finite @ y_t, finite @ (1.0 - y_t)
-    denom = n1 * n0
-    out = np.where(
-        denom > 0,
-        (np.where(finite, ranks, 0.0) @ y_t - n1 * (n1 + 1.0) / 2.0) / np.maximum(denom, 1.0),
-        np.nan,
-    )
-    if arr.ndim == 1:
-        out = out[0]
-    return out[..., 0] if lab.ndim == 1 else out
 
 
 def _row_buckets(

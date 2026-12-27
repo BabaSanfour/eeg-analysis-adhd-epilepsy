@@ -39,6 +39,7 @@ from coco_pipe.decoding import (
     TrainerConfig,
     redact_sensitive,
     safe_group_n_splits,
+    unit_predictions,
     write_run_status,
 )
 from coco_pipe.decoding.foundation_models import (
@@ -64,7 +65,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     resolve_decoding_paths,
     two_label_children,
 )
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores
+from eeg_adhd_epilepsy.analysis.utils.ensemble import active_proba_columns, child_column
 from eeg_adhd_epilepsy.utils.artifacts import write_table, write_text_atomic
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
@@ -333,10 +334,11 @@ def _fit_condition(
         sample_weight=sw_fit,
         X_extra=X_extra,
     )
-    oof = child_scores(oof_predictions(result))
-    parts = [
-        pd.DataFrame({"child": oof["child"].astype(str), "role": "oof", "score": oof["score"]})
-    ]
+    preds = oof_predictions(result)
+    ucol = "inference_unit" if "inference_unit" in preds.columns else child_column(preds)
+    oof = unit_predictions(preds, unit=ucol, by=())
+    score_col = active_proba_columns(preds)[-1]
+    parts = [pd.DataFrame({"child": oof[ucol].astype(str), "role": "oof", "score": oof[score_col]})]
     if X_extra is not None and child_extra is not None:
         extra_proba = result.get_extra_predictions(aggregate="mean")
         extra_scores = pd.Series(extra_proba[:, -1], index=child_extra).groupby(level=0).mean()

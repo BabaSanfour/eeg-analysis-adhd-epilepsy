@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import yaml
-from coco_pipe.decoding import Sweep, benjamini_hochberg, read_sweep
+from coco_pipe.decoding import Sweep, benjamini_hochberg, read_sweep, unit_predictions
 from coco_pipe.descriptors import build_descriptor_feature_metadata, feature_columns_of
 from coco_pipe.io.quality import QCResult
 from coco_pipe.report import (
@@ -28,7 +28,7 @@ from coco_pipe.report import (
 from coco_pipe.report.core import Section
 from coco_pipe.report.qc import build_qc_section
 
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_column, child_scores, evaluate
+from eeg_adhd_epilepsy.analysis.utils.ensemble import child_column, evaluate
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root
 from eeg_adhd_epilepsy.io.report_paths import ReportStage, summary_report_dir
 from eeg_adhd_epilepsy.reports._common import (
@@ -318,8 +318,13 @@ def _child_auc_from_predictions(predictions: pd.DataFrame) -> tuple[float, float
         or frame.groupby(child_col)["y_true"].nunique().gt(1).any()
     ):
         return np.nan, np.nan
+    ucol = "inference_unit" if "inference_unit" in frame.columns else child_col
+    # Sort by unit so seeded permutation draws in evaluate stay reproducible without inference_unit.
+    units = unit_predictions(frame, unit=ucol, by=()).sort_values(
+        ucol, kind="mergesort", ignore_index=True
+    )
     metrics = evaluate(
-        child_scores(frame),
+        pd.DataFrame({"child": units[ucol], "y": units["y_true"], "score": units["y_proba_1"]}),
         n_permutations=_CHILD_AUC_PERMUTATIONS,
         n_bootstrap=0,
         seed=_CHILD_AUC_SEED,

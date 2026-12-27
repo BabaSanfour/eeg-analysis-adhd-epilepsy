@@ -7,9 +7,15 @@ from coco_pipe.decoding import (
     DecodingUnit,
     ExperimentConfig,
     execute_decoding_sweep,
+    unit_predictions,
 )
 
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
+from eeg_adhd_epilepsy.analysis.utils.ensemble import (
+    active_proba_columns,
+    child_column,
+    ensemble,
+    evaluate,
+)
 from eeg_adhd_epilepsy.io.decoding import load_fit_predictions
 
 
@@ -30,8 +36,16 @@ def _predictions(scores, labels, rows_per_child=3):
 def test_ensemble_scores_children_on_mean_ranks():
     labels = np.array([0, 0, 0, 1, 1, 1])
     # two fits on different scales; the second ranks child 2 above child 3
-    a = child_scores(_predictions(np.array([0.1, 0.2, 0.3, 0.6, 0.7, 0.8]), labels))
-    b = child_scores(_predictions(np.array([0.51, 0.52, 0.56, 0.55, 0.57, 0.58]), labels))
+    a = unit_predictions(
+        _predictions(np.array([0.1, 0.2, 0.3, 0.6, 0.7, 0.8]), labels), unit="Group", by=()
+    ).rename(columns={"Group": "child", "y_true": "y", "y_proba_1": "score"})[
+        ["child", "y", "score"]
+    ]
+    b = unit_predictions(
+        _predictions(np.array([0.51, 0.52, 0.56, 0.55, 0.57, 0.58]), labels), unit="Group", by=()
+    ).rename(columns={"Group": "child", "y_true": "y", "y_proba_1": "score"})[
+        ["child", "y", "score"]
+    ]
     assert a.shape == (6, 3) and a["score"].tolist() == pytest.approx(
         [0.1, 0.2, 0.3, 0.6, 0.7, 0.8]
     )
@@ -120,9 +134,11 @@ def test_load_fit_predictions_reads_sweeps_and_filters_by_fit_and_status(tmp_pat
     key_b = "run_a/artifacts/fits/fit_EO_adhd_b"
     assert list(raw_fits) == [key_a, key_b]
     for preds in raw_fits.values():
-        frame = child_scores(preds)
+        ucol = "inference_unit" if "inference_unit" in preds.columns else child_column(preds)
+        frame = unit_predictions(preds, unit=ucol, by=("fit", "Model"))
+        score_col = active_proba_columns(preds)[-1]
         assert len(frame) == 6
-        assert set(frame["y"]) == {0, 1}
-        assert frame["score"].between(0.0, 1.0).all()
+        assert set(frame["y_true"]) == {0, 1}
+        assert frame[score_col].between(0.0, 1.0).all()
     assert dict(load_fit_predictions(tmp_path, "adhd", exclude="adhd_[ab]")) == {}
     assert list(dict(load_fit_predictions(tmp_path, "adhd", include="run_a/.*adhd_a"))) == [key_a]

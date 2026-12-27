@@ -42,9 +42,11 @@ from coco_pipe.decoding import (
     ReducerConfig,
     Sweep,
     execute_decoding_sweep_streaming,
+    rank_average,
     read_sweep,
     safe_group_n_splits,
     stack_oof_predictions,
+    unit_predictions,
 )
 from coco_pipe.io import DataContainer
 from coco_pipe.utils import resolve_n_jobs, slug
@@ -65,7 +67,11 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     scientific_config,
     two_label_children,
 )
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, evaluate, late_fusion
+from eeg_adhd_epilepsy.analysis.utils.ensemble import (
+    active_proba_columns,
+    child_column,
+    evaluate,
+)
 from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.io.decoding import saved_result
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
@@ -506,8 +512,11 @@ def unit_scores(sweep: Sweep, fit: str) -> tuple[pd.Series | None, str]:
     result, reason = saved_result(sweep, fit)
     if result is None:
         return None, reason
-    scores = child_scores(result.get_predictions())
-    return pd.Series(scores["score"].to_numpy(), index=scores["child"].astype(str)), ""
+    preds = result.get_predictions()
+    ucol = "inference_unit" if "inference_unit" in preds.columns else child_column(preds)
+    agg = unit_predictions(preds, unit=ucol, by=())
+    score_col = active_proba_columns(preds)[-1]
+    return pd.Series(agg[score_col].to_numpy(), index=agg[ucol].astype(str)), ""
 
 
 def attention_weights(sweep: Sweep, fit: str, meta: pd.DataFrame) -> pd.DataFrame:
@@ -560,7 +569,7 @@ def combinations(
                 if any(s is None for s in parts_scores.values()):
                     left_out[f"late|{cname}|{label}"] = "a part failed"
                     continue
-                out[f"late|{cname}|{label}"] = late_fusion(parts_scores)
+                out[f"late|{cname}|{label}"] = rank_average(parts_scores)["score"]
 
     headline = {
         f"{s}-{c}": scores.get(f"mean|{c}|{s}")
@@ -572,7 +581,7 @@ def combinations(
     if any(s is None for s in headline.values()):
         left_out["late|headline|every-input"] = "an input failed"
     else:
-        out["late|headline|every-input"] = late_fusion(headline)
+        out["late|headline|every-input"] = rank_average(headline)["score"]
 
     per_condition = {
         f"{s}-{c}": (_pick(sources, s, (c,)), _width(s, plan))

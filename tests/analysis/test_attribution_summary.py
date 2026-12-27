@@ -68,9 +68,9 @@ def test_shared_swaps_and_split_half_disjointness(monkeypatch):
     assert np.isclose(summary[0]["highest_auc"], ref["highest_auc"])
     assert np.isclose(summary[0]["chance_p95"], ref["chance_p95"])
 
-    seen, orig_auc = [], stats.ranked_auc
+    seen, orig_auc = [], asum.ranked_auc
     monkeypatch.setattr(
-        stats, "ranked_auc", lambda s, y: (seen.append(set(s[np.isfinite(s)])), orig_auc(s, y))[1]
+        asum, "ranked_auc", lambda s, y: (seen.append(set(s[np.isfinite(s)])), orig_auc(s, y))[1]
     )
     split_half = asum.compute_split_half_spearman_rho(matrices, config=config)
     assert set(split_half) == {"n_splits", "rho_median", "rho_p05", "rho_p95"}

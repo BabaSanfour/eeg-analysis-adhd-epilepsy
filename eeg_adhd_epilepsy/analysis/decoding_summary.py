@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
+from coco_pipe.decoding import unit_predictions
 from coco_pipe.io import read_json, read_table, write_json
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 from scipy.stats import rankdata
@@ -29,7 +30,6 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
 from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     active_proba_columns,
     child_column,
-    child_unit_predictions,
 )
 from eeg_adhd_epilepsy.analysis.utils.stats import (
     BALANCED_ACCURACY_COLS,
@@ -179,27 +179,30 @@ def build_score_matrix(
     fit_rows, per_fit, row_groups_list, y_map, child_map, n_cls = [], [], [], {}, {}, 2
     for _, row in fits_df.iterrows():
         sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
+        ccol = child_column(sub)
+        ucol = "inference_unit" if "inference_unit" in sub.columns else ccol
         pcols = active_proba_columns(sub)
         is_mc = len(pcols) > 2
-        units = child_unit_predictions(sub)
-        if not within_child and bool(units["child"].duplicated().any()):
+        units = unit_predictions(sub, unit=ucol, by=(), keep=(ccol,) if ucol != ccol else ())
+        if not within_child and bool(units[ccol].duplicated().any()):
             raise ValueError(f"Duplicated child IDs in fit {row['fit']!r} for target {target!r}.")
+        ukeys = (
+            list(zip(units[ccol].astype(str), units["y_true"].astype(int), strict=True))
+            if within_child and "inference_unit" not in sub.columns
+            else units[ucol].astype(str).tolist()
+        )
         n_cls = max(n_cls, len(pcols)) if is_mc else n_cls
-        per_fit.append((units, pcols if is_mc else None))
+        per_fit.append((units, ukeys, ccol, pcols if is_mc else pcols[-1]))
         fit_rows.append(dict(row))
         for ukey, cid, y_val in zip(
-            units["unit_key"], units["child"].astype(str), units["y"].astype(int), strict=True
+            ukeys, units[ccol].astype(str), units["y_true"].astype(int), strict=True
         ):
             if ukey in y_map and y_map[ukey] != y_val:
                 raise ValueError("Conflicting target labels for an inference unit across fits.")
             y_map[ukey] = y_val
             child_map[ukey] = str(ukey) if within_child else cid
         if matched and not within_child:
-            raw_keys = (
-                sub["inference_unit"].astype(str)
-                if "inference_unit" in sub.columns
-                else sub[child_column(sub)].astype(str)
-            )
+            raw_keys = sub[ucol].astype(str)
             row_groups_list.append(dict(zip(raw_keys, sub["Group"].astype(str), strict=True)))
 
     use_pairs = matched or within_child
@@ -208,19 +211,17 @@ def build_score_matrix(
     shape = (len(per_fit), len(unit_keys), n_cls) if n_cls > 2 else (len(per_fit), len(unit_keys))
     mat = np.full(shape, np.nan, dtype=np.float64)
     pair_mat = np.full((len(per_fit), len(unit_keys)), -1, dtype=np.int64) if use_pairs else None
-    for row_idx, (units, pcols) in enumerate(per_fit):
-        c_idx = [col_idx[ukey] for ukey in units["unit_key"]]
-        mat[row_idx, c_idx] = (
-            units[pcols].to_numpy(float) if pcols is not None else units["score"].to_numpy(float)
-        )
+    for row_idx, (units, ukeys, ccol, score_cols) in enumerate(per_fit):
+        c_idx = [col_idx[ukey] for ukey in ukeys]
+        mat[row_idx, c_idx] = units[score_cols].to_numpy(float)
         if pair_mat is not None:
             r_grp = (
-                dict(zip(units["unit_key"], units["child"].astype(str), strict=True))
+                dict(zip(ukeys, units[ccol].astype(str), strict=True))
                 if within_child
                 else row_groups_list[row_idx]
             )
             by_grp: dict[str, list[Any]] = {}
-            for ukey in units["unit_key"]:
+            for ukey in ukeys:
                 by_grp.setdefault(r_grp[ukey], []).append(ukey)
             for members in by_grp.values():
                 pos_m = [uk for uk in members if y_map[uk] == 1]
@@ -255,9 +256,12 @@ def build_analysis_summaries(
     rows: list[dict[str, Any]] = []
     for _, row in fits_df.iterrows():
         sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
-        pcols, units = active_proba_columns(sub), child_unit_predictions(sub)
+        ccol = child_column(sub)
+        ucol = "inference_unit" if "inference_unit" in sub.columns else ccol
+        pcols = active_proba_columns(sub)
+        units = unit_predictions(sub, unit=ucol, by=(), keep=(ccol,) if ucol != ccol else ())
         base = {k: v for k, v in row.items() if k != "fit"}
-        y = units["y"].to_numpy(int)
+        y = units["y_true"].to_numpy(int)
         if len(pcols) > 2:
             p_mat = units[pcols].to_numpy(float)
             ok = np.all(np.isfinite(p_mat), axis=1) & (y >= 0)
@@ -269,12 +273,12 @@ def build_analysis_summaries(
             )
             extra = {"n_children": len(y_ok), "n_c2": int(np.sum(y_ok == 2))}
         else:
-            sc = units["score"].to_numpy(float)
+            sc = units[pcols[-1]].to_numpy(float)
             ok = np.isfinite(sc) & np.isin(y, [0, 1])
             y_ok = y[ok]
             auc = float(roc_auc_score(y_ok, sc[ok]))
             extra = {
-                "n_children": int(units.loc[ok, "child"].nunique()),
+                "n_children": int(units.loc[ok, ccol].nunique()),
                 "n_obs": len(y_ok),
                 "n_c2": float("nan"),
             }

@@ -43,6 +43,7 @@ import yaml
 from coco_pipe.decoding import (
     CVConfig,
     Experiment,
+    rank_average,
     redact_sensitive,
     safe_group_n_splits,
     write_run_status,
@@ -62,7 +63,6 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     resolve_decoding_paths,
     two_label_children,
 )
-from eeg_adhd_epilepsy.analysis.utils.ensemble import late_fusion
 from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
 from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
 from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
@@ -169,7 +169,7 @@ def _fuse(per_block: dict[str, pd.Series], names: Sequence[str], index: pd.Index
     sub = {name: per_block[name] for name in names if name in per_block}
     if not sub:
         return pd.Series(np.nan, index=index, dtype=float)
-    return late_fusion(sub).reindex(index)
+    return rank_average(sub)["score"].reindex(index)
 
 
 def _resolve_block_groups(

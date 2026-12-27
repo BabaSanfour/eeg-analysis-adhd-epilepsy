@@ -36,7 +36,6 @@ from threadpoolctl import threadpool_info
 
 from eeg_adhd_epilepsy.analysis.dataset import (
     build_dataset,
-    cap_windows_per_child,
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.common import (
@@ -102,8 +101,10 @@ def _collect_scope_fit_requests(
             families,
             args.qc,
         )
-        unit_container = cap_windows_per_child(
-            unit_container, getattr(args, "max_windows_per_child", None), args.subject_col
+        unit_container = unit_container.subsample(
+            getattr(args, "max_windows_per_child", None),
+            by=(args.subject_col, "condition"),
+            random_state=0,
         )
         if unit_container.dims != ("obs", "feature"):
             raise ValueError(

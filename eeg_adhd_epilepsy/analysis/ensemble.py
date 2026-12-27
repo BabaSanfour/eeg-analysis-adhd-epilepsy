@@ -24,7 +24,15 @@ import argparse
 import json
 from pathlib import Path
 
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
+import pandas as pd
+from coco_pipe.decoding import unit_predictions
+
+from eeg_adhd_epilepsy.analysis.utils.ensemble import (
+    active_proba_columns,
+    child_column,
+    ensemble,
+    evaluate,
+)
 from eeg_adhd_epilepsy.io.decoding import load_fit_predictions
 
 
@@ -42,12 +50,19 @@ def main() -> None:
     parser.add_argument("--n_permutations", type=int, default=2000)
     parser.add_argument("--output", type=Path, help="JSON summary (with the fit list).")
     args = parser.parse_args()
-    fits = {
-        name: child_scores(preds)
-        for name, preds in load_fit_predictions(
-            args.cohort_root, args.target, args.include, args.exclude
+    fits = {}
+    for name, preds in load_fit_predictions(
+        args.cohort_root, args.target, args.include, args.exclude
+    ):
+        ucol = "inference_unit" if "inference_unit" in preds.columns else child_column(preds)
+        agg = unit_predictions(preds, unit=ucol, by=("fit", "Model"))
+        fits[name] = pd.DataFrame(
+            {
+                "child": agg[ucol],
+                "y": agg["y_true"],
+                "score": agg[active_proba_columns(preds)[-1]],
+            }
         )
-    }
     if not fits:
         parser.error("No saved fit matches.")
     summary = {**evaluate(ensemble(fits), n_permutations=args.n_permutations), "fits": sorted(fits)}

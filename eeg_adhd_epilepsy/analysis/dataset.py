@@ -73,14 +73,11 @@ def filter_cohort_container(
     min_windows_per_child: int | None = None,
 ) -> DataContainer:
     """Select the configured cohort from a metadata-enriched container: the group and
-    stratum filters, then each child's first recording, then :func:`eligible_rows`."""
+    stratum filters, then each child's first recording, then :func:`select_eligible`."""
     keep = group_index(container, group_filters) >= 0
-    for column, values in zip(filter_col, filter_val):
-        if values:
-            keep &= np.isin(
-                np.asarray(container.coords[column]).astype(str),
-                [str(value) for value in values],
-            )
+    active_filters = {col: vals for col, vals in zip(filter_col, filter_val) if vals}
+    if active_filters:
+        keep &= rows_matching(container.coords, active_filters, container.X.shape[0])
     container = keep_first_recording(container.isel(obs=np.flatnonzero(keep)))
     selected, _ = select_eligible(
         container,
@@ -132,47 +129,6 @@ def metadata_container(container: DataContainer, covariates: list[str]) -> DataC
 
 # Matched on in every cohort; a cohort config adds its clinical ones (``match_covariates``).
 MATCH_COVARIATES = ("sex", "age")
-
-
-def _assign_match_pairs(
-    matched: DataContainer,
-    cell_cols: list[str],
-    unit_cols: list[str],
-    *,
-    random_state: int,
-) -> np.ndarray:
-    """Pair units across groups within each matching cell at random."""
-    if matched.X.shape[0] == 0:
-        return np.asarray([], dtype=object)
-    frame = pd.DataFrame(
-        {
-            "_group": np.asarray(matched.coords["_group"]),
-            **{col: np.asarray(matched.coords[col]).astype(str) for col in cell_cols},
-            **{col: np.asarray(matched.coords[col]).astype(str) for col in unit_cols},
-        }
-    )
-    units = frame.drop_duplicates(unit_cols)
-    rng = np.random.default_rng(random_state)
-    pair_of: dict[tuple[str, ...], str] = {}
-    pair_idx = 0
-    cells = [(None, units)] if not cell_cols else units.groupby(cell_cols, sort=True, dropna=False)
-    for _, cell in cells:
-        by_group = [
-            sorted(grp[unit_cols].itertuples(index=False, name=None))
-            for _, grp in cell.groupby("_group", sort=True)
-        ]
-        shuffled = [by_group[0]] + [
-            [keys[i] for i in rng.permutation(len(keys))] for keys in by_group[1:]
-        ]
-        for matched_units in zip(*shuffled, strict=True):
-            pair_id = f"pair_{pair_idx:05d}"
-            for unit_key in matched_units:
-                pair_of[unit_key] = pair_id
-            pair_idx += 1
-    return np.asarray(
-        [pair_of[key] for key in frame[unit_cols].itertuples(index=False, name=None)],
-        dtype=object,
-    )
 
 
 def match_covariates(
@@ -231,10 +187,12 @@ def match_groups(
         strategy="undersample",
         covariates=cell_cols,
         groups=unit_cols,
+        pair_coord=MATCH_PAIR_COL,
         random_state=random_state,
     )
-    pair_ids = _assign_match_pairs(matched, cell_cols, unit_cols, random_state=random_state)
     added = {"_group", *(f"_{name}" for name in names)}
+    # Text labels sort in pair order so StratifiedGroupKFold folds stay reproducible.
+    pair_ids = np.array([f"pair_{i:05d}" for i in matched.coords[MATCH_PAIR_COL]], dtype=object)
     return matched.replace(
         coords={
             **{key: value for key, value in matched.coords.items() if key not in added},
@@ -329,28 +287,6 @@ def select_eligible(
     return selected, rows
 
 
-def eligible_rows(
-    container: DataContainer,
-    *,
-    min_windows_per_child: int | None = None,
-    matched: bool = False,
-    group_filters: list[dict[str, list[Any]]] | None = None,
-    covariates: list[str] | None = None,
-    pooled: bool = False,
-) -> np.ndarray:
-    """Row positions of ``container`` kept after ``min_windows_per_child`` and, when
-    ``matched``, group matching."""
-    _, rows = select_eligible(
-        container,
-        min_windows_per_child=min_windows_per_child,
-        matched=matched,
-        group_filters=group_filters,
-        covariates=covariates,
-        pooled=pooled,
-    )
-    return rows
-
-
 def matched_draw(
     pool: pd.DataFrame,
     reference: pd.DataFrame,
@@ -415,27 +351,6 @@ def condition_blocks(
         second: means[second],
         f"{second}-{first}": means[second].loc[both] - means[first].loc[both],
     }
-
-
-def cap_windows_per_child(
-    container: DataContainer,
-    max_windows: dict[str, int] | None,
-    subject_col: str = "subject",
-    random_state: int = 0,
-) -> DataContainer:
-    """At most ``max_windows[condition]`` rows per child and condition: a random draw,
-    seeded by the child and condition (the same whatever other children the cohort
-    holds), in the original order. Conditions without a cap, and ``None``, keep
-    every row.
-
-    A few children have far more windows than the median one; uncapped, they would
-    shape a fit on windows almost alone.
-    """
-    return container.subsample(
-        max_windows,
-        by=(subject_col, "condition"),
-        random_state=random_state,
-    )
 
 
 def keep_first_recording(container: DataContainer) -> DataContainer:

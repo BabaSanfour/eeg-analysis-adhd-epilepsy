@@ -3,7 +3,7 @@
 
 Compares a cohort's two groups (the first eval of the cohort config, matching classical
 decoding's flat unit per condition: ``load_condition_scope`` -> ``apply_unit_qc`` ->
-``eligible_rows(matched=..., pooled=False)``). Multiple runs of a child within a condition are
+``select_eligible(matched=..., pooled=False)``). Multiple runs of a child within a condition are
 averaged via :meth:`coco_pipe.io.DataContainer.aggregate` (``NaN`` preserved); every surviving
 per-sensor column is analysed with one channel mean per descriptor statistic
 (``sensor="mean"``). Undefined values stay ``NaN`` (never imputed) and are counted per test.
@@ -46,7 +46,7 @@ from coco_pipe.utils import resolve_n_jobs
 from joblib import Parallel, delayed
 from scipy import stats
 
-from eeg_adhd_epilepsy.analysis.dataset import eligible_rows
+from eeg_adhd_epilepsy.analysis.dataset import select_eligible
 from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
 from eeg_adhd_epilepsy.analysis.utils.decoding import (
     DescriptorEffectsPlan,
@@ -118,7 +118,7 @@ def load_inputs(
         qc_dropped = sorted(before - set(meta["group_id"].astype(str)))
 
         if matched:
-            rows = eligible_rows(
+            _, rows = select_eligible(
                 container,
                 matched=True,
                 group_filters=config.get("group_filters"),

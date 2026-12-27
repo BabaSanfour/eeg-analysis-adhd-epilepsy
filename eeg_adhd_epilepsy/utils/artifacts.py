@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import os
-import uuid
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import yaml
+from coco_pipe.io import atomic_path
 
 # Hash and fit/run identifier columns that pandas must read as text
 # (a hex hash like "1e6901662335" otherwise overflows pandas' C float parser).
@@ -36,50 +35,27 @@ def write_text_atomic(path: str | Path, text: str) -> None:
     """Atomically replace a text file using a process-unique sibling temporary."""
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    # os.open applies the umask as for any new file; tempfile.mkstemp would make it
-    # owner-only (0600), and the rename keeps that mode.
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.replace(temporary, destination)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
+    with atomic_path(destination) as temporary:
+        temporary.write_text(text, encoding="utf-8")
 
 
-_TABLE_MODES: dict[str, tuple[str, str | None]] = {
-    ".parquet": ("wb", None),
-    ".csv": ("w", ","),
-    ".tsv": ("w", "\t"),
+_TABLE_SEPS: dict[str, str | None] = {
+    ".parquet": None,
+    ".csv": ",",
+    ".tsv": "\t",
 }
 
 
 def write_table(df: pd.DataFrame, path: str | Path) -> Path:
     """Atomically write ``df`` to ``.parquet``, ``.csv``, or ``.tsv`` via sibling temp file."""
     destination = Path(path).expanduser()
-    mode, sep = _TABLE_MODES[destination.suffix.lower()]
+    sep = _TABLE_SEPS[destination.suffix.lower()]
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-    try:
+    with atomic_path(destination) as temporary:
         if sep is None:
-            with os.fdopen(fd, mode) as handle:
-                df.to_parquet(handle, index=False)
+            df.to_parquet(temporary, index=False)
         else:
-            with os.fdopen(fd, mode, encoding="utf-8") as handle:
-                df.to_csv(handle, sep=sep, index=False)
-        os.replace(temporary, destination)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
+            df.to_csv(temporary, sep=sep, index=False)
     return destination
 
 

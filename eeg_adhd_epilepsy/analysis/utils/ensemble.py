@@ -1,27 +1,21 @@
 """Child-level scoring shared by the ensemble, child-level and medication-contrast runs.
 
-Out-of-fold predictions become one score per child (:func:`child_scores`); scores of
-several fits are combined by mean rank (:func:`ensemble`, :func:`late_fusion`) and scored
-on children (:func:`evaluate`).
+Scores of several fits are combined by mean rank (:func:`ensemble`) and scored on
+children (:func:`evaluate`).
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from coco_pipe.decoding import aggregate_predictions_for_inference, proba_columns, rank_average
+from coco_pipe.decoding import proba_columns, rank_average, ranked_auc
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
-
-from eeg_adhd_epilepsy.analysis.utils.stats import ranked_auc
 
 __all__ = [
     "active_proba_columns",
     "child_column",
-    "child_scores",
-    "child_unit_predictions",
     "ensemble",
     "evaluate",
-    "late_fusion",
 ]
 
 
@@ -37,71 +31,8 @@ def child_column(predictions: pd.DataFrame) -> str:
     return "Group"
 
 
-def _unit_predictions(
-    predictions: pd.DataFrame, proba: list[str]
-) -> tuple[pd.DataFrame, pd.Series]:
-    col = child_column(predictions)
-    within = bool(
-        "y_true" in predictions
-        and int(predictions.groupby(col, sort=False)["y_true"].nunique().max()) > 1
-    )
-    if "inference_unit" not in predictions.columns and within:
-        agg = (
-            predictions.groupby([col, "y_true"], sort=False, observed=True)[proba]
-            .mean()
-            .reset_index()
-            .rename(columns={col: "InferentialUnitID"})
-        )
-        ukeys = list(
-            zip(agg["InferentialUnitID"].astype(str), agg["y_true"].astype(int), strict=True)
-        )
-        return agg.assign(_unit_key=pd.Series(ukeys, index=agg.index)), agg["InferentialUnitID"]
-    unit_col = "inference_unit" if "inference_unit" in predictions.columns else col
-    drop_proba = [c for c in proba_columns(predictions.columns) if c not in proba]
-    frame = predictions.drop(columns=drop_proba) if drop_proba else predictions
-    agg = aggregate_predictions_for_inference(
-        frame,
-        metric="roc_auc",
-        task="classification",
-        unit_of_inference=unit_col,
-        custom_aggregation="mean",
-    )
-    bare = (
-        agg["InferentialUnitID"].map(
-            predictions.groupby(unit_col, sort=False, observed=True)[col].first()
-        )
-        if unit_col == "inference_unit"
-        else agg["InferentialUnitID"]
-    )
-    return agg.assign(_unit_key=agg["InferentialUnitID"].astype(str)), bare
-
-
-def child_unit_predictions(predictions: pd.DataFrame) -> pd.DataFrame:
-    """Return unit-level predictions with explicit ``unit_key``, ``child``, ``y``, and probs."""
-    proba = active_proba_columns(predictions)
-    agg, bare_child = _unit_predictions(predictions, proba)
-    return pd.DataFrame(
-        {
-            "unit_key": agg["_unit_key"],
-            "child": bare_child,
-            "y": agg["y_true"],
-            "score": agg[proba[-1]],
-            **{c: agg[c].to_numpy(float) for c in proba},
-        }
-    )
-
-
-def child_scores(predictions: pd.DataFrame) -> pd.DataFrame:
-    """One row per inference unit of a fit's predictions: label and mean positive-class score."""
-    proba = active_proba_columns(predictions)
-    agg, _ = _unit_predictions(predictions, proba)
-    return pd.DataFrame(
-        {"child": agg["InferentialUnitID"], "y": agg["y_true"], "score": agg[proba[-1]]}
-    )
-
-
 def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """Mean rank per child over ``fits`` (name -> :func:`child_scores`)."""
+    """Mean rank per child over ``fits`` (name -> DataFrame with ``child``, ``y``, ``score``)."""
     frames = {name: frame.set_index("child") for name, frame in fits.items()}
     labels = pd.concat([frame["y"] for frame in frames.values()]).groupby(level=0)
     n_labels = labels.nunique()
@@ -148,8 +79,3 @@ def evaluate(
             balanced_accuracy_score(y, (score > np.median(score)).astype(int))
         ),
     }
-
-
-def late_fusion(scores: dict[str, pd.Series]) -> pd.Series:
-    """Mean rank (0-1) per child over the given out-of-fold score Series."""
-    return rank_average(scores)["score"]
