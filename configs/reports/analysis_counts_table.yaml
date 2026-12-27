@@ -28,7 +28,11 @@ sections:
       - {key: pca, label: "All features with PCA ({n} sizes)", count_col: reduction_mode}
       - {key: flat, label: "All features"}
       - {key: metadata, label: "Matching variables only"}
-  - key: totals
+  - key: total
+    column: status
+    rows:
+      - {key: success, label: "Total"}
+  - key: matched
     column: matched
     rows:
       - {key: true, label: "Of these, matched"}
@@ -43,32 +47,30 @@ sections:
       - {key: 04_no_comorbidities, label: "Neither epilepsy nor autism ({n})", count_col: cohort}
       - {key: 06_no_autism_no_asm, label: "Without autism, no anti-seizure medication ({n})", count_col: cohort}
       - {key: 05_no_autism_with_epilepsy_no_asm, label: "With epilepsy, without autism, no anti-seizure medication ({n})", count_col: cohort}
-
-splits:
   - key: eye_state
     column: scope
-    label: "Eye state"
-    items:
-      EC_baseline: "Eyes closed"
-      EO_baseline: "Eyes open"
-      pooled: "Both eye states"
+    heading: "Eye state"
+    rows:
+      - {key: EC_baseline, label: "Eyes closed"}
+      - {key: EO_baseline, label: "Eyes open"}
+      - {key: pooled, label: "Both eye states"}
   - key: cleaning_and_band
     column: variant
-    label: "Cleaning and frequency band"
-    items:
-      base: "All windows, 1–45 Hz"
-      baserejected: "Artefacts removed, 1–45 Hz"
-      base_30hz: "All windows, 1–30 Hz"
-      baserejected_30hz: "Artefacts removed, 1–30 Hz"
+    heading: "Cleaning and frequency band"
+    rows:
+      - {key: base, label: "All windows, 1–45 Hz"}
+      - {key: baserejected, label: "Artefacts removed, 1–45 Hz"}
+      - {key: base_30hz, label: "All windows, 1–30 Hz"}
+      - {key: baserejected_30hz, label: "Artefacts removed, 1–30 Hz"}
   - key: level
     column: representation
-    label: "Level"
-    items:
-      recording: "Recording level"
-      epoch: "Window level"
+    heading: "Level"
+    rows:
+      - {key: recording, label: "Recording level"}
+      - {key: epoch, label: "Window level"}
   - key: model
     column: model
-    label: "Model"
-    items:
-      logreg: "Logistic regression"
-      random_forest: "Random forest"
+    heading: "Model"
+    rows:
+      - {key: logreg, label: "Logistic regression"}
+      - {key: random_forest, label: "Random forest"}

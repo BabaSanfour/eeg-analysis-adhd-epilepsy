@@ -701,14 +701,11 @@ def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame
     comparisons = config["comparisons"]
     target_cols, target_order = list(comparisons), list(comparisons.values())
     targets = df["target"].map(comparisons.__getitem__)
-    by_target = df.groupby(targets)
-    summary = pd.DataFrame(
-        [by_target["cohort"].nunique().loc[target_order], by_target.size().loc[target_order]]
-    ).set_axis(target_cols, axis=1)
-    summary["section"], summary["key"] = ["groups", "totals"], ["groups", "total"]
-    summary["label"] = ["Groups of children", "Total"]
-    summary["total"] = [df["cohort"].nunique(), len(df)]
-    frames = [summary.iloc[[0]]]
+    groups = df.groupby(targets)["cohort"].nunique().loc[target_order].to_frame().T
+    groups = groups.set_axis(target_cols, axis=1).assign(
+        section="groups", key="groups", label="Groups of children", total=df["cohort"].nunique()
+    )
+    frames = [groups]
     for spec in config["sections"]:
         col, rows = spec["column"], spec["rows"]
         templates = {row["key"]: row["label"] for row in rows}
@@ -719,27 +716,19 @@ def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame
             row["label"].format(n=grouped[row.get("count_col", col)].nunique()[row["key"]])
             for row in rows
         ]
-        if spec["key"] == "totals":
-            frames.append(summary.iloc[[1]])
         part = counts.assign(section=spec["key"], key=list(templates), label=labels)
-        frames.append(part.assign(total=counts.sum(axis=1)))
-    for split in config["splits"]:
-        items = split["items"]
-        counts = df[split["column"]].map(items.__getitem__).value_counts().loc[[*items.values()]]
-        part = counts.rename_axis("label").reset_index(name="total")
-        frames.append(part.assign(section=split["key"], group=split["label"], key=list(items)))
+        frames.append(part.assign(total=counts.sum(axis=1), heading=spec.get("heading")))
     table = pd.concat(frames, ignore_index=True)
     num_cols, tex_parts = [*target_cols, "total"], {}
     for section, part in table.groupby("section", sort=False):
         lines = []
         for idx, rec in enumerate(part.itertuples(index=False)):
-            if pd.notna(rec.group):
-                grp = tex_escape(rec.group) if idx == 0 else ""
+            if pd.notna(rec.heading):
+                head = tex_escape(rec.heading) if idx == 0 else ""
                 share = f"{100 * int(rec.total) / len(df):.1f}\\%"
-                cells = [grp, tex_escape(rec.label), f"{int(rec.total):,}", share]
+                cells = [head, tex_escape(rec.label), f"{int(rec.total):,}", share]
             else:
                 cells = [tex_escape(rec.label), *(f"{int(getattr(rec, c)):,}" for c in num_cols)]
-                cells = [rf"\textbf{{{cell}}}" for cell in cells] if rec.key == "total" else cells
             lines.append(" & ".join(cells) + r" \\")
         tex_parts[str(section)] = "\n".join(lines) + "\n"
     return table, tex_parts

@@ -218,8 +218,9 @@ def test_analysis_counts_table_excludes_failed_fits(tmp_path):
             "column": "kind_row",
             "rows": [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")],
         },
+        {"key": "total", "column": "status", "rows": [{"key": "success", "label": "Total"}]},
         {
-            "key": "totals",
+            "key": "matched",
             "column": "matched",
             "rows": [{"key": True, "label": "M"}, {"key": False, "label": "U"}],
         },
@@ -228,12 +229,12 @@ def test_analysis_counts_table_excludes_failed_fits(tmp_path):
             "column": "child_set",
             "rows": [{"key": "01_all", "label": "All ({n})", "count_col": "cohort"}],
         },
+        {"key": "eye", "column": "scope", "heading": "Eye", "rows": [{"key": "ec", "label": "EC"}]},
     ]
-    sp = [{"key": "eye", "column": "scope", "label": "Eye", "items": {"ec": "EC"}}]
-    cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, sections=sections, splits=sp)
+    cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, sections=sections)
     out, tex = dt.build_analysis_counts_table(cfg)
     comp = out.set_index("key")["total"]
-    assert [comp[k] for k in ("groups", "total", True, False)] == [2, 3, 2, 1]
-    assert comp["01_all"] == 3 and "All (2)" in tex["child_sets"]
+    assert [comp[k] for k in ("groups", "success", True, False)] == [2, 3, 2, 1]
+    assert comp["01_all"] == 3 and "All (2)" in tex["child_sets"] and "100.0\\%" in tex["eye"]
     for bad in ({"comparisons": {"t1": "C", "x": "X"}}, {"comparisons": {}}):
         pytest.raises(KeyError, dt.build_analysis_counts_table, cfg | bad)
