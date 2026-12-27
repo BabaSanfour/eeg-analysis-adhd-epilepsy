@@ -31,6 +31,7 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     SURFACE,
     add_blank_axes,
     draw_bracket_labels,
+    draw_panel_title,
     font_pt,
     resolve_color,
 )
@@ -625,15 +626,10 @@ def draw_paired_panel(
 ) -> Axes:
     """Draw a paired before/after AUC comparison panel with signed differences."""
     outer = gridspec.GridSpecFromSubplotSpec(
-        3, 1, subspec, height_ratios=[7.2, 11.4, 42.5], hspace=0.0
+        3, 1, subspec, height_ratios=[8.1, 12.5, 40.5], hspace=0.0
     )
-    title = str(panel_cfg["title"])
-    t_kw: dict[str, Any] = dict(
-        ha="left", va="top", clip_on=False, fontsize=font_pt("title"), fontweight="bold", color=INK
-    )
-    if "\n" in title:
-        t_kw["linespacing"] = LABEL_LINESPACING
-    add_blank_axes(fig, outer[0, 0]).text(0.0, 0.98, title, **t_kw)
+    pos = subspec.get_position(fig)
+    draw_panel_title(fig, pos.x0, pos.y1, str(panel_cfg["title"]))
 
     mb = panel_cfg["marker_b"]
     marker_b = _PAIRED_MARKER_B | {"marker": str(mb["marker"]), "ms": float(mb["ms"])}
@@ -664,11 +660,22 @@ def draw_paired_panel(
     ax_lbl = add_blank_axes(fig, gs_body[0, 0], ylim) if show_labels else None
     ax_plot = fig.add_subplot(gs_body[0, plot_col])
     ax_diff = add_blank_axes(fig, gs_body[0, plot_col + 1], ylim)
-    _col_header(ax_diff, str(panel_cfg["value_header"]), dy=2.2, linespacing=LABEL_LINESPACING)
+    base_fs = font_pt("base")
+    ax_diff.text(
+        0.50,
+        1.015,
+        str(panel_cfg["value_header"]),
+        transform=ax_diff.transAxes,
+        fontsize=base_fs,
+        color=INK,
+        ha="center",
+        va="bottom",
+        linespacing=LABEL_LINESPACING,
+        clip_on=False,
+    )
     ax_plot.set(facecolor=SURFACE, xlim=(0.495, 0.656), ylim=ylim)
 
     col_a, col_b, col_diff = (str(panel_cfg[k]) for k in ("val_a_col", "val_b_col", "diff_col"))
-    base_fs = font_pt("base")
     lbl_kw = dict(fontsize=base_fs, color=INK, ha="right", va="center", clip_on=False)
     for idx, (_, row) in enumerate(data_df.iterrows()):
         y = row_ys[idx]
@@ -678,7 +685,7 @@ def draw_paired_panel(
             ax_plot.axhline(y - 0.50, color=color, lw=lw, zorder=0.5)
             ax_diff.axhline(y - 0.50, color=color, lw=lw, zorder=0.5)
         if ax_lbl is not None:
-            ax_lbl.text(0.97, y, str(row["display_label"]), **lbl_kw)
+            ax_lbl.text(1.01, y, str(row["display_label"]), **lbl_kw)
         chance_p95 = float(row["chance_p95"])
         if np.isfinite(chance_p95) and chance_p95 > 0.50:
             ax_plot.barh(y, chance_p95 - 0.50, 0.42, **_PAIRED_BAR_KW)
@@ -694,7 +701,7 @@ def draw_paired_panel(
             for k, t in _PAIRED_GROUP_LABELS.items()
             if (ys := [row_ys[i] for i, m in enumerate(modes) if m == k])
         ]
-        draw_bracket_labels(ax_lbl, brackets, 0.32, 0.28)
+        draw_bracket_labels(ax_lbl, brackets, 0.348, 0.322)
 
     ticks = (0.50, 0.55, 0.60, 0.65)
     _style_axis(ax_plot, ticks, [f"{t:.2f}" for t in ticks], 0.50, x_pad=1.6)

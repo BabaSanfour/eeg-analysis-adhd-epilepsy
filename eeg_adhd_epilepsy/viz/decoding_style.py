@@ -43,6 +43,7 @@ __all__ = [
     "SURFACE",
     "add_blank_axes",
     "draw_bracket_labels",
+    "draw_panel_title",
     "draw_panel_title_and_colorbar",
     "font_pt",
     "pub_style",
@@ -197,6 +198,18 @@ def draw_bracket_labels(
         ax.text(text_x, 0.5 * (y0 + y1), label, color=color, **txt_kw)
 
 
+def draw_panel_title(fig: Figure, x: float, y: float, title: str) -> None:
+    """Draw a bold panel title with hanging indent under the first word when multi-line."""
+    kw = dict(fontsize=font_pt("title"), fontweight="bold", color=INK, ha="left", va="top")
+    if "\n" not in title:
+        fig.text(x, y, title, **kw)
+        return
+    letter, body = title.split("   ", 1)
+    fig_w_mm = fig.get_size_inches()[0] * MM_PER_INCH
+    fig.text(x, y, letter, **kw)
+    fig.text(x + 4.1 / fig_w_mm, y, body, linespacing=LABEL_LINESPACING, **kw)
+
+
 def draw_panel_title_and_colorbar(
     fig: Figure,
     panel_cfg: Mapping[str, Any],
@@ -204,15 +217,8 @@ def draw_panel_title_and_colorbar(
     vlim: tuple[float, float],
 ) -> None:
     """Draw a figure-level panel title and optional horizontal colourbar with swatch."""
-    fig.text(
-        float(panel_cfg["title_x"]),
-        float(panel_cfg["title_y"]),
-        str(panel_cfg["title"]),
-        fontsize=font_pt("title"),
-        fontweight="bold",
-        color=INK,
-        va="top",
-        linespacing=LABEL_LINESPACING,
+    draw_panel_title(
+        fig, float(panel_cfg["title_x"]), float(panel_cfg["title_y"]), str(panel_cfg["title"])
     )
     if (cbar_cfg := panel_cfg["colorbar"]) is None:
         return

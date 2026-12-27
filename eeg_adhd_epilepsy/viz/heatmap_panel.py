@@ -82,7 +82,7 @@ def prepare_heatmap_data(
         freq_idx = freq_df.set_index(["group_id", "unit_name"])["fold_presence_pct"]
         chance_idx = tables["flat_sfs10_chance"].set_index(["cohort", "target"])["above_chance"]
         keys = [(str(g["group_id"]), code) for g in groups for code in all_codes]
-        subset = freq_idx.reindex(keys, fill_value=0.0).reset_index()
+        subset = freq_idx.loc[keys].reset_index()
         col_mask = chance_idx.loc[[(g["cohort"], g["target"]) for g in groups]].to_numpy(bool)
         above_mask, val_col = None, "fold_presence_pct"
     data = {

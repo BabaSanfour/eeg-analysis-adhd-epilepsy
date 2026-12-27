@@ -66,8 +66,8 @@ panels:
     type: "paired"
     title: "b   1\u201345 Hz against 1\u201330 Hz, all children"
     box: [0.008824, 0.605882, 0.508651, 0.085813]
-    col_width_ratios: [42.0, 35.0, 23.0]
-    col_wspace: 0.03
+    col_width_ratios: [40.0, 38.5, 20.0]
+    col_wspace: 0.0457
     show_labels: true
     val_a_col: "auc_1_45"
     val_b_col: "auc_1_30"
@@ -81,8 +81,8 @@ panels:
     type: "paired"
     title: "c   All windows against artefacts\nremoved, 1\u201345 Hz"
     box: [0.635294, 0.988235, 0.508651, 0.085813]
-    col_width_ratios: [36.0, 24.0]
-    col_wspace: 0.04
+    col_width_ratios: [38.5, 20.0]
+    col_wspace: 0.0513
     show_labels: false
     val_a_col: "auc_all_windows"
     val_b_col: "auc_artefacts_removed"

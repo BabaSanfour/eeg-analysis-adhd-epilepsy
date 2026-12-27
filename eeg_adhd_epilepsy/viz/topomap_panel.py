@@ -38,7 +38,7 @@ def prepare_topomap_items(
     if is_sfs:
         keys = [(str(g["group_id"]), ch) for g in groups for ch in channels]
         freq = tables[source].set_index(["group_id", "unit_name"])["fold_presence_pct"]
-        subset = freq.reindex(keys, fill_value=0.0).reset_index()
+        subset = freq.loc[keys].reset_index()
         above_index = tables["flat_sfs10_chance"].set_index(["cohort", "target"])["above_chance"]
     else:
         idx_cols = ["cohort", "target", *(["scope"] if by_scope else []), "unit_name"]
