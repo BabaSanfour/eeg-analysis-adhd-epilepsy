@@ -388,10 +388,6 @@ def compute_age_interactions(
 # ---------------------------------------------------------------- run & CLI
 
 
-def _counts(y: pd.Series) -> dict[str, int]:
-    return {"pos": int((y == 1).sum()), "neg": int((y == 0).sum())}
-
-
 def run(config: dict[str, Any]) -> Path:
     """Run descriptor effect sizes, TBR equivalence, and aperiodic group x age tests."""
     config = {"session_col": "session", "n_jobs": -1, **config}
@@ -424,7 +420,10 @@ def run(config: dict[str, Any]) -> Path:
     summary = {
         "positive_group": pos_group,
         "negative_group": neg_group,
-        "n_children": {c: _counts(d.meta["y"]) for c, d in data.items()},
+        "n_children": {
+            c: {"pos": int((d.meta["y"] == 1).sum()), "neg": int((d.meta["y"] == 0).sum())}
+            for c, d in data.items()
+        },
         "n_children_multi_run": {c: d.n_multi_run for c, d in data.items()},
         "qc_dropped_children": {c: d.qc_dropped_children for c, d in data.items()},
         "columns_dropped_by_qc": {c: d.dropped_columns for c, d in data.items()},

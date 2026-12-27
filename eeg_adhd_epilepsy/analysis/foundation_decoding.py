@@ -42,6 +42,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     build_loader_args,
     foundation_provenance,
     prepare_decoding_scope,
+    primary_success_mask,
     resolve_decoding_paths,
     scientific_config,
 )
@@ -376,13 +377,6 @@ def _foundation_scope_units(
 # ---------------------------------------------------------------------------
 
 
-def _foundation_primary_mask(frame: pd.DataFrame) -> pd.Series:
-    """Successful primary foundation rows."""
-    if not {"status", "primary"}.issubset(frame.columns):
-        return pd.Series(False, index=frame.index)
-    return (frame["status"] == "success") & frame["primary"].fillna(False).astype(bool)
-
-
 def _selected_evals(config: dict[str, Any]) -> list[dict[str, Any]]:
     """The cohort's evals named in ``targets`` (e.g. ``--targets``), else every eval but
     those in ``exclude_targets`` (the positive controls: fine-tuning decodes the clinical
@@ -547,7 +541,7 @@ def run(config: dict[str, Any]) -> Path:
                 failures,
                 config=config,
                 output_root=derivative_root,
-                primary_mask=_foundation_primary_mask,
+                primary_mask=primary_success_mask,
                 reallocate_inner_jobs=False,
                 extra_outputs=_write_capability_matrix,
                 run_metadata={

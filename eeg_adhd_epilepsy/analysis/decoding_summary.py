@@ -33,7 +33,6 @@ from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     unit_column,
 )
 from eeg_adhd_epilepsy.analysis.utils.stats import (
-    BALANCED_ACCURACY_COLS,
     MATCH_PAIR_COL,
     analysis_key,
     chance_bounds_auc,
@@ -50,7 +49,6 @@ from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = [
-    "BALANCED_ACCURACY_COLS",
     "build_analysis_summaries",
     "build_chance_tables",
     "build_cohort_counts",

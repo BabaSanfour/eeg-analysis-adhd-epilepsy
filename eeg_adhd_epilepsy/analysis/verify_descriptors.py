@@ -89,17 +89,6 @@ def has_extractable_epochs(
     return False
 
 
-def expected_subjects(metadata_path: Path, rows: list[int] | None = None) -> list[str]:
-    """Bare BIDS subject labels for the one-based *rows* of ``participants.tsv`` (all rows
-    by default)."""
-    meta_df = read_participants(metadata_path)
-    if rows is None:
-        rows = list(range(1, len(meta_df) + 1))
-    return sorted(
-        {bids_subject(meta_df.iloc[row - 1]["subject"]) for row in rows if 0 < row <= len(meta_df)}
-    )
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Verify completeness and QC status of extracted descriptor shards."
@@ -228,7 +217,15 @@ def main() -> None:
             print(f"  {shard}")
 
     rows = _parse_rows(args.rows) if args.rows else None
-    wanted = expected_subjects(Path(args.metadata).expanduser(), rows)
+    meta_df = read_participants(Path(args.metadata).expanduser())
+    row_ids = list(range(1, len(meta_df) + 1)) if rows is None else rows
+    wanted = sorted(
+        {
+            bids_subject(meta_df.iloc[row - 1]["subject"])
+            for row in row_ids
+            if 0 < row <= len(meta_df)
+        }
+    )
     missing_subjects = [s for s in wanted if s not in subjects_with_complete]
     min_obs = int(config_used["qc"].get("min_obs", 3))
     without_epochs = [

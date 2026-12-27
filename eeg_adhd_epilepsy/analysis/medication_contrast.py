@@ -48,7 +48,7 @@ from coco_pipe.decoding import (
     safe_group_n_splits,
     write_run_status,
 )
-from coco_pipe.io import read_json, write_json
+from coco_pipe.io import write_json
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -118,25 +118,12 @@ def _check_size(plan: MedicationContrastPlan, *groups) -> None:
         )
 
 
-def _pca_size(block: pd.DataFrame, plan: MedicationContrastPlan) -> int | None:
-    """The PCA size for a block wider than it, none for a narrower one."""
-    size = plan.n_components
-    return size if size is not None and block.shape[1] > size else None
-
-
 def _source_blocks(blocks: Mapping[str, pd.DataFrame]) -> dict[str, dict[str, pd.DataFrame]]:
     """Partition ``blocks`` by source (block key without its trailing condition suffix)."""
     by_source: dict[str, dict[str, pd.DataFrame]] = {}
     for name, block in blocks.items():
         by_source.setdefault(name.rsplit("_", 1)[0], {})[name] = block
     return by_source
-
-
-def _block_groups(blocks: Mapping[str, pd.DataFrame]) -> dict[str, list[str]]:
-    """Block keys per source, with ``""`` for the combined embedding blocks."""
-    by_source = _source_blocks(blocks)
-    emb = [name for source, grp in by_source.items() if source != "descriptors" for name in grp]
-    return {"": emb, **{source: list(grp) for source, grp in by_source.items()}}
 
 
 def _contrast_cv(
@@ -165,20 +152,15 @@ def _matched_groups(positive: pd.Index | pd.Series, negative: pd.Series | None) 
     return pd.concat([pos, negative])
 
 
-def _fuse(per_block: dict[str, pd.Series], names: Sequence[str], index: pd.Index) -> pd.Series:
-    sub = {name: per_block[name] for name in names if name in per_block}
-    if not sub:
-        return pd.Series(np.nan, index=index, dtype=float)
-    return rank_average(sub)["score"].reindex(index)
-
-
 def _resolve_block_groups(
     blocks: Mapping[str, pd.DataFrame], plan: MedicationContrastPlan
 ) -> dict[str, list[str]]:
     """Block keys per source when blocks are given, else the plan's condition names."""
-    if blocks:
-        return _block_groups(blocks)
-    return {"": [c.split("_")[0] for c in plan.conditions]}
+    if not blocks:
+        return {"": [c.split("_")[0] for c in plan.conditions]}
+    by_source = _source_blocks(blocks)
+    emb = [name for source, grp in by_source.items() if source != "descriptors" for name in grp]
+    return {"": emb, **{source: list(grp) for source, grp in by_source.items()}}
 
 
 def _linear_scorer(
@@ -201,9 +183,14 @@ def _linear_scorer(
         if gs is not None and safe_group_n_splits(ys, gs, requested=5) < 5:
             return pd.Series(dtype=float), None
         cv, tuning_cv = _contrast_cv(plan, seed, grouped=groups is not None)
+        n_comp = (
+            plan.n_components
+            if plan.n_components is not None and block.shape[1] > plan.n_components
+            else None
+        )
         cfg = linear_experiment_config(
             plan.config,
-            _pca_size(block, plan),
+            n_comp,
             cv=cv,
             tuning_cv=tuning_cv,
             return_estimator=outside is not None,
@@ -254,7 +241,15 @@ def _score_once(
             else oof
         )
     full_index = y.index if outside is None else y.index.union(outside)
-    return {key: _fuse(per_block, names, full_index) for key, names in block_groups.items()}
+    fused: dict[str, pd.Series] = {}
+    for key, names in block_groups.items():
+        sub = {name: per_block[name] for name in names if name in per_block}
+        fused[key] = (
+            rank_average(sub)["score"].reindex(full_index)
+            if sub
+            else pd.Series(np.nan, index=full_index, dtype=float)
+        )
+    return fused
 
 
 def _score_contrast(
@@ -875,12 +870,6 @@ def contrasts(
     )
     summary["n_children"] = {name: len(index) for name, index in members.items()}
     return summary, pd.DataFrame(draw_cols)
-
-
-def load_medication_contrast_grid(path: Path) -> dict[str, Any]:
-    """Load the multi-scheme medication-contrast JSON grid."""
-    src = Path(path).expanduser()
-    return {**dict(read_json(src)), "source_file": str(src)}
 
 
 def _require_fully_realised(sid: str, block_name: str, sc: Mapping[str, Any]) -> None:

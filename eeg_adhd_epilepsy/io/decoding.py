@@ -10,7 +10,7 @@ from typing import Any
 
 import pandas as pd
 from coco_pipe.decoding import read_sweep
-from coco_pipe.io import read_table
+from coco_pipe.io import read_json, read_table
 
 logger = logging.getLogger(__name__)
 
@@ -96,3 +96,9 @@ def load_sfs10_fold_selections(
         picked = selected.loc[selected["Selected"].astype(bool), ["Fold", "FeatureName"]]
         fold_frames.append(picked.assign(fit_idx=fit_idx))
     return pd.concat(fold_frames, ignore_index=True), n_folds
+
+
+def load_medication_contrast_grid(path: Path) -> dict[str, Any]:
+    """Load the multi-scheme medication-contrast JSON grid."""
+    src = Path(path).expanduser()
+    return {**dict(read_json(src)), "source_file": str(src)}

@@ -16,8 +16,8 @@ from matplotlib.figure import Figure
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     extract_normalisation_table,
     extract_transfer_table,
-    load_medication_contrast_grid,
 )
+from eeg_adhd_epilepsy.io.decoding import load_medication_contrast_grid
 from eeg_adhd_epilepsy.io.report_paths import parse_report_cli, resolve_report_path
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config

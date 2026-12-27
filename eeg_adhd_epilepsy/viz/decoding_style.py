@@ -11,7 +11,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 __all__ = [
-    "CHANNELS_19",
     "COL_ADHD",
     "COL_AUC_PURPLE",
     "COL_BETWEEN_CURVES",
@@ -51,7 +50,6 @@ COL_LIGHT_GREY, COL_CLOUD_INSIDE, COL_BETWEEN_CURVES = "#9CA3AF", "#C8CCD2", "#B
 COL_PALE_SLATE = "#CBD5E1"
 COL_PALE_GREY, COL_HIST_NEG, COL_DIVIDER = "#D1D5DB", "#D5D8DD", "#E5E7EB"
 COL_AUC_PURPLE = "#61409b"
-CHANNELS_19 = tuple("Fp1 Fp2 F7 F3 Fz F4 F8 T3 C3 Cz C4 T4 T5 P3 Pz P4 T6 O1 O2".split())
 
 COMORBIDITY_COLORS = {
     "all": "#0072B2",

@@ -12,29 +12,23 @@ from coco_pipe.io import read_json, read_table
 
 from eeg_adhd_epilepsy.analysis import cohort_summary as cs
 from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
-from eeg_adhd_epilepsy.analysis.decoding_summary import BALANCED_ACCURACY_COLS
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     extract_normalisation_table,
     extract_transfer_table,
-    load_medication_contrast_grid,
 )
+from eeg_adhd_epilepsy.analysis.utils.stats import BALANCED_ACCURACY_COLS
+from eeg_adhd_epilepsy.io.decoding import load_medication_contrast_grid
 from eeg_adhd_epilepsy.io.report_paths import parse_report_cli
 from eeg_adhd_epilepsy.utils.artifacts import write_table, write_text_atomic
+from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.utils.formatting import format_interval, format_signed_diff, tex_escape
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
-from eeg_adhd_epilepsy.viz.decoding_style import CHANNELS_19
 
 __all__ = (
     "build_cohort_characteristics_table build_decoding_table build_decoding_winners_table "
     "build_descriptor_catalog_table build_feature_attribution_table "
     "build_feature_sensitivity_table build_medication_contrast_table main"
 ).split()
-
-_WIN_KEYS = (
-    "winning_descriptors winning_descriptors_kind winning_level winning_cleaning "
-    "winning_level_cleaning winning_kind winning_model"
-).split()
-_EMPTY_WIN = {**dict.fromkeys(_WIN_KEYS, "\u2013"), "winning_model_tex": "\u2013"}
 
 
 def build_cohort_characteristics_table(
@@ -178,6 +172,11 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
     )
 
     pb_w, n_ana = float(config["parbox_width_mm"]), len(anas)
+    win_keys = (
+        "winning_descriptors winning_descriptors_kind winning_level winning_cleaning "
+        "winning_level_cleaning winning_kind winning_model"
+    ).split()
+    empty_win = {**dict.fromkeys(win_keys, "\u2013"), "winning_model_tex": "\u2013"}
     win_tex_keys = ("winning_descriptors_kind", "winning_level_cleaning", "winning_model_tex")
     desc_w, desc_min = config["descriptor_wrap_width_mm"], config["descriptor_wrap_min_len"]
     sub_space_pt = float(config["subgroup_addlinespace_pt"])
@@ -206,7 +205,7 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                     ba, blo, bhi, g1_c, g2_c = (float(row[c]) for c in BALANCED_ACCURACY_COLS)
                     is_meta = kind == "metadata"
                     if is_meta:
-                        c95, pv, abv, wc, win = float("nan"), float("nan"), False, "", _EMPTY_WIN
+                        c95, pv, abv, wc, win = float("nan"), float("nan"), False, "", empty_win
                     else:
                         c95, pv = float(row["chance_p95"]), float(row["p_highest"])
                         if not (np.isfinite(c95) and np.isfinite(pv)):
@@ -244,7 +243,7 @@ def build_decoding_winners_table(config: Mapping[str, Any]) -> tuple[pd.DataFram
                             "bal_acc_ci95_hi": bhi,
                             "group1_correct_pct": g1_c,
                             "group2_correct_pct": g2_c,
-                            **{k: win[k] for k in _WIN_KEYS},
+                            **{k: win[k] for k in win_keys},
                             "winning_model_short": win["winning_model_tex"],
                             "winning_analysis_code": wc,
                         }
@@ -469,9 +468,11 @@ def _render_electrode_and_selection_rows(
     brk, tables = r"\\", shared["tables"]
     desc_map, scope_short = shared["desc_map"], shared["labels"]["scope_short"]
     sensors = tables["unit_cross_scope_chance"].query(
-        "analysis_mode == 'sensor' and unit_name in @CHANNELS_19"
+        "analysis_mode == 'sensor' and unit_name in @BASIC_1020_CHANNELS"
     )
-    sensors = sensors.iloc[sensors["unit_name"].map(CHANNELS_19.index).argsort(kind="stable")]
+    sensors = sensors.iloc[
+        sensors["unit_name"].map(BASIC_1020_CHANNELS.index).argsort(kind="stable")
+    ]
     sensor_grp = sensors.groupby(["cohort", "target"], sort=False)
     best_sensors = sensors.loc[sensor_grp["highest_auc"].idxmax()].set_index(["cohort", "target"])
     n_above_map = sensor_grp["above_chance"].sum().astype(int)
@@ -492,7 +493,7 @@ def _render_electrode_and_selection_rows(
         best_ch = str(best_rec["unit_name"])
         max_f, max_e = float(feat_max[gid]), float(elec_max[gid])
         top_feats = sorted(desc_map[c] for c in feat_top[gid])
-        top_elecs = [ch for ch in CHANNELS_19 if ch in elec_top[gid]]
+        top_elecs = [ch for ch in BASIC_1020_CHANNELS if ch in elec_top[gid]]
         sfs_above, sfs_auc = bool(sfs["above_chance"]), float(sfs["highest_auc"])
         sfs_p95, sfs_p = float(sfs["chance_p95"]), float(sfs["p_highest"])
         sfs_auc_tex = _format_auc(sfs_auc, sfs_above)
@@ -543,10 +544,9 @@ def build_feature_attribution_table(
     labels = load_yaml_config(Path(paths["labels"]))
     catalog_cfg = load_yaml_config(Path(paths["descriptor_catalog_table"]))
     desc_yaml = Path(paths["descriptors_yaml"])
-    desc_map, sub_map = dc.load_descriptor_label_maps(
-        descriptors_yaml=desc_yaml, catalog_cfg=catalog_cfg, labels=labels
-    )
     catalog = dc.build_descriptor_catalog(desc_yaml, catalog_cfg=catalog_cfg, labels=labels)
+    desc_map = dict(zip(catalog["code_name"], catalog["winning_plain_name"], strict=True))
+    sub_map = dict(zip(catalog["subfamily_code"], catalog["subfamily_label"], strict=True))
     tables = {
         k: read_table(Path(paths[k]), drop_all_empty=False)
         for k in paths
@@ -619,7 +619,11 @@ def build_feature_attribution_table(
             tex_parts[f"{name}_header"] = hdr_tex
         csv_frames.append(frame)
     elec_units = pd.DataFrame(
-        {"unit_name": list(CHANNELS_19), "unit_label": list(CHANNELS_19), "family": ""}
+        {
+            "unit_name": list(BASIC_1020_CHANNELS),
+            "unit_label": list(BASIC_1020_CHANNELS),
+            "family": "",
+        }
     )
     tex_parts["electrodes"], _, electrodes_df = _render_unit_by_group_rows(
         "electrodes", config["electrode_groups"], elec_units, "sensor", shared

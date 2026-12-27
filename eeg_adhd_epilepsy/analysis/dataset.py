@@ -33,13 +33,6 @@ from eeg_adhd_epilepsy.qc.feature_qc import compute_grouped_qc_masks
 
 logger = logging.getLogger(__name__)
 
-DESCRIPTOR_COLUMN_PREFIXES: tuple[str, ...] = tuple(f"{token}_" for token in KNOWN_FAMILY_TOKENS)
-
-
-def descriptor_feature_columns(columns: Sequence[str]) -> list[str]:
-    """Return descriptor feature column names matching ``KNOWN_FAMILY_TOKENS`` prefixes."""
-    return [str(col) for col in columns if str(col).startswith(DESCRIPTOR_COLUMN_PREFIXES)]
-
 
 def rows_matching(columns: Any, filters: dict[str, list[Any]], n_rows: int) -> np.ndarray:
     """Which of ``n_rows`` rows have a listed value in every column of ``filters`` (compared
@@ -87,16 +80,6 @@ def filter_cohort_container(
         covariates=covariates,
     )
     return selected
-
-
-def drop_children_with_few_windows(container: DataContainer, min_windows: int) -> DataContainer:
-    """The rows of the recordings with at least ``min_windows`` rows in their condition
-    (after :func:`keep_first_recording`, a recording is a child's in that condition)."""
-    keys = pd.Series(np.asarray(container.coords["subject"]).astype(str))
-    if "condition" in container.coords:
-        keys = keys + "|" + pd.Series(np.asarray(container.coords["condition"]).astype(str))
-    counts = keys.map(keys.value_counts()).to_numpy()
-    return container.isel(obs=np.flatnonzero(counts >= min_windows))
 
 
 def metadata_container(container: DataContainer, covariates: list[str]) -> DataContainer:
@@ -271,7 +254,11 @@ def select_eligible(
         coords={**container.coords, "_row_pos": np.arange(container.X.shape[0], dtype=int)}
     )
     if min_windows_per_child:
-        tagged = drop_children_with_few_windows(tagged, int(min_windows_per_child))
+        keys = pd.Series(np.asarray(tagged.coords["subject"]).astype(str))
+        if "condition" in tagged.coords:
+            keys = keys + "|" + pd.Series(np.asarray(tagged.coords["condition"]).astype(str))
+        counts = keys.map(keys.value_counts()).to_numpy()
+        tagged = tagged.isel(obs=np.flatnonzero(counts >= int(min_windows_per_child)))
     if matched:
         tagged = match_groups(
             tagged,

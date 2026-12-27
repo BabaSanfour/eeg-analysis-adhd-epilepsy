@@ -53,6 +53,13 @@ _NON_SCIENTIFIC_HASH_KEYS = frozenset(
 )
 
 
+def primary_success_mask(frame: pd.DataFrame) -> pd.Series:
+    """Boolean mask selecting successful primary rows in a sweep result frame."""
+    if not {"status", "primary"}.issubset(frame.columns):
+        return pd.Series(False, index=frame.index)
+    return (frame["status"] == "success") & frame["primary"].fillna(False).astype(bool)
+
+
 def scientific_config(config: Mapping[str, Any]) -> dict[str, Any]:
     """Drop orchestration-only keys so run identity ignores them.
 

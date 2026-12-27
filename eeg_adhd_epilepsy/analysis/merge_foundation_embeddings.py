@@ -77,10 +77,6 @@ def index_files(
     return {key: sorted(found, key=lambda path: str(path.fpath)) for key, found in index.items()}
 
 
-def _recording_id(path: BIDSPath) -> str:
-    return path.basename.split("_desc-", 1)[0]
-
-
 def check_coverage(
     label: str, records: Sequence[Mapping[str, Any]], files: Mapping[str, Sequence[BIDSPath]]
 ) -> None:
@@ -92,7 +88,7 @@ def check_coverage(
         record["recording_id"] for record in records if record.get("status") in ("written", "done")
     }
     for view, view_files in files.items():
-        found = {_recording_id(path) for path in view_files}
+        found = {path.basename.split("_desc-", 1)[0] for path in view_files}
         if found != expected:
             missing, extra = sorted(expected - found), sorted(found - expected)
             raise RuntimeError(
