@@ -691,19 +691,24 @@ def build_feature_sensitivity_table(
 
 
 def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Build completed analysis counts by kind, comparison, and modelling choice."""
+    """Build completed analysis counts by kind, child set, comparison, and modelling choice."""
     fits = read_table(Path(config["paths"]["fits_parquet"]), drop_all_empty=False)
     completed = fits.loc[fits["status"].astype(str) == "success"]
     kind_row = completed["analysis_mode"].astype(str)
     kind_row = kind_row.where(completed["reduction_mode"] == "all_dimensions", "pca")
     kind_row = kind_row.mask(completed["selection_mode"] == "sfs", "sfs")
     kind_row = kind_row.mask(completed["kind"] == "metadata", "metadata")
+    child_set = completed["cohort"].str.extract(r"_(\d\d_.+)_(?:total|female|male|age_.+)$")[0]
     comparisons, kind_specs = config["comparisons"], config["kinds"]
+    set_specs = config["child_sets"]
     kind_templates = {spec["key"]: spec["label"] for spec in kind_specs}
-    target_order, kind_order = list(comparisons.values()), list(kind_templates.values())
+    set_templates = {spec["key"]: spec["label"] for spec in set_specs}
+    target_order = list(comparisons.values())
     targets = completed["target"].map(comparisons.__getitem__)
     kind_labels = kind_row.map(kind_templates.__getitem__)
-    kind_counts = pd.crosstab(kind_labels, targets).loc[kind_order, target_order]
+    set_labels = child_set.map(set_templates.__getitem__)
+    kind_counts = pd.crosstab(kind_labels, targets).loc[list(kind_templates.values()), target_order]
+    set_counts = pd.crosstab(set_labels, targets).loc[list(set_templates.values()), target_order]
     group_counts = completed.groupby(targets)["cohort"].nunique().loc[target_order]
     matched_map = {True: "Of these, matched", False: "Of these, not matched"}
     matched_labels = completed["matched"].map(matched_map.__getitem__)
@@ -713,19 +718,25 @@ def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame
         spec["label"].format(n=grouped_kinds[spec.get("count_col", "kind")].nunique()[spec["key"]])
         for spec in kind_specs
     ]
-    parts = [group_counts.to_frame().T, kind_counts, kind_counts.sum().to_frame().T, matched_counts]
+    set_groups = completed.groupby(child_set)["cohort"].nunique()
+    set_names = [spec["label"].format(n=set_groups[spec["key"]]) for spec in set_specs]
+    parts = [group_counts.to_frame().T, kind_counts, kind_counts.sum().to_frame().T]
+    parts += [matched_counts, set_counts]
     summary = pd.concat(parts, ignore_index=True).set_axis(list(comparisons), axis="columns")
     summary["total"] = [completed["cohort"].nunique(), *summary.iloc[1:].sum(axis=1)]
-    summary.index = ["groups", *kind_templates, "total", "matched", "unmatched"]
-    row_labels = ["Groups of children", *kind_names, "Total", *matched_map.values()]
+    summary.index = ["groups", *kind_templates, "total", "matched", "unmatched", *set_templates]
+    row_labels = ["Groups of children", *kind_names, "Total", *matched_map.values(), *set_names]
     rows, part_lines = [], []
     for (key, record), label in zip(summary.astype(int).iterrows(), row_labels, strict=True):
-        rows.append(dict(section="comparisons", key=key, label=label, **record.to_dict()))
+        section = "child_sets" if key in set_templates else "comparisons"
+        rows.append(dict(section=section, key=key, label=label, **record.to_dict()))
         cells = [tex_escape(label), *(f"{value:,}" for value in record)]
         cells = [rf"\textbf{{{cell}}}" for cell in cells] if key == "total" else cells
         part_lines.append(" & ".join(cells) + r" \\")
-    tex_parts = {"groups": part_lines[0] + "\n", "kinds": "\n".join(part_lines[1:-3]) + "\n"}
-    tex_parts["totals"] = "\n".join(part_lines[-3:]) + "\n"
+    end = 1 + len(kind_specs)
+    tex_parts = {"groups": part_lines[0] + "\n", "kinds": "\n".join(part_lines[1:end]) + "\n"}
+    tex_parts["totals"] = "\n".join(part_lines[end : end + 3]) + "\n"
+    tex_parts["child_sets"] = "\n".join(part_lines[end + 3 :]) + "\n"
     for split in config["splits"]:
         section, heading, items = split["key"], split["label"], split["items"]
         counts = completed[split["column"]].map(items.__getitem__).value_counts()

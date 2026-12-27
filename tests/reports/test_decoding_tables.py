@@ -205,16 +205,20 @@ def test_sex_and_age_cohort_table_header_counts(tmp_path, request):
 
 @pytest.mark.unit
 def test_analysis_counts_table_excludes_failed_fits(tmp_path):
-    r = dict(cohort="c1", target="t1", kind="descriptors", matched=True, scope="ec", variant="b")
-    r |= dict(representation="rec", model="lr", analysis_mode="flat", selection_mode="baseline")
-    ok = r | {"reduction_mode": "all_dimensions", "unit_name": "u1", "status": "success"}
+    r = dict(cohort="p_01_all_total", target="t1", kind="descriptors", matched=True, scope="ec")
+    r |= dict(variant="b", representation="rec", model="lr", analysis_mode="flat")
+    ok = r | {"selection_mode": "baseline", "reduction_mode": "all_dimensions", "unit_name": "u1"}
+    ok |= {"status": "success"}
     rows = [ok, ok | {"matched": False, "selection_mode": "sfs"}]
-    rows += [ok | {"cohort": "c2", "kind": "metadata"}, ok | {"cohort": "c3", "status": "failed"}]
+    rows += [ok | {"cohort": "p_01_all_female", "kind": "metadata"}, ok | {"status": "failed"}]
     fp = write_table(pd.DataFrame(rows), tmp_path / "f.parquet")
     kinds = [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")]
+    sets = [{"key": "01_all", "label": "All ({n})"}]
     sp = [{"key": "eye", "column": "scope", "label": "Eye", "items": {"ec": "EC"}}]
-    cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, kinds=kinds, splits=sp)
-    comp = dt.build_analysis_counts_table(cfg)[0].set_index("key")["total"]
+    cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, kinds=kinds, child_sets=sets)
+    out, tex = dt.build_analysis_counts_table(cfg | {"splits": sp})
+    comp = out.set_index("key")["total"]
     assert [comp[k] for k in ("groups", "total", "matched", "unmatched")] == [2, 3, 2, 1]
-    for bad in ({"comparisons": {"t1": "C", "x": "X"}}, {"comparisons": {}}):
-        pytest.raises(KeyError, dt.build_analysis_counts_table, cfg | bad)
+    assert comp["01_all"] == 3 and "All (2)" in tex["child_sets"]
+    for bad in ({"comparisons": {"t1": "C", "x": "X"}}, {"comparisons": {}}, {"child_sets": []}):
+        pytest.raises(KeyError, dt.build_analysis_counts_table, cfg | {"splits": sp} | bad)

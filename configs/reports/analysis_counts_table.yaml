@@ -26,6 +26,15 @@ kinds:
   - {key: flat, label: "All features"}
   - {key: metadata, label: "Matching variables only"}
 
+child_sets:
+  - {key: 01_all_subjects, label: "All children ({n})"}
+  - {key: 03_no_autism, label: "Without autism ({n})"}
+  - {key: 02_no_epilepsy, label: "Without epilepsy ({n})"}
+  - {key: 07_epilepsy_only, label: "With epilepsy ({n})"}
+  - {key: 04_no_comorbidities, label: "Neither epilepsy nor autism ({n})"}
+  - {key: 06_no_autism_no_asm, label: "Without autism, no anti-seizure medication ({n})"}
+  - {key: 05_no_autism_with_epilepsy_no_asm, label: "With epilepsy, without autism, no anti-seizure medication ({n})"}
+
 splits:
   - key: eye_state
     column: scope
