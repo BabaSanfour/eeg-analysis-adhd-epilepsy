@@ -17,23 +17,32 @@ comparisons:
   unmed_adhd_vs_ctrl: "Unmedicated"
   med_vs_unmed_adhd: "Medicated / unmedicated"
 
-kinds:
-  - {key: descriptor, label: "One feature type ({n})", count_col: unit_name}
-  - {key: sensor, label: "One electrode ({n})", count_col: unit_name}
-  - {key: subfamily, label: "One feature family ({n})", count_col: unit_name}
-  - {key: sfs, label: "Automatic selection"}
-  - {key: pca, label: "All features with PCA ({n} sizes)", count_col: reduction_mode}
-  - {key: flat, label: "All features"}
-  - {key: metadata, label: "Matching variables only"}
-
-child_sets:
-  - {key: 01_all_subjects, label: "All children ({n})"}
-  - {key: 03_no_autism, label: "Without autism ({n})"}
-  - {key: 02_no_epilepsy, label: "Without epilepsy ({n})"}
-  - {key: 07_epilepsy_only, label: "With epilepsy ({n})"}
-  - {key: 04_no_comorbidities, label: "Neither epilepsy nor autism ({n})"}
-  - {key: 06_no_autism_no_asm, label: "Without autism, no anti-seizure medication ({n})"}
-  - {key: 05_no_autism_with_epilepsy_no_asm, label: "With epilepsy, without autism, no anti-seizure medication ({n})"}
+sections:
+  - key: kinds
+    column: kind_row
+    rows:
+      - {key: descriptor, label: "One feature type ({n})", count_col: unit_name}
+      - {key: sensor, label: "One electrode ({n})", count_col: unit_name}
+      - {key: subfamily, label: "One feature group ({n})", count_col: unit_name}
+      - {key: sfs, label: "Automatic selection"}
+      - {key: pca, label: "All features with PCA ({n} sizes)", count_col: reduction_mode}
+      - {key: flat, label: "All features"}
+      - {key: metadata, label: "Matching variables only"}
+  - key: totals
+    column: matched
+    rows:
+      - {key: true, label: "Of these, matched"}
+      - {key: false, label: "Of these, not matched"}
+  - key: child_sets
+    column: child_set
+    rows:
+      - {key: 01_all_subjects, label: "All children ({n})", count_col: cohort}
+      - {key: 03_no_autism, label: "Without autism ({n})", count_col: cohort}
+      - {key: 02_no_epilepsy, label: "Without epilepsy ({n})", count_col: cohort}
+      - {key: 07_epilepsy_only, label: "With epilepsy ({n})", count_col: cohort}
+      - {key: 04_no_comorbidities, label: "Neither epilepsy nor autism ({n})", count_col: cohort}
+      - {key: 06_no_autism_no_asm, label: "Without autism, no anti-seizure medication ({n})", count_col: cohort}
+      - {key: 05_no_autism_with_epilepsy_no_asm, label: "With epilepsy, without autism, no anti-seizure medication ({n})", count_col: cohort}
 
 splits:
   - key: eye_state

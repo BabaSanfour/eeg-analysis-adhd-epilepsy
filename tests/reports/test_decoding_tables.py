@@ -212,13 +212,28 @@ def test_analysis_counts_table_excludes_failed_fits(tmp_path):
     rows = [ok, ok | {"matched": False, "selection_mode": "sfs"}]
     rows += [ok | {"cohort": "p_01_all_female", "kind": "metadata"}, ok | {"status": "failed"}]
     fp = write_table(pd.DataFrame(rows), tmp_path / "f.parquet")
-    kinds = [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")]
-    sets = [{"key": "01_all", "label": "All ({n})"}]
+    sections = [
+        {
+            "key": "kinds",
+            "column": "kind_row",
+            "rows": [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")],
+        },
+        {
+            "key": "totals",
+            "column": "matched",
+            "rows": [{"key": True, "label": "M"}, {"key": False, "label": "U"}],
+        },
+        {
+            "key": "child_sets",
+            "column": "child_set",
+            "rows": [{"key": "01_all", "label": "All ({n})", "count_col": "cohort"}],
+        },
+    ]
     sp = [{"key": "eye", "column": "scope", "label": "Eye", "items": {"ec": "EC"}}]
-    cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, kinds=kinds, child_sets=sets)
-    out, tex = dt.build_analysis_counts_table(cfg | {"splits": sp})
+    cfg = dict(paths={"fits_parquet": fp}, comparisons={"t1": "C"}, sections=sections, splits=sp)
+    out, tex = dt.build_analysis_counts_table(cfg)
     comp = out.set_index("key")["total"]
-    assert [comp[k] for k in ("groups", "total", "matched", "unmatched")] == [2, 3, 2, 1]
+    assert [comp[k] for k in ("groups", "total", True, False)] == [2, 3, 2, 1]
     assert comp["01_all"] == 3 and "All (2)" in tex["child_sets"]
-    for bad in ({"comparisons": {"t1": "C", "x": "X"}}, {"comparisons": {}}, {"child_sets": []}):
-        pytest.raises(KeyError, dt.build_analysis_counts_table, cfg | {"splits": sp} | bad)
+    for bad in ({"comparisons": {"t1": "C", "x": "X"}}, {"comparisons": {}}):
+        pytest.raises(KeyError, dt.build_analysis_counts_table, cfg | bad)

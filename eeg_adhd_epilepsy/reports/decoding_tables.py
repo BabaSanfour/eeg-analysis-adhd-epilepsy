@@ -691,65 +691,58 @@ def build_feature_sensitivity_table(
 
 
 def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Build completed analysis counts by kind, child set, comparison, and modelling choice."""
+    """Build analysis counts by kind, child set, comparison, and modelling choice."""
     fits = read_table(Path(config["paths"]["fits_parquet"]), drop_all_empty=False)
-    completed = fits.loc[fits["status"].astype(str) == "success"]
-    kind_row = completed["analysis_mode"].astype(str)
-    kind_row = kind_row.where(completed["reduction_mode"] == "all_dimensions", "pca")
-    kind_row = kind_row.mask(completed["selection_mode"] == "sfs", "sfs")
-    kind_row = kind_row.mask(completed["kind"] == "metadata", "metadata")
-    child_set = completed["cohort"].str.extract(r"_(\d\d_.+)_(?:total|female|male|age_.+)$")[0]
-    comparisons, kind_specs = config["comparisons"], config["kinds"]
-    set_specs = config["child_sets"]
-    kind_templates = {spec["key"]: spec["label"] for spec in kind_specs}
-    set_templates = {spec["key"]: spec["label"] for spec in set_specs}
-    target_order = list(comparisons.values())
-    targets = completed["target"].map(comparisons.__getitem__)
-    kind_labels = kind_row.map(kind_templates.__getitem__)
-    set_labels = child_set.map(set_templates.__getitem__)
-    kind_counts = pd.crosstab(kind_labels, targets).loc[list(kind_templates.values()), target_order]
-    set_counts = pd.crosstab(set_labels, targets).loc[list(set_templates.values()), target_order]
-    group_counts = completed.groupby(targets)["cohort"].nunique().loc[target_order]
-    matched_map = {True: "Of these, matched", False: "Of these, not matched"}
-    matched_labels = completed["matched"].map(matched_map.__getitem__)
-    matched_counts = pd.crosstab(matched_labels, targets).loc[[*matched_map.values()], target_order]
-    grouped_kinds = completed.groupby(kind_row)
-    kind_names = [
-        spec["label"].format(n=grouped_kinds[spec.get("count_col", "kind")].nunique()[spec["key"]])
-        for spec in kind_specs
-    ]
-    set_groups = completed.groupby(child_set)["cohort"].nunique()
-    set_names = [spec["label"].format(n=set_groups[spec["key"]]) for spec in set_specs]
-    parts = [group_counts.to_frame().T, kind_counts, kind_counts.sum().to_frame().T]
-    parts += [matched_counts, set_counts]
-    summary = pd.concat(parts, ignore_index=True).set_axis(list(comparisons), axis="columns")
-    summary["total"] = [completed["cohort"].nunique(), *summary.iloc[1:].sum(axis=1)]
-    summary.index = ["groups", *kind_templates, "total", "matched", "unmatched", *set_templates]
-    row_labels = ["Groups of children", *kind_names, "Total", *matched_map.values(), *set_names]
-    rows, part_lines = [], []
-    for (key, record), label in zip(summary.astype(int).iterrows(), row_labels, strict=True):
-        section = "child_sets" if key in set_templates else "comparisons"
-        rows.append(dict(section=section, key=key, label=label, **record.to_dict()))
-        cells = [tex_escape(label), *(f"{value:,}" for value in record)]
-        cells = [rf"\textbf{{{cell}}}" for cell in cells] if key == "total" else cells
-        part_lines.append(" & ".join(cells) + r" \\")
-    end = 1 + len(kind_specs)
-    tex_parts = {"groups": part_lines[0] + "\n", "kinds": "\n".join(part_lines[1:end]) + "\n"}
-    tex_parts["totals"] = "\n".join(part_lines[end : end + 3]) + "\n"
-    tex_parts["child_sets"] = "\n".join(part_lines[end + 3 :]) + "\n"
+    df = fits.loc[fits["status"].astype(str) == "success"].copy()
+    kind = df["analysis_mode"].astype(str).where(df["reduction_mode"] == "all_dimensions", "pca")
+    kind = kind.mask(df["selection_mode"] == "sfs", "sfs")
+    df["kind_row"] = kind.mask(df["kind"] == "metadata", "metadata")
+    df["child_set"] = df["cohort"].str.extract(r"_(\d\d_.+)_(?:total|female|male|age_.+)$")[0]
+    comparisons = config["comparisons"]
+    target_cols, target_order = list(comparisons), list(comparisons.values())
+    targets = df["target"].map(comparisons.__getitem__)
+    by_target = df.groupby(targets)
+    summary = pd.DataFrame(
+        [by_target["cohort"].nunique().loc[target_order], by_target.size().loc[target_order]]
+    ).set_axis(target_cols, axis=1)
+    summary["section"], summary["key"] = ["groups", "totals"], ["groups", "total"]
+    summary["label"] = ["Groups of children", "Total"]
+    summary["total"] = [df["cohort"].nunique(), len(df)]
+    frames = [summary.iloc[[0]]]
+    for spec in config["sections"]:
+        col, rows = spec["column"], spec["rows"]
+        templates = {row["key"]: row["label"] for row in rows}
+        counts = pd.crosstab(df[col].map(templates.__getitem__), targets)
+        counts = counts.loc[list(templates.values()), target_order].set_axis(target_cols, axis=1)
+        grouped = df.groupby(col)
+        labels = [
+            row["label"].format(n=grouped[row.get("count_col", col)].nunique()[row["key"]])
+            for row in rows
+        ]
+        if spec["key"] == "totals":
+            frames.append(summary.iloc[[1]])
+        part = counts.assign(section=spec["key"], key=list(templates), label=labels)
+        frames.append(part.assign(total=counts.sum(axis=1)))
     for split in config["splits"]:
-        section, heading, items = split["key"], split["label"], split["items"]
-        counts = completed[split["column"]].map(items.__getitem__).value_counts()
-        counts = counts.loc[list(items.values())]
+        items = split["items"]
+        counts = df[split["column"]].map(items.__getitem__).value_counts().loc[[*items.values()]]
+        part = counts.rename_axis("label").reset_index(name="total")
+        frames.append(part.assign(section=split["key"], group=split["label"], key=list(items)))
+    table = pd.concat(frames, ignore_index=True)
+    num_cols, tex_parts = [*target_cols, "total"], {}
+    for section, part in table.groupby("section", sort=False):
         lines = []
-        for idx, (key, label) in enumerate(items.items()):
-            count = int(counts.loc[label])
-            group_cell = tex_escape(heading) if idx == 0 else ""
-            rows.append(dict(section=section, group=heading, key=key, label=label, total=count))
-            share = 100 * count / len(completed)
-            lines.append(f"{group_cell} & {tex_escape(label)} & {count:,} & {share:.1f}\\% \\\\")
-        tex_parts[section] = "\n".join(lines) + "\n"
-    return pd.DataFrame(rows), tex_parts
+        for idx, rec in enumerate(part.itertuples(index=False)):
+            if pd.notna(rec.group):
+                grp = tex_escape(rec.group) if idx == 0 else ""
+                share = f"{100 * int(rec.total) / len(df):.1f}\\%"
+                cells = [grp, tex_escape(rec.label), f"{int(rec.total):,}", share]
+            else:
+                cells = [tex_escape(rec.label), *(f"{int(getattr(rec, c)):,}" for c in num_cols)]
+                cells = [rf"\textbf{{{cell}}}" for cell in cells] if rec.key == "total" else cells
+            lines.append(" & ".join(cells) + r" \\")
+        tex_parts[str(section)] = "\n".join(lines) + "\n"
+    return table, tex_parts
 
 
 _BUILDERS = {
