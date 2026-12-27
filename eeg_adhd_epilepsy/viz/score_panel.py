@@ -1,4 +1,4 @@
-"""Generic multi-column score panel reading directly from ``chance_summary``."""
+"""Generic multi-column score, interval, and paired comparison panels."""
 
 from __future__ import annotations
 
@@ -15,27 +15,36 @@ from matplotlib.figure import Figure
 from matplotlib.gridspec import SubplotSpec
 from matplotlib.transforms import blended_transform_factory
 
+from eeg_adhd_epilepsy.utils.formatting import format_signed_diff
 from eeg_adhd_epilepsy.viz.decoding_style import (
+    COL_AUC_PURPLE,
     COL_DIVIDER,
     COL_GREY,
     COL_LIGHT_GREY,
+    COL_MID_GREY,
     COL_PALE_GREY,
     COL_SLATE,
     INK,
     INK_SEC,
+    LABEL_LINESPACING,
     MM_PER_INCH,
     SURFACE,
     font_pt,
     resolve_color,
 )
+from eeg_adhd_epilepsy.viz.panel_parts import (
+    add_blank_axes,
+    draw_bracket_labels,
+    draw_panel_title,
+)
 
-__all__ = ["draw_interval_panel", "draw_score_panel", "resolve_score_panel_entries"]
+__all__ = [
+    "draw_interval_panel",
+    "draw_paired_panel",
+    "draw_score_panel",
+    "resolve_score_panel_entries",
+]
 
-_MARKERS: dict[str, dict[str, Any]] = {
-    "matched_eeg": {"marker": "o", "ls": "None", "ms": 3.9, "mew": 0.40},
-    "unmatched_eeg": {"marker": "o", "ls": "None", "ms": 3.7, "mew": 0.90},
-    "matching_variables_only": {"marker": "s", "ls": "None", "ms": 3.5, "mew": 0.35},
-}
 _CTR: dict[str, Any] = {"ha": "center", "va": "center"}
 _CHANCE_KW: dict[str, Any] = dict(
     xycoords=("data", "axes fraction"),
@@ -48,25 +57,12 @@ _CHANCE_KW: dict[str, Any] = dict(
 _HDR: dict[str, Any] = dict(
     fontweight="bold", color=INK_SEC, ha="center", va="bottom", linespacing=0.95
 )
-_DMD: dict[str, Any] = {"marker": "D", "ls": "None", "ms": 3.0, "mfc": SURFACE, "mec": INK}
 _ILEG: dict[str, Any] = (
     dict(loc="upper left", bbox_to_anchor=(0.0, 1.0), ncol=1, frameon=False, handlelength=1.05)
     | dict(handletextpad=0.38, labelspacing=0.22, borderpad=0.0, borderaxespad=0.0)
     | {"labelcolor": INK_SEC}
 )
-_LEGEND_MARKER_COLOR = INK
-_LEGEND_MATCHED_MEW = 0.35
-_LEGEND_UNMATCHED_MEW = 0.85
-_TRANSFER_CHANCE_BAR_HEIGHT_MM = 1.333
-_TRANSFER_CHANCE_LEGEND_KEY = "chance_95_single_analysis"
 _Layout = tuple[list[float], tuple[float, float], list[tuple[Any, ...]], float, list[Any]]
-
-
-def _blank_ax(fig: Figure, spec: SubplotSpec, ylim: tuple[float, float] = (0.0, 1.0)) -> Axes:
-    ax = fig.add_subplot(spec)
-    ax.set(xlim=(0.0, 1.0), ylim=ylim, xticks=[], yticks=[])
-    ax.axis("off")
-    return ax
 
 
 def _col_header(ax: Axes, text: str, *, dy: float = 4.0, linespacing: float | None = 0.95) -> None:
@@ -101,8 +97,13 @@ def _style_axis(
 def _style(
     series: str, color: str, *, ms: float | None = None, mew: float | None = None
 ) -> dict[str, Any]:
+    markers: dict[str, dict[str, Any]] = {
+        "matched_eeg": {"marker": "o", "ls": "None", "ms": 3.9, "mew": 0.40},
+        "unmatched_eeg": {"marker": "o", "ls": "None", "ms": 3.7, "mew": 0.90},
+        "matching_variables_only": {"marker": "s", "ls": "None", "ms": 3.5, "mew": 0.35},
+    }
     st = {
-        **_MARKERS[series],
+        **markers[series],
         **({"ms": ms} if ms is not None else {}),
         **({"mew": mew} if mew is not None else {}),
     }
@@ -165,7 +166,7 @@ def _draw_header(
     ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0), xticks=[], yticks=[])
     ax.set_title(str(panel_cfg["title"]), x=title_x, pad=float(panel_cfg["title_pad"]))
     s_lbls, l_lbls = panel_cfg["series_labels"], panel_cfg["legend_labels"]
-    ms = float(panel_cfg["legend_marker_size"])
+    ms, matched_mew, unmatched_mew = float(panel_cfg["legend_marker_size"]), 0.35, 0.85
     leg_base = {
         k: float(panel_cfg[f"legend_{k}"])
         for k in ("handlelength", "handletextpad", "columnspacing")
@@ -180,12 +181,12 @@ def _draw_header(
             ncol=int(panel_cfg["legend_ncol"]),
         )
     )
-    ch_key = _TRANSFER_CHANCE_LEGEND_KEY if "tracks" in panel_cfg else "chance_95"
+    ch_key = "chance_95_single_analysis" if "tracks" in panel_cfg else "chance_95"
     chance_patch = mpatches.Patch(
         fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.40, label=str(l_lbls[ch_key])
     )
     if "tracks" in panel_cfg:
-        mk = dict(ms=ms, mew=_LEGEND_MATCHED_MEW)
+        mk = dict(ms=ms, mew=matched_mew)
         tr_handles = [
             mlines.Line2D([], [], label=str(tr["label"]), **_style("matched_eeg", col, **mk))
             for tr in panel_cfg["tracks"]
@@ -197,19 +198,13 @@ def _draw_header(
         ax.legend(handles=[chance_patch], **ch_kw)
         return
     specs = [
-        (
-            _style("matched_eeg", _LEGEND_MARKER_COLOR, ms=ms, mew=_LEGEND_MATCHED_MEW),
-            str(s_lbls["matched_eeg"]),
-        ),
-        (
-            _style("unmatched_eeg", _LEGEND_MARKER_COLOR, ms=ms, mew=_LEGEND_UNMATCHED_MEW),
-            str(s_lbls["unmatched_eeg"]),
-        ),
+        (_style("matched_eeg", INK, ms=ms, mew=matched_mew), str(s_lbls["matched_eeg"])),
+        (_style("unmatched_eeg", INK, ms=ms, mew=unmatched_mew), str(s_lbls["unmatched_eeg"])),
     ]
     if panel_cfg["legend_not_above_chance"]:
         specs.append(
             (
-                _style("matched_eeg", INK_SEC, ms=ms, mew=_LEGEND_MATCHED_MEW),
+                _style("matched_eeg", INK_SEC, ms=ms, mew=matched_mew),
                 str(l_lbls["not_above_chance"]),
             )
         )
@@ -298,7 +293,8 @@ def _draw_scope(
     wr, cw = list(panel_cfg["col_width_ratios"]), float(panel_cfg["col_wspace"])
     sub_c = gridspec.GridSpecFromSubplotSpec(1, 3, subplot_spec=subspec, width_ratios=wr, wspace=cw)
     ax_p = fig.add_subplot(sub_c[0, 0])
-    ax_a, ax_n = _blank_ax(fig, sub_c[0, 1], y_lim), _blank_ax(fig, sub_c[0, 2], y_lim)
+    ax_a = add_blank_axes(fig, sub_c[0, 1].get_position(fig), y_lim)
+    ax_n = add_blank_axes(fig, sub_c[0, 2].get_position(fig), y_lim)
     hdr_kw = {**_HDR, "fontsize": font_pt("base")}
     tracks = list(panel_cfg["tracks"]) if "tracks" in panel_cfg else []
     if not has_blocks:
@@ -318,7 +314,7 @@ def _draw_scope(
     if tracks:
         h_mm = float(subspec.get_position(fig).height) * float(fig.get_figheight()) * MM_PER_INCH
         mm_per_u = h_mm / max(1e-6, float(y_lim[1] - y_lim[0]))
-        bar_h = _TRANSFER_CHANCE_BAR_HEIGHT_MM / mm_per_u
+        bar_h = 1.333 / mm_per_u
         step = float(panel_cfg["track_pitch_mm"]) / mm_per_u
         track_dys = [(0.5 * (len(tracks) - 1) - i) * step for i in range(len(tracks))]
     else:
@@ -491,22 +487,25 @@ def draw_score_panel(
         _draw_block_labels(fig, axes[0], layout, float(panel_cfg["block_label_x"]))
 
 
-def _draw_whisker(
-    ax: Axes, y: float, lo: float, hi: float, med: float, lcol: str, dcol: str, alpha: float
-) -> None:
-    ax.plot([lo, hi], [y, y], color=lcol, lw=1.10, alpha=alpha, solid_capstyle="butt", zorder=2.8)
-    ax.plot(med, y, marker="o", ls="None", ms=3.6, mfc=dcol, mec=SURFACE, mew=0.35, zorder=4.4)
-
-
 def draw_interval_panel(
     fig: Figure, subspec: SubplotSpec, panel_cfg: Mapping[str, Any], data_df: pd.DataFrame
 ) -> Axes:
     """Draw a horizontal median-and-interval panel (difference or cross-drug transfer)."""
     has_leg, tracks = bool(panel_cfg["show_legend"]), list(panel_cfg["tracks"])
+    dmd = {"marker": "D", "ls": "None", "ms": 3.0, "mfc": SURFACE, "mec": INK}
+    whisker_line = {"lw": 1.10, "solid_capstyle": "butt", "zorder": 2.8}
+    whisker_dot = {
+        "marker": "o",
+        "ls": "None",
+        "ms": 3.6,
+        "mec": SURFACE,
+        "mew": 0.35,
+        "zorder": 4.4,
+    }
     outer = gridspec.GridSpecFromSubplotSpec(
         3 if has_leg else 2, 1, subspec, height_ratios=list(panel_cfg["height_ratios"]), hspace=0.0
     )
-    ax_t = _blank_ax(fig, outer[0, 0])
+    ax_t = add_blank_axes(fig, outer[0, 0].get_position(fig))
     t_kw = {"ha": "left", "va": "top", "clip_on": False, "fontsize": font_pt("title")}
     t_kw |= {"fontweight": "bold", "color": INK}
     if (tl := panel_cfg["title_linespacing"]) is not None:
@@ -522,14 +521,14 @@ def draw_interval_panel(
         }
         ax_t.text(0.0, float(panel_cfg["subtitle_y"]), str(sub), **skw)
     if has_leg:
-        ax_leg = _blank_ax(fig, outer[1, 0])
+        ax_leg = add_blank_axes(fig, outer[1, 0].get_position(fig))
         lk = {"marker": "o", "ls": "-", "lw": 1.10, "ms": 3.4, "mec": SURFACE, "mew": 0.35}
         h_leg = [
             mlines.Line2D([], [], color=c, mfc=c, label=str(tr["legend_label"]), **lk)
             for tr in tracks
             for c in (resolve_color(str(tr["color"])),)
         ]
-        own_kw = _DMD | {"ms": 2.9, "mew": 0.90, "label": str(panel_cfg["own_legend_label"])}
+        own_kw = dmd | {"ms": 2.9, "mew": 0.90, "label": str(panel_cfg["own_legend_label"])}
         h_leg.append(mlines.Line2D([], [], **own_kw))
         ax_leg.legend(handles=h_leg, fontsize=font_pt("legend"), **_ILEG)
 
@@ -551,8 +550,11 @@ def draw_interval_panel(
     pb, pt = (float(v) for v in panel_cfg["ylim_pad"])
     ylim = (yc[-1] - pb * row_w[-1], yc[0] + pt * row_w[0])
 
-    ax_lbl, ax_p = _blank_ax(fig, gs_b[0, 0], ylim), fig.add_subplot(gs_b[0, 1])
-    val_axes = [_blank_ax(fig, gs_b[0, 2 + k], ylim) for k in range(len(val_hdrs))]
+    ax_lbl = add_blank_axes(fig, gs_b[0, 0].get_position(fig), ylim)
+    ax_p = fig.add_subplot(gs_b[0, 1])
+    val_axes = [
+        add_blank_axes(fig, gs_b[0, 2 + k].get_position(fig), ylim) for k in range(len(val_hdrs))
+    ]
     for ax_v, hdr in zip(val_axes, val_hdrs, strict=True):
         _col_header(ax_v, str(hdr), dy=2.2, linespacing=None)
 
@@ -580,7 +582,8 @@ def draw_interval_panel(
             tr, r = tracks[0], by_sid[sid]
             lo_v, hi_v, med_v = (float(r[tr[k]]) for k in ("lo_col", "hi_col", "med_col"))
             lc, dc = resolve_color(str(tr["line_color"])), resolve_color(str(tr["dot_color"]))
-            _draw_whisker(ax_p, yi, lo_v, hi_v, med_v, lc, dc, 1.0)
+            ax_p.plot([lo_v, hi_v], [yi, yi], color=lc, alpha=1.0, **whisker_line)
+            ax_p.plot(med_v, yi, mfc=dc, **whisker_dot)
             txt = "0.000" if abs(med_v) < 5e-4 else f"{minus if med_v < 0 else '+'}{abs(med_v):.3f}"
             val_axes[0].text(0.50, yi, txt, fontsize=v_fs, color=INK, **_CTR)
             continue
@@ -588,11 +591,15 @@ def draw_interval_panel(
             y_t, col = yi + (dy_t if t_idx == 0 else -dy_t), resolve_color(str(tr["color"]))
             r_tr = by_ser[(sid, str(tr["transfer_series"]))]
             r_own = by_ser[(sid, str(tr["own_series"]))]
-            tr_m, own_m = float(r_tr["auc_median"]), float(r_own["auc_median"])
-            _draw_whisker(
-                ax_p, y_t, float(r_tr["auc_lo95"]), float(r_tr["auc_hi95"]), tr_m, col, col, 0.85
+            lo_v, hi_v, tr_m, own_m = (
+                float(r_tr["auc_lo95"]),
+                float(r_tr["auc_hi95"]),
+                float(r_tr["auc_median"]),
+                float(r_own["auc_median"]),
             )
-            ax_p.plot(own_m, y_t, mew=0.85, zorder=4.7, **_DMD)
+            ax_p.plot([lo_v, hi_v], [y_t, y_t], color=col, alpha=0.85, **whisker_line)
+            ax_p.plot(tr_m, y_t, mfc=col, **whisker_dot)
+            ax_p.plot(own_m, y_t, mew=0.85, zorder=4.7, **dmd)
             val_axes[0].text(0.50, y_t, f"{tr_m:.3f}", fontsize=v_fs, color=col, **_CTR)
             val_axes[1].text(0.50, y_t, f"{own_m:.3f}", fontsize=v_fs, color=INK_SEC, **_CTR)
 
@@ -608,3 +615,85 @@ def draw_interval_panel(
         xl, fontsize=font_pt("base"), color=INK, labelpad=1.8, x=float(panel_cfg["xlabel_x"])
     )
     return ax_p
+
+
+def draw_paired_panel(
+    fig: Figure, subspec: SubplotSpec, panel_cfg: Mapping[str, Any], data_df: pd.DataFrame
+) -> Axes:
+    """Draw a paired before/after AUC comparison panel with signed differences."""
+    marker_a = dict(marker="o", ls="None", ms=4.2, mfc=COL_AUC_PURPLE, mec=SURFACE, mew=0.45)
+    mb, ref_x = panel_cfg["marker_b"], float(panel_cfg["ref_x"])
+    marker_b = dict(ls="None", mfc=SURFACE, mec=COL_AUC_PURPLE, mew=1.0)
+    marker_b |= dict(marker=str(mb["marker"]), ms=float(mb["ms"]))
+    bar_kw = dict(left=ref_x, color=COL_PALE_GREY, edgecolor="none", alpha=0.85, zorder=1.2)
+    outer = gridspec.GridSpecFromSubplotSpec(
+        3, 1, subspec, height_ratios=[float(v) for v in panel_cfg["height_ratios"]], hspace=0.0
+    )
+    pos = subspec.get_position(fig)
+    draw_panel_title(fig, pos.x0, pos.y1, str(panel_cfg["title"]))
+    handles: list[Any] = [
+        mlines.Line2D([], [], **marker_a, label=str(panel_cfg["label_a"])),
+        mlines.Line2D([], [], **marker_b, label=str(mb["label"])),
+    ]
+    if "chance_legend_label" in panel_cfg:
+        p_kw = dict(fc=COL_PALE_GREY, ec=COL_LIGHT_GREY, lw=0.4)
+        handles.append(mpatches.Patch(**p_kw, label=str(panel_cfg["chance_legend_label"])))
+    leg_kw = _ILEG | {"bbox_to_anchor": (0.0, 0.96), "ncol": len(handles), "columnspacing": 1.0}
+    add_blank_axes(fig, outer[1, 0].get_position(fig)).legend(
+        handles=handles, fontsize=font_pt("legend"), **leg_kw
+    )
+
+    show_labels, n_rows = bool(panel_cfg["show_labels"]), len(data_df)
+    plot_col, wr = int(show_labels), list(panel_cfg["col_width_ratios"])
+    gs_body = gridspec.GridSpecFromSubplotSpec(
+        1, plot_col + 2, outer[2, 0], width_ratios=wr, wspace=float(panel_cfg["col_wspace"])
+    )
+    row_ys, ylim = [float(n_rows - 1 - i) for i in range(n_rows)], (-0.55, float(n_rows - 1) + 0.55)
+    modes, base_fs = data_df["analysis_mode"].astype(str).tolist(), font_pt("base")
+    ax_lbl = add_blank_axes(fig, gs_body[0, 0].get_position(fig), ylim) if show_labels else None
+    ax_plot = fig.add_subplot(gs_body[0, plot_col])
+    ax_diff = add_blank_axes(fig, gs_body[0, plot_col + 1].get_position(fig), ylim)
+    hdr_kw = dict(fontsize=base_fs, color=INK, ha="center", va="bottom", clip_on=False)
+    ax_diff.text(
+        0.50,
+        1.015,
+        str(panel_cfg["value_header"]),
+        transform=ax_diff.transAxes,
+        linespacing=LABEL_LINESPACING,
+        **hdr_kw,
+    )
+    ax_plot.set(facecolor=SURFACE, xlim=tuple(float(v) for v in panel_cfg["xlim"]), ylim=ylim)
+
+    col_a, col_b, col_diff = (str(panel_cfg[k]) for k in ("val_a_col", "val_b_col", "diff_col"))
+    lbl_kw = dict(fontsize=base_fs, color=INK, ha="right", va="center", clip_on=False)
+    for idx, (_, row) in enumerate(data_df.iterrows()):
+        y = row_ys[idx]
+        if idx < n_rows - 1:
+            color, lw = (
+                (COL_DIVIDER, 0.40) if modes[idx] == modes[idx + 1] else (COL_LIGHT_GREY, 0.65)
+            )
+            ax_plot.axhline(y - 0.50, color=color, lw=lw, zorder=0.5)
+            ax_diff.axhline(y - 0.50, color=color, lw=lw, zorder=0.5)
+        if ax_lbl is not None:
+            ax_lbl.text(1.01, y, str(row["display_label"]), **lbl_kw)
+        if (chance_p95 := float(row["chance_p95"])) > ref_x:
+            ax_plot.barh(y, chance_p95 - ref_x, 0.42, **bar_kw)
+        val_a, val_b, diff_val = float(row[col_a]), float(row[col_b]), float(row[col_diff])
+        ax_plot.plot([val_a, val_b], [y, y], color=COL_MID_GREY, lw=1.15, zorder=2.4)
+        ax_plot.plot(val_a, y, zorder=4.2, **marker_a)
+        ax_plot.plot(val_b, y, zorder=4.5, **marker_b)
+        if np.isfinite(diff_val):
+            ax_diff.text(0.50, y, format_signed_diff(diff_val), fontsize=base_fs, color=INK, **_CTR)
+    if ax_lbl is not None:
+        brackets = [
+            (str(label), min(ys), max(ys), INK)
+            for key, label in panel_cfg["group_labels"].items()
+            if (ys := [row_ys[i] for i, m in enumerate(modes) if m == str(key)])
+        ]
+        draw_bracket_labels(ax_lbl, brackets, 0.348, 0.322)
+
+    ticks = [float(t) for t in panel_cfg["xticks"]]
+    _style_axis(ax_plot, ticks, [f"{t:.2f}" for t in ticks], ref_x, x_pad=1.6)
+    ax_plot.set_yticks([])
+    ax_plot.set_xlabel(str(panel_cfg["xlabel"]), fontsize=base_fs, color=INK, labelpad=2.2, x=0.50)
+    return ax_plot

@@ -82,3 +82,11 @@ sensitivity:
 split_half:
   n_splits: 1000
   seed: 20261217
+
+feature_panel:
+  consistent_cohorts:
+    - pooled_01_all_subjects_total
+    - pooled_03_no_autism_total
+    - pooled_07_epilepsy_only_total
+  extra_pick_group: all
+  extra_pick_count: 4

@@ -24,60 +24,34 @@ from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 from eeg_adhd_epilepsy.viz.child_histograms_panel import draw_child_histograms_panel
 from eeg_adhd_epilepsy.viz.cloud_panel import draw_cloud_panel, select_cloud_rows
 from eeg_adhd_epilepsy.viz.cohort_panel import draw_cohort_panel
-from eeg_adhd_epilepsy.viz.decoding_style import (
-    MM_PER_INCH,
-    SURFACE,
-    draw_bottom_legend,
-    draw_cloud_legend,
-    pub_style,
-)
+from eeg_adhd_epilepsy.viz.decoding_style import MM_PER_INCH, SURFACE, pub_style
+from eeg_adhd_epilepsy.viz.heatmap_panel import draw_correlation_panel, draw_heatmap_panel
+from eeg_adhd_epilepsy.viz.panel_parts import draw_bottom_legend, draw_cloud_legend
 from eeg_adhd_epilepsy.viz.score_panel import (
     draw_interval_panel,
+    draw_paired_panel,
     draw_score_panel,
     resolve_score_panel_entries,
 )
+from eeg_adhd_epilepsy.viz.topomap_panel import draw_topomap_panel
 from eeg_adhd_epilepsy.viz.utils import save_fig
 from eeg_adhd_epilepsy.viz.workflow_panel import draw_workflow_panel
 
 __all__ = ["build_decoding_figure", "load_figure_tables", "main"]
 
-_PANEL_TABLES = {
-    "cohort": ("cohort_counts",),
-    "workflow": ("schematic_counts",),
-    "score": ("chance_summary",),
-    "histograms": ("histogram_data",),
-    "cloud": ("analysis_summaries", "chance_summary"),
-    "interval": ("medication_contrast",),
-}
-
-
-def _interval_frame(pcfg: Mapping[str, Any], grid: Mapping[str, Any]) -> pd.DataFrame:
-    if str(pcfg["interval_mode"]) == "difference":
-        return extract_normalisation_table(grid, pcfg["schemes"])
-    return extract_transfer_table(
-        grid, block_spec=pcfg["transfer_block_spec"], schemes=pcfg["schemes"]
-    )
-
 
 def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Read each derived table required by ``config['panels']`` once via ``coco_pipe.io``."""
-    panels, paths = config["panels"], config["paths"]
-    needed = {
-        str(p.get("table", n)) if p["type"] == "score" else n
-        for p in panels
-        for n in _PANEL_TABLES[str(p["type"])]
-    }
-    refs = config["outputs"]["reference_clouds"]
-    cloud_items = [*(p for p in panels if p["type"] == "cloud"), *refs]
-    if any(i["null_curve_key"] is not None for i in cloud_items):
-        needed.add("null_curves")
-    labels = config["labels"]
+    """Read every derived table listed under ``config['paths']`` once and slice panel frames."""
+    paths, labels = config["paths"], config["labels"]
     tables: dict[str, Any] = {}
-    for name in sorted(needed):
-        raw_path = paths[name]
+    for name, raw_path in paths.items():
+        if name == "labels":
+            continue
         if isinstance(raw_path, list):
-            frames = [read_table(Path(item), drop_all_empty=False) for item in raw_path]
-            df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+            df = pd.concat(
+                [read_table(Path(item), drop_all_empty=False) for item in raw_path],
+                ignore_index=True,
+            )
             if "matched" in df.columns:
                 df["matched"] = df["matched"].astype(bool)
             tables[name] = df
@@ -108,6 +82,62 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
                     entry.update(scope_label=sc_l, matched_label=m_l, cell_label=f"{sc_l}, {m_l}")
                 h_out[str(k)] = entry
             tables[name] = h_out
+        else:
+            tables[name] = read_table(Path(raw_path), drop_all_empty=False)
+
+    panel_data: dict[str, pd.DataFrame] = {}
+    for pcfg in config["panels"]:
+        pid, ptype = str(pcfg["id"]), str(pcfg["type"])
+        if ptype == "interval":
+            grid = tables["medication_contrast"]
+            panel_data[pid] = (
+                extract_normalisation_table(grid, pcfg["schemes"])
+                if str(pcfg["interval_mode"]) == "difference"
+                else extract_transfer_table(
+                    grid, block_spec=pcfg["transfer_block_spec"], schemes=pcfg["schemes"]
+                )
+            )
+        elif ptype == "paired":
+            df = tables["sensitivity_summary"]
+            panel_data[pid] = (
+                df.loc[df["group_id"] == str(pcfg["group_id"])]
+                .sort_values("row_order")
+                .reset_index(drop=True)
+            )
+        elif ptype == "heatmap":
+            by_ct = {
+                k: g.sort_values("row_order")
+                for k, g in tables[str(pcfg["source"])].groupby(["cohort", "target"], sort=False)
+            }
+            panel_data[pid] = pd.concat(
+                [by_ct[(str(g["cohort"]), str(g["target"]))] for g in pcfg["groups"]],
+                ignore_index=True,
+            )
+        elif ptype == "correlation":
+            order = [str(gid) for gid in pcfg["group_order"]]
+            pairs = [(order[r], order[c]) for r in range(1, len(order)) for c in range(r)]
+            panel_data[pid] = (
+                tables[str(pcfg["source"])]
+                .set_index(["group_1", "group_2"])
+                .loc[pairs]
+                .reset_index()
+            )
+        elif ptype == "topomap":
+            by_cts = {
+                k: g.sort_values("channel_order")
+                for k, g in tables[str(pcfg["source"])].groupby(
+                    ["cohort", "target", "scope"], sort=False
+                )
+            }
+            panel_data[pid] = pd.concat(
+                [
+                    by_cts[(str(g["cohort"]), str(g["target"]), str(sc))]
+                    for sc in pcfg["scopes"]
+                    for g in pcfg["groups"]
+                ],
+                ignore_index=True,
+            )
+    tables["panel_data"] = panel_data
     return tables
 
 
@@ -138,7 +168,7 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                 if k not in {"source_file", "coverage_fraction"}
             )
         elif ptype == "score":
-            t_key = str(pcfg.get("table", "chance_summary"))
+            t_key = str(pcfg["table"]) if "table" in pcfg else "chance_summary"
             src = "; ".join(map(str, paths[t_key]))
             s_lbls = {k: str(v["figure_label"]) for k, v in labels["series"].items()}
             scopes, cells = resolve_score_panel_entries(pcfg, tables[t_key])
@@ -175,10 +205,9 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                                 float(r["highest_auc"]) < float(pcfg["clamp_below_x"]) - 1e-12
                             )
                         rows.append(rec)
-        elif ptype == "interval":
+        elif pid in tables["panel_data"]:
             rows.extend(
-                {"panel": pid, **ir.to_dict()}
-                for _, ir in _interval_frame(pcfg, tables["medication_contrast"]).iterrows()
+                {"panel": pid, **row} for row in tables["panel_data"][pid].to_dict("records")
             )
         elif ptype == "histograms":
             h_map, src = tables["histogram_data"], str(paths["histogram_data"])
@@ -216,10 +245,11 @@ def _build_figure_numbers(config: Mapping[str, Any], tables: Mapping[str, Any]) 
                         )
                     )
 
-    cloud_specs.extend(
-        (str(ref["id"]), str(ref["query"]), ref["null_curve_key"])
-        for ref in outputs["reference_clouds"]
-    )
+    if "reference_clouds" in outputs:
+        cloud_specs.extend(
+            (str(ref["id"]), str(ref["query"]), ref["null_curve_key"])
+            for ref in outputs["reference_clouds"]
+        )
     if cloud_specs:
         df, src = tables["analysis_summaries"], "; ".join(map(str, paths["analysis_summaries"]))
         for pid, query, ck in cloud_specs:
@@ -266,19 +296,25 @@ def _draw_panel(
 ) -> None:
     l_x, r_x, t_y, b_y = (float(v) for v in pcfg["box"])
     gs = gridspec.GridSpec(1, 1, figure=fig, left=l_x, right=r_x, top=t_y, bottom=b_y)
-    ptype = str(pcfg["type"])
+    pid, ptype = str(pcfg["id"]), str(pcfg["type"])
     if ptype == "cohort":
         draw_cohort_panel(fig, gs[0, 0], pcfg, tables["cohort_counts"])
     elif ptype == "workflow":
         draw_workflow_panel(fig.add_subplot(gs[0, 0]), pcfg, tables["schematic_counts"])
     elif ptype == "interval":
-        draw_interval_panel(
-            fig, gs[0, 0], pcfg, _interval_frame(pcfg, tables["medication_contrast"])
-        )
+        draw_interval_panel(fig, gs[0, 0], pcfg, tables["panel_data"][pid])
+    elif ptype == "paired":
+        draw_paired_panel(fig, gs[0, 0], pcfg, tables["panel_data"][pid])
+    elif ptype == "heatmap":
+        draw_heatmap_panel(fig, gs[0, 0], pcfg, tables["panel_data"][pid])
+    elif ptype == "correlation":
+        draw_correlation_panel(fig, gs[0, 0], pcfg, tables["panel_data"][pid])
+    elif ptype == "topomap":
+        draw_topomap_panel(fig, gs[0, 0], pcfg, tables["panel_data"][pid])
     elif ptype in ("score", "histograms", "cloud"):
         tx = (float(pcfg["title_left"]) - l_x) / max(1e-6, r_x - l_x)
         if ptype == "score":
-            t_key = str(pcfg.get("table", "chance_summary"))
+            t_key = str(pcfg["table"]) if "table" in pcfg else "chance_summary"
             draw_score_panel(fig, gs[0, 0], pcfg, tables[t_key], title_x=tx)
         elif ptype == "histograms":
             draw_child_histograms_panel(fig, gs[0, 0], pcfg, tables["histogram_data"], title_x=tx)
@@ -309,9 +345,9 @@ def build_decoding_figure(
         fig = plt.figure(figsize=figsize, facecolor=SURFACE)
         for pcfg in config["panels"]:
             _draw_panel(fig, pcfg, tables, by_id)
-        if fcfg["bottom_legend"] is not None:
+        if "bottom_legend" in fcfg:
             draw_bottom_legend(fig, fcfg["bottom_legend"], float(fcfg["width_mm"]))
-        if fcfg["cloud_legend"] is not None:
+        if "cloud_legend" in fcfg:
             draw_cloud_legend(fig, fcfg["cloud_legend"])
         out_dir, stem = Path(out["output_dir"]), str(out["figure_stem"])
         pdf_p = save_fig(
@@ -358,12 +394,7 @@ def main(argv: Sequence[str] | None = None) -> tuple[Path, Path, Path]:
             if str(p["interval_mode"]) == "transfer":
                 p["transfer_block_spec"] = labels["transfer_blocks"][str(p["transfer_block"])]
         panels.append(p)
-    out_extra = dict(
-        output_dir=out_dir,
-        figure_stem=stem,
-        numbers_csv=nums_p,
-        reference_clouds=list(out_raw["reference_clouds"]),
-    )
+    out_extra = dict(output_dir=out_dir, figure_stem=stem, numbers_csv=nums_p)
     cfg = dict(
         paths=dict(paths),
         labels=labels,

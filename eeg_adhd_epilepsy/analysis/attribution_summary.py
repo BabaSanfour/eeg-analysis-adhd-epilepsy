@@ -18,6 +18,7 @@ from coco_pipe.utils import resolve_n_jobs, run_task_batch
 from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
 from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
 from eeg_adhd_epilepsy.utils.artifacts import write_table
+from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
@@ -145,6 +146,7 @@ def summarize_sensitivity(
     group: Mapping[str, Any],
     config: Mapping[str, Any],
     flip_cache: dict[tuple[str, ...], Any],
+    plain_names: Mapping[str, str],
 ) -> list[dict[str, Any]]:
     """Compute 1-45 vs 1-30 Hz and artefact-removal sensitivity rows for one cohort."""
     sens_cfg = config["sensitivity"]
@@ -183,11 +185,100 @@ def summarize_sensitivity(
     frame["diff_artefacts_minus_all_windows"] = (
         frame["auc_artefacts_removed"] - frame["auc_all_windows"]
     )
+    frame["row_order"] = np.arange(len(frame), dtype=int)
+    frame["display_label"] = [
+        str(plain_names[u]) if m == "descriptor" else str(u)
+        for m, u in zip(frame["analysis_mode"], frame["unit_name"], strict=True)
+    ]
     return frame.to_dict("records")
 
 
+def build_panel_tables(
+    tables: Mapping[str, pd.DataFrame],
+    *,
+    catalog: pd.DataFrame,
+    config: Mapping[str, Any],
+) -> dict[str, pd.DataFrame]:
+    """Build precomputed feature-panel, Spearman-rho, and electrode-panel tables."""
+    fp_cfg = config["feature_panel"]
+    desc = tables["unit_cross_scope_chance"].query("analysis_mode == 'descriptor'")
+    above = desc.loc[desc["above_chance"].astype(bool)]
+    shared = set.intersection(
+        *(
+            set(above.loc[above["cohort"] == str(c), "unit_name"])
+            for c in fp_cfg["consistent_cohorts"]
+        )
+    )
+    cat = catalog.assign(code_name=catalog["code_name"].astype(str)).set_index("code_name")
+    consistent = [code for code in cat.index if code in shared]
+    ff = tables["sfs10_feature_freq"]
+    pool = ff.loc[
+        (ff["group_id"] == str(fp_cfg["extra_pick_group"])) & (~ff["unit_name"].isin(shared))
+    ]
+    top_extra = set(
+        pool.sort_values(["fold_presence_pct", "unit_name"], ascending=[False, True]).head(
+            int(fp_cfg["extra_pick_count"])
+        )["unit_name"]
+    )
+    selected = [*consistent, *(code for code in cat.index if code in top_extra)]
+    sfs_ch = tables["flat_sfs10_chance"][["cohort", "target", "above_chance"]].rename(
+        columns={"above_chance": "sfs10_above_chance"}
+    )
+    row_meta = pd.DataFrame(
+        {
+            "unit_name": selected,
+            "row_order": np.arange(len(selected), dtype=int),
+            "plain_name": cat.loc[selected, "plain_name"].astype(str).to_numpy(),
+            "subfamily_code": cat.loc[selected, "subfamily_code"].astype(str).to_numpy(),
+            "is_consistent": [code in shared for code in selected],
+        }
+    )
+    feat_cols = ["group_id", "unit_name", "fold_presence_pct"]
+    feature_panel = (
+        desc[["group_id", "cohort", "target"]]
+        .drop_duplicates()
+        .merge(row_meta, how="cross")
+        .merge(desc, on=["group_id", "cohort", "target", "unit_name"], how="left")
+        .merge(ff[feat_cols], on=["group_id", "unit_name"], how="left")
+        .merge(sfs_ch, on=["cohort", "target"], how="left")
+        .sort_values(["group_id", "row_order"], kind="stable")
+        .reset_index(drop=True)
+    )
+
+    corr = desc.pivot(index="unit_name", columns="group_id", values="highest_auc").corr("spearman")
+    corr.index.name, corr.columns.name = "group_1", "group_2"
+    spearman_rho = corr.stack().reset_index(name="spearman_rho")
+
+    ch_order = {ch: idx for idx, ch in enumerate(BASIC_1020_CHANNELS)}
+    cross_elec = (
+        tables["unit_cross_scope_chance"]
+        .query("analysis_mode == 'sensor'")
+        .merge(tables["sfs10_electrode_freq"][feat_cols], on=["group_id", "unit_name"], how="left")
+        .merge(sfs_ch, on=["cohort", "target"], how="left")
+    )
+    by_sc = tables["unit_by_scope_chance"].query("analysis_mode == 'sensor'")
+    elec = pd.concat([cross_elec, by_sc], ignore_index=True)
+    elec["channel_order"] = elec["unit_name"].astype(str).map(ch_order).astype(int)
+    elec = elec.sort_values(["scope", "group_id", "channel_order"], kind="stable").reset_index(
+        drop=True
+    )
+    for flag, col in (("is_highest_auc", "highest_auc"), ("is_highest_pick", "fold_presence_pct")):
+        elec[flag] = False
+        valid = elec.loc[elec[col].notna()]
+        elec.loc[valid.groupby(["cohort", "target", "scope"], sort=False)[col].idxmax(), flag] = (
+            True
+        )
+    return {
+        "feature_panel_summary": feature_panel,
+        "descriptor_spearman_rho": spearman_rho,
+        "electrode_panel_summary": elec,
+    }
+
+
 def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
-    group, fits_df, predictions_dir, results_root, config, descriptor_to_subfamily = task
+    group, fits_df, predictions_dir, results_root, config, catalog = task
+    desc_to_sub = dict(zip(catalog["code_name"].astype(str), catalog["subfamily_code"].astype(str)))
+    plain_names = dict(zip(catalog["code_name"].astype(str), catalog["plain_name"].astype(str)))
     group_id, parts = str(group["group_id"]), set(group["parts"])
     scopes, chance_cfg = [str(scope) for scope in config["scopes"]], config["chance"]
     cell_kw = {"cohort": group["cohort"], "target": group["target"], "kind": "descriptors"}
@@ -248,7 +339,7 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
         sub_to_set = {str(sf): str(name) for name, sfs in subfamilies.items() for sf in sfs}
         for _, meta in matrices.values():
             # Descriptor rows leave subfamily NaN; map from catalog.
-            sub_col = meta["subfamily"].fillna(meta["unit_name"].map(descriptor_to_subfamily))
+            sub_col = meta["subfamily"].fillna(meta["unit_name"].map(desc_to_sub))
             set_col = sub_col.map(sub_to_set).where(
                 meta["analysis_mode"].isin(("subfamily", "descriptor")), ""
             )
@@ -272,7 +363,7 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
         )
     if "sensitivity" in parts:
         outputs["sensitivity_summary"] = summarize_sensitivity(
-            matrices, group=group, config=config, flip_cache=flip_cache
+            matrices, group=group, config=config, flip_cache=flip_cache, plain_names=plain_names
         )
     if "split_half" in parts:
         outputs["split_half"] = compute_split_half_spearman_rho(matrices, config=config)
@@ -296,10 +387,9 @@ def build_attribution_outputs(
         catalog_cfg=load_yaml_config((base_dir / config["descriptor_catalog_table"]).resolve()),
         labels=load_yaml_config((base_dir / config["labels"]).resolve()),
     )
-    desc_to_sub = dict(zip(catalog["code_name"].astype(str), catalog["subfamily_code"].astype(str)))
     fits_df = read_table(Path(fits_parquet).expanduser(), drop_all_empty=False)
     tasks = [
-        (g, fits_df, Path(predictions_dir), Path(results_root), config, desc_to_sub)
+        (g, fits_df, Path(predictions_dir), Path(results_root), config, catalog)
         for g in config["groups"]
     ]
     results = run_task_batch(tasks, _run_group, max_workers=resolve_n_jobs(int(n_jobs)))
@@ -312,6 +402,7 @@ def build_attribution_outputs(
         tables[freq_name] = pd.concat(
             [res[freq_name] for res in results if freq_name in res], ignore_index=True
         )
+    tables.update(build_panel_tables(tables, catalog=catalog, config=config))
     out_dir = Path(output_dir).expanduser().resolve()
     written = {n: write_table(df, out_dir / f"{n}.parquet") for n, df in tables.items()}
     split_half = next(res["split_half"] for res in results if "split_half" in res)
