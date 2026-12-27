@@ -189,7 +189,6 @@ def draw_matched_flips(
 def _synchronized_null_max(
     datasets: Sequence[xr.DataArray],
     *,
-    matched: bool,
     n_shuffles: int,
     seed: int,
     matched_flips: tuple[Mapping[str, int], np.ndarray] | None = None,
@@ -197,38 +196,36 @@ def _synchronized_null_max(
     """Per-shuffle max AUC across score matrices with exact row-level label synchronization."""
     if n_shuffles <= 0:
         return np.array([], dtype=np.float64)
-    rng = np.random.default_rng(seed)
+    if matched_flips is not None:
+        key_i, flips = matched_flips
+    else:
+        keys = sorted({str(v) for d in datasets for v in d.coords["child_id"].values})
+        key_i = {k: i for i, k in enumerate(keys)}
+        u_draws = np.random.default_rng(seed).random((n_shuffles, len(key_i)))
+        row_ar = np.arange(n_shuffles)[:, None]
 
-    if matched:
-        union_p: set[str] = set()
-        prepared: list[
-            tuple[np.ndarray, np.ndarray, list[tuple[list[int], np.ndarray, list[str]]]]
-        ] = []
-        for data in datasets:
-            arr = data.to_numpy()
-            y = np.asarray(data.coords["y"], dtype=np.int8)
-            n_rows, n_ch = arr.shape[:2]
+    scope_nulls = []
+    for data in datasets:
+        arr = data.to_numpy()
+        y = np.asarray(data.coords["y"], dtype=np.int8)
+        if matched_flips is not None:
             mp_raw = np.asarray(data.coords[MATCH_PAIR_COL])
-            mp_2d = mp_raw if mp_raw.ndim == 2 else np.broadcast_to(mp_raw, (n_rows, n_ch))
-            b_list = []
-            for row_ids, f_cols in _row_buckets(arr, mp_2d):
-                if len(f_cols) < 2 or len(np.unique(y[f_cols])) < 2:
-                    continue
-                p_keys = [str(v) for v in mp_2d[row_ids[0], f_cols]]
-                union_p.update(p_keys)
-                b_list.append((row_ids, f_cols, p_keys))
-            prepared.append((arr, y, b_list))
-        if matched_flips is None:
-            key_i = {k: i for i, k in enumerate(sorted(union_p))}
-            flips = rng.integers(0, 2, size=(n_shuffles, len(key_i)), dtype=np.int8)
+            mp_2d: np.ndarray | None = (
+                mp_raw if mp_raw.ndim == 2 else np.broadcast_to(mp_raw, arr.shape[:2])
+            )
+            c_idx_all = None
         else:
-            key_i, flips = matched_flips
-        scope_nulls = []
-        for arr, y, b_list in prepared:
-            sc_max = np.full(n_shuffles, -np.inf, dtype=np.float64)
-            for row_ids, f_cols, p_keys in b_list:
-                y_fin = y[f_cols]
-                p_idx = np.array([key_i[k] for k in p_keys], dtype=np.intp)
+            mp_2d = None
+            c_idx_all = np.array(
+                [key_i[str(v)] for v in data.coords["child_id"].values], dtype=np.intp
+            )
+        sc_max = np.full(n_shuffles, -np.inf, dtype=np.float64)
+        for row_ids, f_cols in _row_buckets(arr, mp_2d):
+            y_fin = y[f_cols]
+            if len(f_cols) < 2 or len(np.unique(y_fin)) < 2:
+                continue
+            if mp_2d is not None:
+                p_idx = np.array([key_i[str(v)] for v in mp_2d[row_ids[0], f_cols]], dtype=np.intp)
                 by_p: dict[int, list[int]] = {}
                 for j, pk in enumerate(p_idx):
                     by_p.setdefault(int(pk), []).append(j)
@@ -241,45 +238,19 @@ def _synchronized_null_max(
                 for a_i, b_i in by_p.values():
                     partner[a_i], partner[b_i] = b_i, a_i
                 perms = np.where(flips[:, p_idx], y_fin[partner][None, :], y_fin[None, :])
-                sc_max = np.fmax(
-                    sc_max, np.nanmax(_matrix_aucs(arr[row_ids][:, f_cols], perms), axis=0)
-                )
-            scope_nulls.append(sc_max)
-        return np.maximum.reduce(scope_nulls)
-
-    union_c: set[str] = set()
-    prepared_u = []
-    for data in datasets:
-        arr = data.to_numpy()
-        y = np.asarray(data.coords["y"], dtype=np.int8)
-        cids = [str(v) for v in data.coords["child_id"].values]
-        union_c.update(cids)
-        b_list_u = [
-            (row_ids, f_cols)
-            for row_ids, f_cols in _row_buckets(arr)
-            if len(f_cols) >= 2 and len(np.unique(y[f_cols])) >= 2
-        ]
-        prepared_u.append((arr, y, cids, b_list_u))
-    key_i = {k: i for i, k in enumerate(sorted(union_c))}
-    u_draws = rng.random((n_shuffles, len(key_i)))
-    row_ar = np.arange(n_shuffles)[:, None]
-    scope_nulls = []
-    for arr, y, cids, b_list_u in prepared_u:
-        c_idx_all = np.array([key_i[k] for k in cids], dtype=np.intp)
-        sc_max = np.full(n_shuffles, -np.inf, dtype=np.float64)
-        for row_ids, f_cols in b_list_u:
-            y_fin = y[f_cols]
-            ord_k = np.argsort(u_draws[:, c_idx_all[f_cols]], axis=1)
-            perms = np.zeros((n_shuffles, len(f_cols)), dtype=np.int8)
-            if arr.ndim == 2:
-                perms[row_ar, ord_k[:, : int(np.sum(y_fin == 1))]] = 1
             else:
-                off = 0
-                for cls_v in range(int(arr.shape[2])):
-                    cnt = int(np.sum(y_fin == cls_v))
-                    if cnt > 0:
-                        perms[row_ar, ord_k[:, off : off + cnt]] = cls_v
-                        off += cnt
+                assert c_idx_all is not None
+                ord_k = np.argsort(u_draws[:, c_idx_all[f_cols]], axis=1)
+                perms = np.zeros((n_shuffles, len(f_cols)), dtype=np.int8)
+                if arr.ndim == 2:
+                    perms[row_ar, ord_k[:, : int(np.sum(y_fin == 1))]] = 1
+                else:
+                    off = 0
+                    for cls_v in range(int(arr.shape[2])):
+                        cnt = int(np.sum(y_fin == cls_v))
+                        if cnt > 0:
+                            perms[row_ar, ord_k[:, off : off + cnt]] = cls_v
+                            off += cnt
             sc_max = np.fmax(
                 sc_max, np.nanmax(_matrix_aucs(arr[row_ids][:, f_cols], perms), axis=0)
             )
@@ -391,12 +362,16 @@ def summarize_chance(
     best_scope = max(required_scopes, key=lambda sc: per_scope[sc][3])
     b_data, b_meta, b_idx, hi, n_total, n_drop, max_inc = per_scope[best_scope]
 
+    datasets = [per_scope[sc][0] for sc in required_scopes]
+    flips = None
+    if has_pair and require_balanced_labels and n_shuffles > 0:
+        flips = (
+            matched_flips
+            if matched_flips is not None
+            else draw_matched_flips(datasets, n_shuffles=n_shuffles, seed=seed)
+        )
     null_hi = _synchronized_null_max(
-        [per_scope[sc][0] for sc in required_scopes],
-        matched=has_pair and require_balanced_labels,
-        n_shuffles=n_shuffles,
-        seed=seed,
-        matched_flips=matched_flips,
+        datasets, n_shuffles=n_shuffles, seed=seed, matched_flips=flips
     )
     if len(null_hi) == 0:
         p95, p_val, above = float("nan"), float("nan"), False
