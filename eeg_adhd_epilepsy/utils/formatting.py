@@ -81,3 +81,10 @@ def format_interval(
         return f"{0.0:.{decimals}f}"
 
     return f"{_signed(m)} [{_signed(lo_v)} to {_signed(hi_v)}]"
+
+
+def format_signed_diff(value: float, *, minus: str = "\u2212") -> str:
+    """Format a signed three-decimal difference, clamping near-zero to ``0.000``."""
+    if abs(value) < 5e-4:
+        return "0.000"
+    return f"{minus}{abs(value):.3f}" if value < 0 else f"+{value:.3f}"

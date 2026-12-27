@@ -53,6 +53,7 @@ __all__ = [
     "build_score_matrix",
     "chance_bounds_auc",
     "classify_chance_position",
+    "draw_matched_flips",
     "drop_incomplete_pairs",
     "eval_log_interp_bounds",
     "load_cell_predictions",
@@ -267,8 +268,29 @@ def _matrix_aucs(arr: np.ndarray, labels: np.ndarray) -> np.ndarray:
     return out[:, 0] if np.asarray(labels).ndim == 1 else out
 
 
+def draw_matched_flips(
+    datasets: Sequence[xr.DataArray], *, n_shuffles: int, seed: int = DEFAULT_SHUFFLE_SEED
+) -> tuple[dict[str, int], np.ndarray]:
+    """Draw synchronized within-pair flips once across the union of pair keys."""
+    union_p: set[str] = set()
+    for data in datasets:
+        arr = data.to_numpy()
+        fin = np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
+        pair_raw = np.asarray(data.coords[MATCH_PAIR_COL])
+        vals = pair_raw[fin] if pair_raw.ndim == 2 else pair_raw[np.any(fin, axis=0)]
+        union_p.update(str(v) for v in np.unique(vals))
+    keys = sorted(union_p)
+    flips = np.random.default_rng(seed).integers(0, 2, size=(n_shuffles, len(keys)), dtype=np.int8)
+    return {key: idx for idx, key in enumerate(keys)}, flips
+
+
 def _synchronized_null_max(
-    datasets: Sequence[xr.DataArray], *, matched: bool, n_shuffles: int, seed: int
+    datasets: Sequence[xr.DataArray],
+    *,
+    matched: bool,
+    n_shuffles: int,
+    seed: int,
+    matched_flips: tuple[Mapping[str, int], np.ndarray] | None = None,
 ) -> np.ndarray:
     """Per-shuffle max AUC across score matrices with exact row-level label synchronization."""
     if n_shuffles <= 0:
@@ -294,8 +316,11 @@ def _synchronized_null_max(
                 union_p.update(p_keys)
                 b_list.append((row_ids, f_cols, p_keys))
             prepared.append((arr, y, b_list))
-        key_i = {k: i for i, k in enumerate(sorted(union_p))}
-        flips = rng.integers(0, 2, size=(n_shuffles, len(key_i)), dtype=np.int8)
+        if matched_flips is None:
+            key_i = {k: i for i, k in enumerate(sorted(union_p))}
+            flips = rng.integers(0, 2, size=(n_shuffles, len(key_i)), dtype=np.int8)
+        else:
+            key_i, flips = matched_flips
         scope_nulls = []
         for arr, y, b_list in prepared:
             sc_max = np.full(n_shuffles, -np.inf, dtype=np.float64)
@@ -430,6 +455,7 @@ def summarize_chance(
     max_dropped_pairs: int | None,
     require_balanced_labels: bool,
     search_variant: str = "all",
+    matched_flips: tuple[Mapping[str, int], np.ndarray] | None = None,
 ) -> dict[str, Any]:
     """Highest AUC, synchronized chance ceiling, best-row counts, and cutoff BA over 1+ scopes."""
     per_scope: dict[str, tuple[xr.DataArray, pd.DataFrame, int, float, int, int, int]] = {}
@@ -486,6 +512,7 @@ def summarize_chance(
         matched=has_pair and require_balanced_labels,
         n_shuffles=n_shuffles,
         seed=seed,
+        matched_flips=matched_flips,
     )
     if len(null_hi) == 0:
         p95, p_val, above = float("nan"), float("nan"), False
