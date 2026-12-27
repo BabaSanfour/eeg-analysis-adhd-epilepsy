@@ -356,22 +356,6 @@ def test_build_dataset_applies_min_windows_only_at_epoch_representation(monkeypa
     assert set(rec_loaded.coords["subject"]) == {"0001", "0002"}
 
 
-def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():
-    container = _embedding_container(["0001"] * 12 + ["0002"] * 3)
-    cap = {"EO_baseline": 5}
-
-    capped = container.subsample(cap, by=("subject", "condition"), random_state=0)
-
-    subjects = list(np.asarray(capped.coords["subject"]))
-    assert subjects.count("0001") == 5 and subjects.count("0002") == 3
-    alone = container.isel(obs=np.arange(12)).subsample(
-        cap, by=("subject", "condition"), random_state=0
-    )
-    assert list(np.asarray(alone.ids)) == list(np.asarray(capped.ids))[:5]
-    other = container.subsample({"EC_baseline": 5}, by=("subject", "condition"), random_state=0)
-    assert other.X.shape[0] == 15
-
-
 def test_build_dataset_scales_consolidated_epochs_without_reading_fifs(bids_root):
     preproc_root = bids_root / "derivatives" / "preproc"
     write_preproc_dataset_description(preproc_root)

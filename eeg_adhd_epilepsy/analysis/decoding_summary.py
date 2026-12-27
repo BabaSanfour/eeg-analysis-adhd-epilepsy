@@ -30,6 +30,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
 from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     active_proba_columns,
     child_column,
+    unit_column,
 )
 from eeg_adhd_epilepsy.analysis.utils.stats import (
     BALANCED_ACCURACY_COLS,
@@ -179,8 +180,7 @@ def build_score_matrix(
     fit_rows, per_fit, row_groups_list, y_map, child_map, n_cls = [], [], [], {}, {}, 2
     for _, row in fits_df.iterrows():
         sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
-        ccol = child_column(sub)
-        ucol = "inference_unit" if "inference_unit" in sub.columns else ccol
+        ccol, ucol = child_column(sub), unit_column(sub)
         pcols = active_proba_columns(sub)
         is_mc = len(pcols) > 2
         units = unit_predictions(sub, unit=ucol, by=(), keep=(ccol,) if ucol != ccol else ())
@@ -256,8 +256,7 @@ def build_analysis_summaries(
     rows: list[dict[str, Any]] = []
     for _, row in fits_df.iterrows():
         sub = preds_by_key[(str(row["fit"]), str(row["model"]))]
-        ccol = child_column(sub)
-        ucol = "inference_unit" if "inference_unit" in sub.columns else ccol
+        ccol, ucol = child_column(sub), unit_column(sub)
         pcols = active_proba_columns(sub)
         units = unit_predictions(sub, unit=ucol, by=(), keep=(ccol,) if ucol != ccol else ())
         base = {k: v for k, v in row.items() if k != "fit"}

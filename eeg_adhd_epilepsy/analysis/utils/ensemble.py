@@ -16,6 +16,7 @@ __all__ = [
     "child_column",
     "ensemble",
     "evaluate",
+    "unit_column",
 ]
 
 
@@ -29,6 +30,13 @@ def child_column(predictions: pd.DataFrame) -> str:
     if "Group_id" in predictions.columns and predictions["Group_id"].notna().any():
         return "Group_id"
     return "Group"
+
+
+def unit_column(predictions: pd.DataFrame) -> str:
+    """Inference-unit column in *predictions*: ``inference_unit`` when present, else child ID."""
+    if "inference_unit" in predictions.columns:
+        return "inference_unit"
+    return child_column(predictions)
 
 
 def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:

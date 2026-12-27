@@ -75,9 +75,9 @@ def filter_cohort_container(
     """Select the configured cohort from a metadata-enriched container: the group and
     stratum filters, then each child's first recording, then :func:`select_eligible`."""
     keep = group_index(container, group_filters) >= 0
-    active_filters = {col: vals for col, vals in zip(filter_col, filter_val) if vals}
-    if active_filters:
-        keep &= rows_matching(container.coords, active_filters, container.X.shape[0])
+    keep &= rows_matching(
+        container.coords, {c: v for c, v in zip(filter_col, filter_val) if v}, len(keep)
+    )
     container = keep_first_recording(container.isel(obs=np.flatnonzero(keep)))
     selected, _ = select_eligible(
         container,

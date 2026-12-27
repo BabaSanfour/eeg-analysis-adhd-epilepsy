@@ -29,9 +29,9 @@ from coco_pipe.decoding import unit_predictions
 
 from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     active_proba_columns,
-    child_column,
     ensemble,
     evaluate,
+    unit_column,
 )
 from eeg_adhd_epilepsy.io.decoding import load_fit_predictions
 
@@ -54,8 +54,8 @@ def main() -> None:
     for name, preds in load_fit_predictions(
         args.cohort_root, args.target, args.include, args.exclude
     ):
-        ucol = "inference_unit" if "inference_unit" in preds.columns else child_column(preds)
-        agg = unit_predictions(preds, unit=ucol, by=("fit", "Model"))
+        ucol = unit_column(preds)
+        agg = unit_predictions(preds, unit=ucol, by=())
         fits[name] = pd.DataFrame(
             {
                 "child": agg[ucol],

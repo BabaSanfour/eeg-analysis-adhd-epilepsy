@@ -69,8 +69,8 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     active_proba_columns,
-    child_column,
     evaluate,
+    unit_column,
 )
 from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.io.decoding import saved_result
@@ -513,7 +513,7 @@ def unit_scores(sweep: Sweep, fit: str) -> tuple[pd.Series | None, str]:
     if result is None:
         return None, reason
     preds = result.get_predictions()
-    ucol = "inference_unit" if "inference_unit" in preds.columns else child_column(preds)
+    ucol = unit_column(preds)
     agg = unit_predictions(preds, unit=ucol, by=())
     score_col = active_proba_columns(preds)[-1]
     return pd.Series(agg[score_col].to_numpy(), index=agg[ucol].astype(str)), ""

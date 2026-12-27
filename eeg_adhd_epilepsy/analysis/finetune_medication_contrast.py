@@ -65,7 +65,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     resolve_decoding_paths,
     two_label_children,
 )
-from eeg_adhd_epilepsy.analysis.utils.ensemble import active_proba_columns, child_column
+from eeg_adhd_epilepsy.analysis.utils.ensemble import active_proba_columns, unit_column
 from eeg_adhd_epilepsy.utils.artifacts import write_table, write_text_atomic
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
@@ -335,7 +335,7 @@ def _fit_condition(
         X_extra=X_extra,
     )
     preds = oof_predictions(result)
-    ucol = "inference_unit" if "inference_unit" in preds.columns else child_column(preds)
+    ucol = unit_column(preds)
     oof = unit_predictions(preds, unit=ucol, by=())
     score_col = active_proba_columns(preds)[-1]
     parts = [pd.DataFrame({"child": oof[ucol].astype(str), "role": "oof", "score": oof[score_col]})]

@@ -28,7 +28,7 @@ from coco_pipe.report import (
 from coco_pipe.report.core import Section
 from coco_pipe.report.qc import build_qc_section
 
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_column, evaluate
+from eeg_adhd_epilepsy.analysis.utils.ensemble import child_column, evaluate, unit_column
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root
 from eeg_adhd_epilepsy.io.report_paths import ReportStage, summary_report_dir
 from eeg_adhd_epilepsy.reports._common import (
@@ -318,7 +318,7 @@ def _child_auc_from_predictions(predictions: pd.DataFrame) -> tuple[float, float
         or frame.groupby(child_col)["y_true"].nunique().gt(1).any()
     ):
         return np.nan, np.nan
-    ucol = "inference_unit" if "inference_unit" in frame.columns else child_col
+    ucol = unit_column(frame)
     # Sort by unit so seeded permutation draws in evaluate stay reproducible without inference_unit.
     units = unit_predictions(frame, unit=ucol, by=()).sort_values(
         ucol, kind="mergesort", ignore_index=True
