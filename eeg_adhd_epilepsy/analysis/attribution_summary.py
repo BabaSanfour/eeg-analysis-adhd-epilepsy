@@ -17,7 +17,6 @@ from coco_pipe.utils import resolve_n_jobs, run_task_batch
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
 from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
-from eeg_adhd_epilepsy.io.decoding import load_cell_predictions
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -285,13 +284,8 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
     cell_kw = {"cohort": group["cohort"], "target": group["target"], "kind": "descriptors"}
     matrices: dict[str, tuple[xr.DataArray, pd.DataFrame]] = {}
     for scope in scopes:
-        cell = {"scope": scope, "matched": True, **cell_kw}
-        sub = fits_df.loc[fits_df["status"] == "success"]
-        for k, v in cell.items():
-            sub = sub.loc[sub[k] == v]
-        preds = load_cell_predictions(predictions_dir, **cell)
-        raw_scores, raw_meta = dsum.build_score_matrix(
-            sub, preds, matched=True, within_child_targets=()
+        raw_scores, raw_meta = dsum.load_cell_score_matrix(
+            fits_df, predictions_dir, scope=scope, matched=True, **cell_kw
         )
         keep = raw_meta["coverage_frac"].to_numpy(float) >= float(chance_cfg["coverage_fraction"])
         cleaned = dsum.drop_incomplete_pairs(

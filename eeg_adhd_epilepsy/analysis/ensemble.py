@@ -42,8 +42,12 @@ def main() -> None:
     parser.add_argument("--n_permutations", type=int, default=2000)
     parser.add_argument("--output", type=Path, help="JSON summary (with the fit list).")
     args = parser.parse_args()
-    raw_fits = load_fit_predictions(args.cohort_root, args.target, args.include, args.exclude)
-    fits = {name: child_scores(preds) for name, preds in raw_fits.items()}
+    fits = {
+        name: child_scores(preds)
+        for name, preds in load_fit_predictions(
+            args.cohort_root, args.target, args.include, args.exclude
+        )
+    }
     if not fits:
         parser.error("No saved fit matches.")
     summary = {**evaluate(ensemble(fits), n_permutations=args.n_permutations), "fits": sorted(fits)}

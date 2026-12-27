@@ -40,6 +40,7 @@ def run(
         path = consolidated_epochs_path(bids_root, desc, condition, task)
         # Moved into place once complete, so the analyses never read half a file.
         tmp = path.with_name(f".{path.name}.tmp")
+        # Drop participants.tsv columns so read_consolidated_epochs attaches the current file.
         participants = load_participants_tsv(Path(container.meta["source"]))
         columns = {column for row in participants.values() for column in row}
         array = container.to_xarray()

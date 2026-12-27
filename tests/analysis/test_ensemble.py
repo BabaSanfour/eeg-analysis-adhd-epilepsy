@@ -92,7 +92,7 @@ def _unit(run_root, stem, X, y, groups, *, target):
     )
 
 
-def test_load_fits_reads_sweeps_and_filters_by_fit_and_status(tmp_path):
+def test_load_fit_predictions_reads_sweeps_and_filters_by_fit_and_status(tmp_path):
     run_root = tmp_path / "run_a"
     rng = np.random.default_rng(7)
     groups = np.repeat([f"c{i}" for i in range(6)], 2)
@@ -115,7 +115,7 @@ def test_load_fits_reads_sweeps_and_filters_by_fit_and_status(tmp_path):
     ]
     execute_decoding_sweep(units, [], config={"n_jobs": 1}, output_root=run_root)
 
-    raw_fits = load_fit_predictions(tmp_path, "adhd")
+    raw_fits = dict(load_fit_predictions(tmp_path, "adhd"))
     key_a = "run_a/artifacts/fits/fit_EO_adhd_a"
     key_b = "run_a/artifacts/fits/fit_EO_adhd_b"
     assert list(raw_fits) == [key_a, key_b]
@@ -124,5 +124,5 @@ def test_load_fits_reads_sweeps_and_filters_by_fit_and_status(tmp_path):
         assert len(frame) == 6
         assert set(frame["y"]) == {0, 1}
         assert frame["score"].between(0.0, 1.0).all()
-    assert load_fit_predictions(tmp_path, "adhd", exclude="adhd_[ab]") == {}
-    assert list(load_fit_predictions(tmp_path, "adhd", include="run_a/.*adhd_a")) == [key_a]
+    assert dict(load_fit_predictions(tmp_path, "adhd", exclude="adhd_[ab]")) == {}
+    assert list(dict(load_fit_predictions(tmp_path, "adhd", include="run_a/.*adhd_a"))) == [key_a]
