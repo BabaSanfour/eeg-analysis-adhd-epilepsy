@@ -1,0 +1,53 @@
+# Configuration for Supplementary Table SM2: completed analysis counts from fits.parquet.
+table_type: "analysis_counts"
+
+paths:
+  fits_parquet: "derived/fits.parquet"
+
+outputs:
+  output_dir: "tables"
+  table_stem: "analysis_counts_table"
+
+comparisons:
+  med_adhd_vs_ctrl: "Medicated ADHD vs non-ADHD"
+  sex_separation: "Sex (girls vs boys)"
+  age_separation: "Age group (5–8, 9–12, 13–18 yr)"
+  condition_separation: "Eye state (eyes closed vs eyes open)"
+  ldx_vs_mph: "LDX vs MPH"
+  unmed_adhd_vs_ctrl: "Unmedicated ADHD vs non-ADHD"
+  med_vs_unmed_adhd: "Medicated vs unmedicated ADHD"
+
+splits:
+  - column: scope
+    label: "Eye state"
+    items:
+      EC_baseline: "Eyes closed"
+      EO_baseline: "Eyes open"
+      pooled: "Both eye states"
+  - column: variant
+    label: "Cleaning and frequency band"
+    items:
+      base: "All windows, 1–45 Hz"
+      baserejected: "Artefacts removed, 1–45 Hz"
+      base_30hz: "All windows, 1–30 Hz"
+      baserejected_30hz: "Artefacts removed, 1–30 Hz"
+  - column: representation
+    label: "Level"
+    items:
+      recording: "Recording level"
+      epoch: "Window level"
+  - column: model
+    label: "Model"
+    items:
+      logreg: "Logistic regression"
+      random_forest: "Random forest"
+  - column: analysis_kind
+    label: "Kind of analysis"
+    items:
+      flat: "All features"
+      all_features_pca: "All features with PCA"
+      subfamily: "One feature family"
+      descriptor: "One feature type"
+      sensor: "One electrode"
+      automatic_selection: "Automatic selection"
+      metadata: "Matching variables only"

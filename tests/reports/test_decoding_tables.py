@@ -10,8 +10,8 @@ import pytest
 from coco_pipe.descriptors import save_descriptor_table
 
 from eeg_adhd_epilepsy.analysis import cohort_summary as cs
+from eeg_adhd_epilepsy.reports import decoding_tables as dt
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
-from eeg_adhd_epilepsy.reports.decoding_tables import build_descriptor_catalog_table
 from eeg_adhd_epilepsy.reports.decoding_tables import main as table_cli_main
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -27,7 +27,7 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
         "fits_parquet": None,
         "descriptor_catalog": None,
     }
-    df, tex = build_descriptor_catalog_table(cat_cfg)
+    df, tex = dt.build_descriptor_catalog_table(cat_cfg)
     assert len(df) == 46 and "Alpha power (log)" in tex and "\\begin{tabular" not in tex
 
     cls_cfg = load_yaml_config(cfg / "analyses/decoding/classical.yaml")
@@ -201,3 +201,20 @@ def test_sex_and_age_cohort_table_header_counts(tmp_path, request):
     ):
         _, tex = table_cli_main(["--config", str(cfg_dir / cfg), *tail])
         assert exp in tex["header"].read_text(encoding="utf-8")
+
+
+@pytest.mark.unit
+def test_analysis_counts_table_excludes_failed_fits(tmp_path, request):
+    cfg = load_yaml_config(request.config.rootpath / "configs/reports/analysis_counts_table.yaml")
+    r = dict(cohort="c1", target="med_adhd_vs_ctrl", kind="descriptors", matched=True)
+    r |= dict(scope="EC_baseline", variant="base", representation="recording", model="logreg")
+    r |= dict(analysis_mode="flat", selection_mode="baseline", reduction_mode="all_dimensions")
+    ok = r | {"status": "success"}
+    rows = [ok, ok | {"matched": False, "selection_mode": "sfs"}]
+    rows += [ok | {"cohort": "c2", "kind": "metadata"}, r | {"cohort": "c3", "status": "failed"}]
+    fp = write_table(pd.DataFrame(rows), tmp_path / "fits.parquet")
+    df, tex = dt.build_analysis_counts_table(cfg | {"paths": {"fits_parquet": fp}})
+    tot = df.loc[(df["section"] == "comparisons") & (df["key"] == "total")].iloc[0]
+    assert [tot[c] for c in ("groups", "eeg_matched", "eeg_unmatched", "metadata")] == [2, 1, 1, 1]
+    assert df.loc[df["section"] == "splits"].groupby("group")["total"].sum().eq(3).all()
+    assert r"\textbf{Total} & \textbf{2}" in tex["comparisons"]

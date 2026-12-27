@@ -25,8 +25,8 @@ from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 from eeg_adhd_epilepsy.viz.decoding_style import CHANNELS_19
 
 __all__ = (
-    "build_cohort_characteristics_table build_decoding_table build_decoding_winners_table "
-    "build_descriptor_catalog_table build_feature_attribution_table "
+    "build_analysis_counts_table build_cohort_characteristics_table build_decoding_table "
+    "build_decoding_winners_table build_descriptor_catalog_table build_feature_attribution_table "
     "build_feature_sensitivity_table build_medication_contrast_table main"
 ).split()
 
@@ -690,7 +690,42 @@ def build_feature_sensitivity_table(
     return pd.concat(frames, ignore_index=True), tex_parts
 
 
+def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Build completed analysis counts by comparison and design split from ``fits.parquet``."""
+    df = read_table(Path(config["paths"]["fits_parquet"]), drop_all_empty=False)
+    df = df.loc[df["status"].astype(str) == "success"].copy()
+    is_meta, is_mat = df["kind"] == "metadata", df["matched"].astype(bool)
+    df["bucket"] = np.where(is_meta, "metadata", np.where(is_mat, "eeg_matched", "eeg_unmatched"))
+    conds = [is_meta, df["selection_mode"] == "sfs", df["reduction_mode"] != "all_dimensions"]
+    kinds = ("metadata", "automatic_selection", "all_features_pca")
+    df["analysis_kind"] = np.select(conds, kinds, df["analysis_mode"].astype(str))
+    cols = ["eeg_matched", "eeg_unmatched", "metadata"]
+    piv = df.pivot_table(index="target", columns="bucket", aggfunc="size", fill_value=0)
+    piv, coh = piv.reindex(columns=cols, fill_value=0), df.groupby("target")["cohort"].nunique()
+    rows, c_ls, s_ls, n_all = [], [], [], len(df)
+    for key, label in [*config["comparisons"].items(), ("total", "Total")]:
+        is_tot = key == "total"
+        g = int(df["cohort"].nunique()) if is_tot else int(coh.get(key, 0))
+        src = piv.sum() if is_tot else piv.reindex([key], fill_value=0).iloc[0]
+        vals = {c: int(src[c]) for c in cols}
+        tot = sum(vals.values())
+        rows.append(dict(section="comparisons", key=key, label=label, groups=g, total=tot) | vals)
+        cells = [tex_escape(label), *(f"{v:,}" for v in (g, *vals.values(), tot))]
+        c_ls.extend([r"\midrule"] if is_tot else [])
+        c_ls.append(" & ".join(rf"\textbf{{{c}}}" if is_tot else c for c in cells) + r" \\")
+    for idx, split in enumerate(config["splits"]):
+        counts, s_lbl = df.groupby(str(split["column"])).size(), str(split["label"])
+        s_ls.extend([r"\midrule"] if idx else [])
+        for r_i, (key, label) in enumerate(split["items"].items()):
+            cnt, grp = int(counts.get(key, 0)), tex_escape(s_lbl) if r_i == 0 else ""
+            rows.append(dict(section="splits", group=s_lbl, key=key, label=label, total=cnt))
+            s_ls.append(f"{grp} & {tex_escape(label)} & {cnt:,} & {100 * cnt / n_all:.1f}\\% \\\\")
+    out = {"comparisons": "\n".join(c_ls) + "\n", "splits": "\n".join(s_ls) + "\n"}
+    return pd.DataFrame(rows), out
+
+
 _BUILDERS = {
+    "analysis_counts": build_analysis_counts_table,
     "cohort_characteristics": build_cohort_characteristics_table,
     "descriptor_catalog": build_descriptor_catalog_table,
     "decoding_winners": build_decoding_winners_table,
