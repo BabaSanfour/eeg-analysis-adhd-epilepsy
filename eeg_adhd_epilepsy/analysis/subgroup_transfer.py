@@ -15,8 +15,12 @@ from coco_pipe.io import read_table
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as ds
 from eeg_adhd_epilepsy.analysis.cohort_summary import select_representative_row
-from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
-from eeg_adhd_epilepsy.analysis.utils.ensemble import ranked_auc
+from eeg_adhd_epilepsy.analysis.utils.stats import (
+    MATCH_PAIR_COL,
+    analysis_key,
+    ranked_auc,
+    summarize_chance,
+)
 from eeg_adhd_epilepsy.io.bids import read_participants
 from eeg_adhd_epilepsy.io.decoding import load_cell_predictions
 from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP
@@ -85,7 +89,7 @@ def score_subgroup_transfer(
         dim = "child"
         coords = {"y": (dim, y_arr), "child_id": (dim, child_ids), MATCH_PAIR_COL: (dim, pair_keys)}
         data = xr.DataArray(scores[None, :], dims=("analysis", dim), coords=coords)
-        result = ds.summarize_chance(
+        result = summarize_chance(
             {scope: (data, meta_one)},
             required_scopes=(scope,),
             require_balanced_labels=True,
@@ -170,7 +174,7 @@ def build_subgroup_transfer_tables(
         winner = chance_df.query("cohort == @cohort and scope == 'best'").iloc[0]
         scope, code = str(winner["best_scope"]), str(winner["best_analysis"]).strip()
         cohort_fits = fits_ok.query("cohort == @cohort and scope == @scope")
-        key_mask = [ds.analysis_key(row) == code for _, row in cohort_fits.iterrows()]
+        key_mask = [analysis_key(row) == code for _, row in cohort_fits.iterrows()]
         fit_row = cohort_fits.loc[key_mask].iloc[0]
         preds = load_cell_predictions(
             preds_root, cohort=cohort, target=target, matched=True, scope=scope, kind="descriptors"

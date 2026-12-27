@@ -10,8 +10,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from coco_pipe.decoding import aggregate_predictions_for_inference, proba_columns, rank_average
-from scipy.stats import rankdata
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
+
+from eeg_adhd_epilepsy.analysis.utils.stats import ranked_auc
 
 __all__ = [
     "active_proba_columns",
@@ -21,7 +22,6 @@ __all__ = [
     "ensemble",
     "evaluate",
     "late_fusion",
-    "ranked_auc",
 ]
 
 
@@ -111,24 +111,6 @@ def ensemble(fits: dict[str, pd.DataFrame]) -> pd.DataFrame:
     ranks = rank_average({name: frame["score"] for name, frame in frames.items()})
     out = ranks.join(labels.first().rename("y")).sort_index().rename_axis("child")
     return out.reset_index()[["child", "y", "score", "n_fits"]]
-
-
-def ranked_auc(scores: np.ndarray, labels: np.ndarray) -> np.ndarray:
-    """Tie-averaged Mann-Whitney ROC-AUC for 1D/2D score rows and 1D/2D binary label vectors."""
-    arr, lab = np.asarray(scores, dtype=np.float64), np.asarray(labels, dtype=np.float64)
-    ranks = rankdata(np.atleast_2d(arr), axis=-1, nan_policy="omit")
-    y_t = np.atleast_2d(lab).T
-    finite = np.isfinite(ranks)
-    n1, n0 = finite @ y_t, finite @ (1.0 - y_t)
-    denom = n1 * n0
-    out = np.where(
-        denom > 0,
-        (np.where(finite, ranks, 0.0) @ y_t - n1 * (n1 + 1.0) / 2.0) / np.maximum(denom, 1.0),
-        np.nan,
-    )
-    if arr.ndim == 1:
-        out = out[0]
-    return out[..., 0] if lab.ndim == 1 else out
 
 
 def evaluate(

@@ -11,7 +11,8 @@ import pytest
 import xarray as xr
 
 from eeg_adhd_epilepsy.analysis import attribution_summary as asum
-from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
+from eeg_adhd_epilepsy.analysis.utils import stats
+from eeg_adhd_epilepsy.io.decoding import load_sfs10_fold_selections
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 _CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs/analyses/decoding/attribution.yaml"
@@ -33,7 +34,7 @@ def _matrix(scope: str, scores: list[np.ndarray], pairs: np.ndarray):
     coords = {
         "y": ("child", y),
         "child_id": ("child", np.arange(len(pairs))),
-        dsum.MATCH_PAIR_COL: ("child", pairs),
+        stats.MATCH_PAIR_COL: ("child", pairs),
     }
     return xr.DataArray(np.vstack(scores).astype(float), coords, ("analysis", "child")), meta
 
@@ -51,7 +52,7 @@ def test_shared_swaps_and_split_half_disjointness(monkeypatch):
         "EC_baseline": _matrix("EC_baseline", scores, pairs),
         "EO_baseline": _matrix("EO_baseline", scores, pairs_eo),
     }
-    whole_flips = dsum.draw_matched_flips([m[0] for m in matrices.values()], n_shuffles=10)
+    whole_flips = stats.draw_matched_flips([m[0] for m in matrices.values()], n_shuffles=10)
     slices = [
         ({"unit_name": "rel_beta"}, "unit_name == 'rel_beta'", config["scopes"]),
         ({"unit_name": "missing"}, "unit_name == 'missing'", config["scopes"]),
@@ -61,15 +62,15 @@ def test_shared_swaps_and_split_half_disjointness(monkeypatch):
     assert [row["unit_name"] for row in summary] == ["rel_beta", "single_scope"]
     assert summary[1]["best_scope"] == "EC_baseline"
     sliced = {s: (matrices[s][0].isel(analysis=[0]), matrices[s][1].iloc[[0]]) for s in matrices}
-    ref = dsum.summarize_chance(
+    ref = stats.summarize_chance(
         sliced, required_scopes=config["scopes"], matched_flips=whole_flips, **config["chance"]
     )
     assert np.isclose(summary[0]["highest_auc"], ref["highest_auc"])
     assert np.isclose(summary[0]["chance_p95"], ref["chance_p95"])
 
-    seen, orig_auc = [], dsum.ranked_auc
+    seen, orig_auc = [], stats.ranked_auc
     monkeypatch.setattr(
-        dsum, "ranked_auc", lambda s, y: (seen.append(set(s[np.isfinite(s)])), orig_auc(s, y))[1]
+        stats, "ranked_auc", lambda s, y: (seen.append(set(s[np.isfinite(s)])), orig_auc(s, y))[1]
     )
     split_half = asum.compute_split_half_spearman_rho(matrices, config=config)
     assert set(split_half) == {"n_splits", "rho_median", "rho_p05", "rho_p95"}
@@ -101,7 +102,8 @@ def test_sfs10_pick_rates(tmp_path):
     )
     group = {"group_id": "g1", "cohort": "c1", "target": "t1"}
     cfg = {"variants": {"base": "decoding_base"}, "scopes": ["EC_baseline"]}
-    feat_df, elec_df = asum.summarize_sfs10_selections(fits_df, tmp_path, group=group, config=cfg)
+    picked, n_folds = load_sfs10_fold_selections(fits_df, tmp_path, group=group, config=cfg)
+    feat_df, elec_df = asum.summarize_sfs10_selections(picked, n_folds, group_id=group["group_id"])
     feat_got = dict(zip(feat_df["unit_name"], feat_df["fold_presence_pct"], strict=True))
     elec_got = dict(zip(elec_df["unit_name"], elec_df["fold_presence_pct"], strict=True))
     assert feat_got == {"abs_beta": 50.0, "lziv_complexity": 50.0, "rel_beta": 100.0}

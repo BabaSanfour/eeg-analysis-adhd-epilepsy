@@ -4,7 +4,6 @@ import pytest
 from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis.dataset import (
-    MATCH_PAIR_COL,
     build_dataset,
     cap_windows_per_child,
     children_in_all,
@@ -12,6 +11,7 @@ from eeg_adhd_epilepsy.analysis.dataset import (
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
+from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.io import consolidate_epochs
 from eeg_adhd_epilepsy.io.bids import write_preproc_dataset_description
 from eeg_adhd_epilepsy.io.datasets import (

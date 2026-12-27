@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -68,3 +68,31 @@ def load_fit_predictions(
         for fit_id, fit_preds in preds.groupby(preds["fit"].astype(str), sort=True):
             # probability columns of classes this fit lacks are empty (other fits fill them)
             yield selected[fit_id], fit_preds.dropna(axis=1, how="all")
+
+
+def load_sfs10_fold_selections(
+    fits_df: pd.DataFrame,
+    results_root: str | Path,
+    *,
+    group: Mapping[str, Any],
+    config: Mapping[str, Any],
+) -> tuple[pd.DataFrame, int]:
+    """Read SFS-10 fold picks via ``coco_pipe.decoding.read_sweep`` -> ``(picked, n_folds)``."""
+    sub_fits = fits_df.query(
+        "matched and kind == 'descriptors' and representation == 'recording' "
+        "and status == 'success' and analysis_mode == 'flat' and selection_mode == 'sfs' "
+        f"and cohort == {str(group['cohort'])!r} and target == {str(group['target'])!r}"
+    )
+    sub_fits = sub_fits[sub_fits["scope"].isin(config["scopes"])]
+    sweeps: dict[Path, Any] = {}
+    root, fold_frames, n_folds = Path(results_root).expanduser(), [], 0
+    for fit_idx, (_, fit_row) in enumerate(sub_fits.iterrows()):
+        variant, _, cohort_name, run_name, raw_fit = str(fit_row["fit"]).split("__", 4)
+        run_dir = root / str(config["variants"][variant]) / f"{cohort_name}_matched" / run_name
+        if run_dir not in sweeps:
+            sweeps[run_dir] = read_sweep(run_dir)
+        selected = sweeps[run_dir].result(raw_fit).get_selected_features(str(fit_row["model"]))
+        n_folds += int(selected["Fold"].nunique())
+        picked = selected.loc[selected["Selected"].astype(bool), ["Fold", "FeatureName"]]
+        fold_frames.append(picked.assign(fit_idx=fit_idx))
+    return pd.concat(fold_frames, ignore_index=True), n_folds

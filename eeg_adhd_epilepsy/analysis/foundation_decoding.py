@@ -30,7 +30,6 @@ from coco_pipe.io import DataContainer, container_outline
 from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.analysis.dataset import (
-    MATCH_PAIR_COL,
     build_dataset,
     match_groups,
     pool_matched_containers_streaming,
@@ -46,6 +45,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     resolve_decoding_paths,
     scientific_config,
 )
+from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.reports.decoding import (
     generate_foundation_decoding_comparison,
     generate_foundation_decoding_report,

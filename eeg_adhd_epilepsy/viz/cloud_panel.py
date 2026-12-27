@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from eeg_adhd_epilepsy.analysis.decoding_summary import (
+from eeg_adhd_epilepsy.analysis.utils.stats import (
     chance_bounds_auc,
     eval_log_interp_bounds,
 )

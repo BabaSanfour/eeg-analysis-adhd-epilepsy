@@ -10,13 +10,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
-from coco_pipe.decoding import read_sweep
 from coco_pipe.descriptors import naming as cpn
 from coco_pipe.io import read_table, write_json
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
 from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
+from eeg_adhd_epilepsy.analysis.utils import stats
+from eeg_adhd_epilepsy.io.decoding import load_sfs10_fold_selections
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -38,7 +39,7 @@ def summarize_slices(
         scope_key = tuple(str(scope) for scope in scopes)
         if scope_key not in flip_cache:
             datasets = [matrices_by_scope[s][0] for s in scope_key]
-            flip_cache[scope_key] = dsum.draw_matched_flips(
+            flip_cache[scope_key] = stats.draw_matched_flips(
                 datasets, n_shuffles=n_shuffles, seed=seed
             )
         sliced = {}
@@ -49,7 +50,7 @@ def summarize_slices(
                 sliced[scope] = (scores.isel(analysis=selected.index.to_numpy()), selected)
         if not sliced:
             continue
-        chance = dsum.summarize_chance(
+        chance = stats.summarize_chance(
             sliced, required_scopes=list(sliced), matched_flips=flip_cache[scope_key], **chance_kw
         )
         chance.pop("n_analyses_total", None)
@@ -59,32 +60,12 @@ def summarize_slices(
 
 
 def summarize_sfs10_selections(
-    fits_df: pd.DataFrame,
-    results_root: str | Path,
+    all_picked: pd.DataFrame,
+    n_folds: int,
     *,
-    group: Mapping[str, Any],
-    config: Mapping[str, Any],
+    group_id: str,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Read SFS-10 fold picks via ``coco_pipe.decoding.read_sweep`` and return fold pick rates."""
-    sub_fits = fits_df.query(
-        "matched and kind == 'descriptors' and representation == 'recording' "
-        "and status == 'success' and analysis_mode == 'flat' and selection_mode == 'sfs' "
-        f"and cohort == {str(group['cohort'])!r} and target == {str(group['target'])!r}"
-    )
-    sub_fits = sub_fits[sub_fits["scope"].isin(config["scopes"])]
-    sweeps: dict[Path, Any] = {}
-    root, fold_frames, n_folds = Path(results_root).expanduser(), [], 0
-    for fit_idx, (_, fit_row) in enumerate(sub_fits.iterrows()):
-        variant, _, cohort_name, run_name, raw_fit = str(fit_row["fit"]).split("__", 4)
-        run_dir = root / str(config["variants"][variant]) / f"{cohort_name}_matched" / run_name
-        if run_dir not in sweeps:
-            sweeps[run_dir] = read_sweep(run_dir)
-        selected = sweeps[run_dir].result(raw_fit).get_selected_features(str(fit_row["model"]))
-        n_folds += int(selected["Fold"].nunique())
-        picked = selected.loc[selected["Selected"].astype(bool), ["Fold", "FeatureName"]]
-        fold_frames.append(picked.assign(fit_idx=fit_idx))
-
-    all_picked = pd.concat(fold_frames, ignore_index=True)
+    """Compute feature-type and electrode fold pick rates from preloaded SFS-10 fold picks."""
     names = all_picked["FeatureName"].astype(str).unique()
     parsed = pd.DataFrame(
         [cpn.parse_descriptor_feature_column(c, cpn.KNOWN_FAMILY_TOKENS) for c in names],
@@ -92,7 +73,6 @@ def summarize_sfs10_selections(
     )
     parsed["feature"] = parsed["feature"].map(cpn.descriptor_identity)
     all_picked = all_picked.join(parsed[["feature", "sensor"]], on="FeatureName")
-    group_id = str(group["group_id"])
     frames = []
     for col in ("feature", "sensor"):
         dedup = all_picked.dropna(subset=[col]).drop_duplicates(["fit_idx", "Fold", col])
@@ -129,8 +109,8 @@ def compute_split_half_spearman_rho(
         first_aucs, second_aucs = [], []
         for arr, y, cids, _ in prepared:
             in_first = np.isin(cids, first_ids)
-            first_aucs.append(dsum.ranked_auc(arr[:, in_first], y[in_first]))
-            second_aucs.append(dsum.ranked_auc(arr[:, ~in_first], y[~in_first]))
+            first_aucs.append(stats.ranked_auc(arr[:, in_first], y[in_first]))
+            second_aucs.append(stats.ranked_auc(arr[:, ~in_first], y[~in_first]))
         scores_df = pd.DataFrame(
             {"first": np.concatenate(first_aucs), "second": np.concatenate(second_aucs)}
         )
@@ -153,7 +133,7 @@ def summarize_sensitivity(
     scope, group_id = str(sens_cfg["scope"]), str(group["group_id"])
     scores, meta = matrices_by_scope[scope]
     scores_arr, labels = scores.to_numpy(), np.asarray(scores.coords["y"], dtype=np.int8)
-    scored = meta.assign(auc=dsum.ranked_auc(scores_arr, labels))
+    scored = meta.assign(auc=stats.ranked_auc(scores_arr, labels))
     slices = [
         (
             u,
@@ -288,7 +268,7 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
             fits_df, predictions_dir, scope=scope, matched=True, **cell_kw
         )
         keep = raw_meta["coverage_frac"].to_numpy(float) >= float(chance_cfg["coverage_fraction"])
-        cleaned = dsum.drop_incomplete_pairs(
+        cleaned = stats.drop_incomplete_pairs(
             raw_scores.isel(analysis=keep),
             require_balanced_labels=bool(chance_cfg["require_balanced_labels"]),
             max_dropped_pairs=int(chance_cfg["max_dropped_pairs"]),
@@ -358,8 +338,11 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
             "analysis_mode == 'flat' and selection_mode == 'sfs' and representation == 'recording'"
         )
         outputs["flat_sfs10_chance"] = _summarize([({"slice": "flat_sfs10"}, sfs_q, scopes)])
-        outputs["sfs10_feature_freq"], outputs["sfs10_electrode_freq"] = summarize_sfs10_selections(
+        picked, n_folds = load_sfs10_fold_selections(
             fits_df, results_root, group=group, config=config
+        )
+        outputs["sfs10_feature_freq"], outputs["sfs10_electrode_freq"] = summarize_sfs10_selections(
+            picked, n_folds, group_id=group_id
         )
     if "sensitivity" in parts:
         outputs["sensitivity_summary"] = summarize_sensitivity(

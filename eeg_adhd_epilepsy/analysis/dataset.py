@@ -21,6 +21,7 @@ from coco_pipe.io.quality import GROUP_BY_COLUMN, run_qc
 from coco_pipe.utils import resolve_n_jobs
 
 from eeg_adhd_epilepsy.analysis.utils.common import pool_containers_streaming, qc_keys
+from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.io.datasets import (
     attach_subject_metadata,
     build_container,
@@ -131,7 +132,6 @@ def metadata_container(container: DataContainer, covariates: list[str]) -> DataC
 
 # Matched on in every cohort; a cohort config adds its clinical ones (``match_covariates``).
 MATCH_COVARIATES = ("sex", "age")
-MATCH_PAIR_COL = "match_pair"
 
 
 def _assign_match_pairs(

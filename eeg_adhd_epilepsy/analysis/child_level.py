@@ -51,7 +51,6 @@ from coco_pipe.utils import resolve_n_jobs, slug
 from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 
 from eeg_adhd_epilepsy.analysis.dataset import (
-    MATCH_PAIR_COL,
     children_in_all,
     condition_blocks,
     match_groups,
@@ -67,6 +66,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     two_label_children,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, evaluate, late_fusion
+from eeg_adhd_epilepsy.analysis.utils.stats import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.io.decoding import saved_result
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 

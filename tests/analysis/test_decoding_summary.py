@@ -8,18 +8,21 @@ import pytest
 import xarray as xr
 import yaml
 
-from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
     build_analysis_summaries,
     build_chance_tables,
     build_histogram_data,
     build_null_curves,
     build_score_matrix,
+    load_cell_score_matrix,
+    merge_chance_shards,
+)
+from eeg_adhd_epilepsy.analysis.utils.stats import (
+    MATCH_PAIR_COL,
     chance_bounds_auc,
     classify_chance_position,
     drop_incomplete_pairs,
     eval_log_interp_bounds,
-    merge_chance_shards,
     summarize_binary_cutoff_accuracy,
     summarize_chance,
 )
@@ -227,5 +230,17 @@ def test_chance_tables_sharded_merge_and_histogram(tmp_path, request):
     ch = pd.read_parquet(o2["chance_summary"])
     decoy = ch.loc[ch["scope"] == "EC_baseline"].assign(search_variant="base", highest_auc=1.1)
     spec = {"group_key": "mph", "cohort": "mph_01_all_subjects_total", "target": "med_adhd_vs_ctrl"}
-    h = build_histogram_data(fits_df, pdir, pd.concat([ch, decoy]), [spec])["mph"]
+    key = (spec["cohort"], spec["target"], True, "EO_baseline")
+    cells = {
+        key: load_cell_score_matrix(
+            fits_df,
+            pdir,
+            cohort=key[0],
+            target=key[1],
+            matched=key[2],
+            scope=key[3],
+            kind="descriptors",
+        )
+    }
+    h = build_histogram_data(pd.concat([ch, decoy]), [spec], cells)["mph"]
     assert h["scope"] == "EO_baseline" and h["auc"] == pytest.approx(1.0)
