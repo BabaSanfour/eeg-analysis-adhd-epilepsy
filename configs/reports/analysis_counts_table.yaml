@@ -1,0 +1,76 @@
+# Configuration for completed analysis counts across comparisons and modelling choices.
+table_type: "analysis_counts"
+
+paths:
+  fits_parquet: "derived/fits.parquet"
+
+outputs:
+  output_dir: "tables"
+  table_stem: "analysis_counts_table"
+
+comparisons:
+  med_adhd_vs_ctrl: "Medicated ADHD"
+  sex_separation: "Sex"
+  age_separation: "Age"
+  condition_separation: "Eye state"
+  ldx_vs_mph: "MPH / LDX"
+  unmed_adhd_vs_ctrl: "Unmedicated"
+  med_vs_unmed_adhd: "Medicated / unmedicated"
+
+sections:
+  - key: kinds
+    column: kind_row
+    rows:
+      - {key: descriptor, label: "One feature type ({n})", count_col: unit_name}
+      - {key: sensor, label: "One electrode ({n})", count_col: unit_name}
+      - {key: subfamily, label: "One feature group ({n})", count_col: unit_name}
+      - {key: sfs, label: "Automatic selection"}
+      - {key: pca, label: "All features with PCA ({n} sizes)", count_col: reduction_mode}
+      - {key: flat, label: "All features"}
+      - {key: metadata, label: "Matching variables only"}
+  - key: total
+    column: status
+    rows:
+      - {key: success, label: "Total"}
+  - key: matched
+    column: matched
+    rows:
+      - {key: true, label: "Of these, matched"}
+      - {key: false, label: "Of these, not matched"}
+  - key: child_sets
+    column: child_set
+    rows:
+      - {key: 01_all_subjects, label: "All children ({n})", count_col: cohort}
+      - {key: 03_no_autism, label: "Without autism ({n})", count_col: cohort}
+      - {key: 02_no_epilepsy, label: "Without epilepsy ({n})", count_col: cohort}
+      - {key: 07_epilepsy_only, label: "With epilepsy ({n})", count_col: cohort}
+      - {key: 04_no_comorbidities, label: "Neither epilepsy nor autism ({n})", count_col: cohort}
+      - {key: 06_no_autism_no_asm, label: "Without autism, no anti-seizure medication ({n})", count_col: cohort}
+      - {key: 05_no_autism_with_epilepsy_no_asm, label: "With epilepsy, without autism, no anti-seizure medication ({n})", count_col: cohort}
+  - key: eye_state
+    column: scope
+    heading: "Eye state"
+    rows:
+      - {key: EC_baseline, label: "Eyes closed"}
+      - {key: EO_baseline, label: "Eyes open"}
+      - {key: pooled, label: "Both eye states"}
+  - key: cleaning_and_band
+    column: variant
+    heading: "Cleaning and frequency band"
+    rows:
+      - {key: base, label: "All windows, 1–45 Hz"}
+      - {key: baserejected, label: "Artefacts removed, 1–45 Hz"}
+      - {key: base_30hz, label: "All windows, 1–30 Hz"}
+      - {key: baserejected_30hz, label: "Artefacts removed, 1–30 Hz"}
+  - key: level
+    column: representation
+    heading: "Level"
+    rows:
+      - {key: recording, label: "Recording level"}
+      - {key: epoch, label: "Window level"}
+  - key: model
+    column: model
+    heading: "Model"
+    rows:
+      - {key: logreg, label: "Logistic regression"}
+      - {key: random_forest, label: "Random forest"}

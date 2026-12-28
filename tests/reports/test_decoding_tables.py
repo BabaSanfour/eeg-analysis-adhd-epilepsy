@@ -11,7 +11,10 @@ from coco_pipe.descriptors import save_descriptor_table
 
 from eeg_adhd_epilepsy.analysis import cohort_summary as cs
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
-from eeg_adhd_epilepsy.reports.decoding_tables import build_descriptor_catalog_table
+from eeg_adhd_epilepsy.reports.decoding_tables import (
+    build_analysis_counts_table,
+    build_descriptor_catalog_table,
+)
 from eeg_adhd_epilepsy.reports.decoding_tables import main as table_cli_main
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
@@ -201,3 +204,30 @@ def test_sex_and_age_cohort_table_header_counts(tmp_path, request):
     ):
         _, tex = table_cli_main(["--config", str(cfg_dir / cfg), *tail])
         assert exp in tex["header"].read_text(encoding="utf-8")
+
+
+@pytest.mark.unit
+def test_analysis_counts_table_excludes_failed_fits(tmp_path):
+    cols = "cohort target kind scope analysis_mode selection_mode reduction_mode status".split()
+    rows = [
+        ("p_01_a_total", "t1", "desc", "ec", "flat", "baseline", "all_dimensions", "success"),
+        ("p_01_a_total", "t2", "desc", "ec", "flat", "baseline", "all_dimensions", "success"),
+        ("p_01_a_total", "t1", "desc", "ec", "flat", "sfs", "all_dimensions", "success"),
+        ("p_01_a_total", "t1", "metadata", "ec", "flat", "baseline", "all_dimensions", "success"),
+        ("p_01_a_total", "t1", "desc", "ec", "flat", "baseline", "all_dimensions", "failed"),
+    ]
+    fits_path = write_table(pd.DataFrame(rows, columns=cols), tmp_path / "fits.parquet")
+    kind_rows = [{"key": k, "label": k} for k in ("flat", "sfs", "metadata")]
+    sections = [
+        {"key": "kinds", "column": "kind_row", "rows": kind_rows},
+        {"key": "eye", "column": "scope", "heading": "Eye", "rows": [{"key": "ec", "label": "EC"}]},
+    ]
+    cfg = {
+        "paths": {"fits_parquet": fits_path},
+        "comparisons": {"t1": "C", "t2": "D"},
+        "sections": sections,
+    }
+    table, tex = build_analysis_counts_table(cfg)
+    assert table.set_index("key").loc[["flat", "sfs", "metadata"], "total"].tolist() == [2, 1, 1]
+    assert "100.0\\%" in tex["eye"]
+    pytest.raises(KeyError, build_analysis_counts_table, {**cfg, "comparisons": {"t1": "C"}})

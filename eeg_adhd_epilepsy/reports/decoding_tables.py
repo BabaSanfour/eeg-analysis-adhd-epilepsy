@@ -25,8 +25,8 @@ from eeg_adhd_epilepsy.utils.formatting import format_interval, format_signed_di
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 __all__ = (
-    "build_cohort_characteristics_table build_decoding_table build_decoding_winners_table "
-    "build_descriptor_catalog_table build_feature_attribution_table "
+    "build_analysis_counts_table build_cohort_characteristics_table build_decoding_table "
+    "build_decoding_winners_table build_descriptor_catalog_table build_feature_attribution_table "
     "build_feature_sensitivity_table build_medication_contrast_table main"
 ).split()
 
@@ -694,7 +694,52 @@ def build_feature_sensitivity_table(
     return pd.concat(frames, ignore_index=True), tex_parts
 
 
+def build_analysis_counts_table(config: Mapping[str, Any]) -> tuple[pd.DataFrame, dict[str, str]]:
+    """Build analysis counts by kind, child set, comparison, and modelling choice."""
+    fits = read_table(Path(config["paths"]["fits_parquet"]), drop_all_empty=False)
+    df = fits.loc[fits["status"].astype(str) == "success"].copy()
+    kind = df["analysis_mode"].astype(str).where(df["reduction_mode"] == "all_dimensions", "pca")
+    kind = kind.mask(df["selection_mode"] == "sfs", "sfs")
+    df["kind_row"] = kind.mask(df["kind"] == "metadata", "metadata")
+    df["child_set"] = df["cohort"].str.extract(r"_(\d\d_.+)_(?:total|female|male|age_.+)$")[0]
+    comparisons = config["comparisons"]
+    target_cols, target_order = list(comparisons), list(comparisons.values())
+    targets = df["target"].map(comparisons.__getitem__)
+    groups = df.groupby(targets)["cohort"].nunique().loc[target_order].to_frame().T
+    groups = groups.set_axis(target_cols, axis=1).assign(
+        section="groups", key="groups", label="Groups of children", total=df["cohort"].nunique()
+    )
+    frames = [groups]
+    for spec in config["sections"]:
+        col, rows = spec["column"], spec["rows"]
+        templates = {row["key"]: row["label"] for row in rows}
+        counts = pd.crosstab(df[col].map(templates.__getitem__), targets)
+        counts = counts.loc[list(templates.values()), target_order].set_axis(target_cols, axis=1)
+        grouped = df.groupby(col)
+        labels = [
+            row["label"].format(n=grouped[row.get("count_col", col)].nunique()[row["key"]])
+            for row in rows
+        ]
+        part = counts.assign(section=spec["key"], key=list(templates), label=labels)
+        frames.append(part.assign(total=counts.sum(axis=1), heading=spec.get("heading")))
+    table = pd.concat(frames, ignore_index=True)
+    num_cols, tex_parts = [*target_cols, "total"], {}
+    for section, part in table.groupby("section", sort=False):
+        lines = []
+        for idx, rec in enumerate(part.itertuples(index=False)):
+            if pd.notna(rec.heading):
+                head = tex_escape(rec.heading) if idx == 0 else ""
+                share = f"{100 * int(rec.total) / len(df):.1f}\\%"
+                cells = [head, tex_escape(rec.label), f"{int(rec.total):,}", share]
+            else:
+                cells = [tex_escape(rec.label), *(f"{int(getattr(rec, c)):,}" for c in num_cols)]
+            lines.append(" & ".join(cells) + r" \\")
+        tex_parts[str(section)] = "\n".join(lines) + "\n"
+    return table, tex_parts
+
+
 _BUILDERS = {
+    "analysis_counts": build_analysis_counts_table,
     "cohort_characteristics": build_cohort_characteristics_table,
     "descriptor_catalog": build_descriptor_catalog_table,
     "decoding_winners": build_decoding_winners_table,
