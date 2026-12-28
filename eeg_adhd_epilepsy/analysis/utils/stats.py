@@ -54,19 +54,12 @@ def classify_chance_position(aucs: Any, lo: Any, hi: Any) -> np.ndarray:
     return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
 
 
-def _row_buckets(
-    arr: np.ndarray, pair_keys: np.ndarray | None = None
-) -> list[tuple[list[int], np.ndarray]]:
-    """Group analysis rows sharing the exact finite-child mask (and pair keys when given)."""
+def _row_buckets(arr: np.ndarray, pair_keys: np.ndarray) -> list[tuple[list[int], np.ndarray]]:
+    """Group analysis rows sharing the exact finite-child mask and row keys."""
     fin = np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
     buckets: dict[Any, list[int]] = {}
     for r in range(arr.shape[0]):
-        key = (
-            (fin[r].tobytes(), pair_keys[r].tobytes())
-            if pair_keys is not None
-            else fin[r].tobytes()
-        )
-        buckets.setdefault(key, []).append(r)
+        buckets.setdefault((fin[r].tobytes(), pair_keys[r].tobytes()), []).append(r)
     return [(row_ids, np.flatnonzero(fin[row_ids[0]])) for row_ids in buckets.values()]
 
 
@@ -178,29 +171,22 @@ def _synchronized_null_max(
         row_ar = np.arange(n_shuffles)[:, None]
 
     scope_nulls = []
+    coord = MATCH_PAIR_COL if matched_flips is not None else "child_id"
     for data in datasets:
         arr = data.to_numpy()
         y = np.asarray(data.coords["y"], dtype=np.int8)
-        if matched_flips is not None:
-            mp_raw = np.asarray(data.coords[MATCH_PAIR_COL])
-            mp_2d: np.ndarray | None = (
-                mp_raw if mp_raw.ndim == 2 else np.broadcast_to(mp_raw, arr.shape[:2])
-            )
-            c_idx_all = None
-        else:
-            mp_2d = None
-            c_idx_all = np.array(
-                [key_i[str(v)] for v in data.coords["child_id"].values], dtype=np.intp
-            )
+        names = np.asarray(data.coords[coord])
+        if names.ndim == 1:
+            names = np.broadcast_to(names, arr.shape[:2])
         sc_max = np.full(n_shuffles, -np.inf, dtype=np.float64)
-        for row_ids, f_cols in _row_buckets(arr, mp_2d):
+        for row_ids, f_cols in _row_buckets(arr, names):
             y_fin = y[f_cols]
             if len(f_cols) < 2 or len(np.unique(y_fin)) < 2:
                 continue
-            if mp_2d is not None:
-                p_idx = np.array([key_i[str(v)] for v in mp_2d[row_ids[0], f_cols]], dtype=np.intp)
+            idx = np.array([key_i[str(v)] for v in names[row_ids[0], f_cols]], dtype=np.intp)
+            if matched_flips is not None:
                 by_p: dict[int, list[int]] = {}
-                for j, pk in enumerate(p_idx):
+                for j, pk in enumerate(idx):
                     by_p.setdefault(int(pk), []).append(j)
                 sizes = sorted({len(ms) for ms in by_p.values()})
                 if sizes != [2]:
@@ -210,10 +196,9 @@ def _synchronized_null_max(
                 partner = np.empty(len(f_cols), dtype=np.intp)
                 for a_i, b_i in by_p.values():
                     partner[a_i], partner[b_i] = b_i, a_i
-                perms = np.where(flips[:, p_idx], y_fin[partner][None, :], y_fin[None, :])
+                perms = np.where(flips[:, idx], y_fin[partner][None, :], y_fin[None, :])
             else:
-                assert c_idx_all is not None
-                ord_k = np.argsort(u_draws[:, c_idx_all[f_cols]], axis=1)
+                ord_k = np.argsort(u_draws[:, idx], axis=1)
                 perms = np.zeros((n_shuffles, len(f_cols)), dtype=np.int8)
                 if arr.ndim == 2:
                     perms[row_ar, ord_k[:, : int(np.sum(y_fin == 1))]] = 1
@@ -345,15 +330,10 @@ def summarize_chance(
     b_data, b_meta, b_idx, hi, n_total, n_drop, max_inc = per_scope[best_scope]
 
     datasets = [per_scope[sc][0] for sc in required_scopes]
-    flips = None
-    if has_pair and require_balanced_labels and n_shuffles > 0:
-        flips = (
-            matched_flips
-            if matched_flips is not None
-            else draw_matched_flips(datasets, n_shuffles=n_shuffles, seed=seed)
-        )
+    if matched_flips is None and has_pair and require_balanced_labels and n_shuffles > 0:
+        matched_flips = draw_matched_flips(datasets, n_shuffles=n_shuffles, seed=seed)
     null_hi = _synchronized_null_max(
-        datasets, n_shuffles=n_shuffles, seed=seed, matched_flips=flips
+        datasets, n_shuffles=n_shuffles, seed=seed, matched_flips=matched_flips
     )
     if len(null_hi) == 0:
         p95, p_val, above = float("nan"), float("nan"), False
