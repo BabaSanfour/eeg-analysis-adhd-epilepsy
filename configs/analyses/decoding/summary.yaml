@@ -5,8 +5,6 @@ coverage_fraction: 0.80
 n_shuffles: 1000
 ba_n_bootstrap: 2000
 window_seconds: 10
-max_dropped_rows: 0
-max_dropped_pairs: null
 
 required_scopes:
   - EC_baseline

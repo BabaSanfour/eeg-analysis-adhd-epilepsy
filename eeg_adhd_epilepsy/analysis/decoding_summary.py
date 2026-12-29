@@ -36,7 +36,6 @@ from eeg_adhd_epilepsy.analysis.utils.ensemble import (
 from eeg_adhd_epilepsy.analysis.utils.stats import (
     chance_bounds_auc,
     classify_chance_position,
-    drop_incomplete_pairs,
     eval_log_interp_bounds,
     summarize_chance,
 )
@@ -367,7 +366,7 @@ def build_histogram_data(
         scope, matched = str(best["scope"]), bool(best["matched"])
         cell = dict(cohort=coh, target=tgt, matched=matched, scope=scope)
         scores, meta = load_cell_score_matrix(fits_df, predictions_dir, kind="descriptors", **cell)
-        data = drop_incomplete_pairs(scores, require_balanced_labels=True) if matched else scores
+        data = scores.where(scores.coords[MATCH_PAIR_COL] != -1) if matched else scores
         keys = [analysis_key(r) for _, r in meta.iterrows()]
         vec = data.to_numpy()[keys.index(str(best["best_analysis"]))]
         ok = np.isfinite(vec)
@@ -480,7 +479,7 @@ def _summarize_group(
     (coh, tgt, is_mat, kind), grp, preds_dir, cfg = task
     do_chance, split_var = coh in cfg["cross_scope_cohorts"], coh in cfg["split_variants_cohorts"]
     req_scopes, within = tuple(cfg["required_scopes"]), cfg["within_child_targets"]
-    ck = "coverage_fraction n_shuffles ba_n_bootstrap max_dropped_rows max_dropped_pairs".split()
+    ck = "coverage_fraction n_shuffles ba_n_bootstrap".split()
     bal = tgt not in cfg["unbalanced_pair_targets"]
     ckw = {k: cfg[k] for k in ck} | {"require_balanced_labels": bal}
     cell = dict(cohort=coh, target=tgt, matched=is_mat, kind=kind)
@@ -497,10 +496,10 @@ def _summarize_group(
             pair = build_score_matrix(sub_df, preds, matched=is_mat, within_child_targets=within)
             if sv == "all":
                 sc_map[sc] = pair
-            row = summarize_chance({sc: pair}, required_scopes=(sc,), search_variant=sv, **ckw)
-            chance_rows.append(row)
+            chance_rows.append(summarize_chance({sc: pair}, **ckw) | {"search_variant": str(sv)})
     if do_chance and tgt not in within and len(req_scopes) >= 2:
-        cross_rows.append(summarize_chance(sc_map, required_scopes=req_scopes, **ckw))
+        req = {sc: sc_map[sc] for sc in req_scopes}
+        cross_rows.append(summarize_chance(req, **ckw) | {"search_variant": "all"})
     return pd.concat(parts, ignore_index=True), chance_rows, cross_rows
 
 

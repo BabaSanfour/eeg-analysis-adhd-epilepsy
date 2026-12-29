@@ -74,6 +74,7 @@ def score_subgroup_transfer(
         "group_key": str(winner_meta["group_key"]),
         "scope": "best",
         "best_scope": scope,
+        "search_variant": str(winner_meta["search_variant"]),
         "factor": strata_col,
         "n_cross_stratum_pairs": n_cross,
     }
@@ -89,15 +90,11 @@ def score_subgroup_transfer(
         data = xr.DataArray(scores[None, :], dims=("analysis", dim), coords=coords)
         result = summarize_chance(
             {scope: (data, meta_one)},
-            required_scopes=(scope,),
             require_balanced_labels=True,
             coverage_fraction=0.0,
             ba_n_bootstrap=0,
-            max_dropped_rows=0,
-            search_variant=str(winner_meta["search_variant"]),
             seed=int(cfg["seed"]),
             n_shuffles=int(cfg["n_shuffles"]),
-            max_dropped_pairs=int(cfg["max_dropped_pairs"]),
         )
         rows.append({**result, **extra, "subgroup": stratum})
     return pd.DataFrame(rows)

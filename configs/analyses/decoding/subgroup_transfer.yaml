@@ -5,7 +5,6 @@ search_variant: all
 n_shuffles: 1000
 n_perm: 1000
 seed: 0
-max_dropped_pairs: 0
 
 cohorts:
   - {group_key: all, cohort: pooled_01_all_subjects_total}

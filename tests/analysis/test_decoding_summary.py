@@ -19,7 +19,6 @@ from eeg_adhd_epilepsy.analysis.decoding_summary import (
 from eeg_adhd_epilepsy.analysis.utils.stats import (
     chance_bounds_auc,
     classify_chance_position,
-    drop_incomplete_pairs,
     eval_log_interp_bounds,
     summarize_binary_cutoff_accuracy,
     summarize_chance,
@@ -41,35 +40,36 @@ _META = dict(
     model="logreg",
 )
 _CHANCE = dict(
-    required_scopes=("EC_baseline",),
     coverage_fraction=0.8,
     n_shuffles=100,
     ba_n_bootstrap=0,
     seed=1,
-    max_dropped_rows=0,
-    max_dropped_pairs=None,
     require_balanced_labels=True,
 )
 
 
 @pytest.mark.unit
 def test_per_analysis_whole_pair_mask_coverage_and_best_row_counts():
-    labels = np.array([1, 0, 1, 1, 0, 0, 0, 1, 0], dtype=np.int8)
-    pairs = np.array([1, 1, 2, 3, 3, 4, 4, 5, 5], dtype=np.int64)
+    labels = np.array([1, 0, 1, 1, 0, 1, 0], dtype=np.int8)
+    pairs = np.array(
+        [
+            [1, 1, -1, 3, 3, 5, 5],
+            [1, 1, -1, -1, -1, 5, 5],
+            [1, 1, -1, 3, 3, 5, 5],
+        ],
+        dtype=np.int64,
+    )
     rows = [
-        [0.6, 0.5, 0.8, 0.4, 0.7, 0.3, 0.4, 0.5, 0.6],
-        [0.9, 0.1, 0.5, 0.2, np.nan, 0.1, 0.2, 0.6, 0.8],
-        [0.95, 0.05, 0.9, 0.95, 0.05, 0.1, 0.1, 0.95, 0.05],
+        [0.6, 0.5, 0.8, 0.4, 0.7, 0.5, 0.6],
+        [0.9, 0.1, 0.5, 0.2, np.nan, 0.6, 0.8],
+        [0.95, 0.05, 0.9, 0.95, 0.05, 0.95, 0.05],
     ]
     coords = {
         "y": ("child", labels),
         "child_id": ("child", np.arange(len(labels), dtype=np.int64)),
-        MATCH_PAIR_COL: ("child", pairs),
+        MATCH_PAIR_COL: (("analysis", "child"), pairs),
     }
     scores = xr.DataArray(np.array(rows), dims=("analysis", "child"), coords=coords)
-    masked = drop_incomplete_pairs(scores.isel(analysis=[0, 1]), require_balanced_labels=True)
-    assert masked.coords[MATCH_PAIR_COL].values.tolist() == [1, 1, 3, 3, 5, 5]
-    assert np.all(np.isfinite(masked.values[0])) and np.all(np.isnan(masked.values[1, 2:4]))
 
     meta = pd.DataFrame(
         [
@@ -80,7 +80,7 @@ def test_per_analysis_whole_pair_mask_coverage_and_best_row_counts():
     )
     kw = _CHANCE | {"n_shuffles": 50, "ba_n_bootstrap": 5, "seed": 0}
     summary = summarize_chance({"EC_baseline": (scores, meta)}, **kw)
-    assert (summary["n_analyses_total"], summary["n_analyses_kept"]) == (3, 2)
+    assert summary["n_analyses_kept"] == 2
     assert summary["highest_auc"] == pytest.approx(0.75)
     assert (summary["n_pos_best"], summary["n_neg_best"], summary["n_children_best"]) == (2, 2, 4)
 
@@ -124,7 +124,9 @@ def test_multiclass_null_curves_and_cutoff():
     b = eval_log_interp_bounds([18.0], c["grid_n"], c["grid_lo"], c["grid_hi"])
     assert classify_chance_position([0.95], *b)[0] == "above"
     assert chance_bounds_auc(415, 59)[1] == pytest.approx(0.5788, abs=1e-4)
-    ba = summarize_binary_cutoff_accuracy([0, 0, 1, 1], [0.2, 0.4, 0.6, 0.8], n_bootstrap=10)
+    ba = summarize_binary_cutoff_accuracy(
+        [0, 0, 1, 1], [0.2, 0.4, 0.6, 0.8], groups=None, n_bootstrap=10
+    )
     assert ba["bal_acc_pct"] == pytest.approx(100.0)
 
 
@@ -149,10 +151,9 @@ def test_multi_variant_matched_re_pairing():
         [_META | {"fit": "f_v1"}, _META | {"fit": "f_v2", "variant": "baserejected"}]
     )
     da, meta = build_score_matrix(fits, preds, matched=True, within_child_targets=())
-    kw = _CHANCE | {"n_shuffles": 200, "ba_n_bootstrap": 20, "seed": 3, "max_dropped_pairs": 0}
+    kw = _CHANCE | {"n_shuffles": 200, "ba_n_bootstrap": 20, "seed": 3}
     summary = summarize_chance({"EC_baseline": (da, meta)}, **kw)
     assert (summary["n_pos_best"], summary["n_neg_best"], summary["n_children_best"]) == (6, 6, 12)
-    assert summary["max_incomplete_pairs_per_row"] == 0
     assert summary["highest_auc"] == pytest.approx(1.0) and summary["above_chance"] is True
     assert summary["bal_acc_pct"] == pytest.approx(100.0)
 
@@ -172,7 +173,7 @@ def test_s1_all_nan_proba2_unbalanced_matched_and_within_child():
         matched=True,
         within_child_targets=("condition_separation",),
     )
-    kw_s = _CHANCE | {"max_dropped_pairs": 0, "require_balanced_labels": False}
+    kw_s = _CHANCE | {"require_balanced_labels": False}
     assert summarize_chance({"EC_baseline": (da_s, meta_s)}, **kw_s)["above_chance"]
 
     c_cols = "Group Group_id inference_unit y_true y_proba_0 y_proba_1 y_proba_2".split()
@@ -187,10 +188,7 @@ def test_s1_all_nan_proba2_unbalanced_matched_and_within_child():
         matched=False,
         within_child_targets=("condition_separation",),
     )
-    res_c = summarize_chance(
-        {"pooled": (da_c, meta_c)},
-        **(_CHANCE | {"required_scopes": ("pooled",), "max_dropped_pairs": 1}),
-    )
+    res_c = summarize_chance({"pooled": (da_c, meta_c)}, **_CHANCE)
     assert res_c["n_children_best"] == 20 and res_c["above_chance"]
 
 

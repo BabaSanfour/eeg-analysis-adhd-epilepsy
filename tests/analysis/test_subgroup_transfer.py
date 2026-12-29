@@ -27,7 +27,7 @@ def test_subgroup_transfer_longitudinal_aucs_and_diffs():
     wvals = "all c1 med_adhd_vs_ctrl pooled all base recording descriptor"
     wvals += " lziv_complexity baseline all_dimensions logreg"
     wmeta = {**dict(zip(wkeys.split(), wvals.split(), strict=True)), "matched": True}
-    cfg = {"n_shuffles": 20, "n_perm": 20, "seed": 0, "max_dropped_pairs": 0}
+    cfg = {"n_shuffles": 20, "n_perm": 20, "seed": 0}
     sc_l, df_l = [], []
     for col, strata in (("sex", ["girls", "boys"]), ("age_group", ["5-8", "9-12"])):
         pairs = st.build_complete_pairs(pred_df, by_child, col, wmeta["target"])

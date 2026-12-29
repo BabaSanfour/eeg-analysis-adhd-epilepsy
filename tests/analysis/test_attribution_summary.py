@@ -63,9 +63,7 @@ def test_shared_swaps_and_split_half_disjointness(monkeypatch):
     assert [row["unit_name"] for row in summary] == ["rel_beta", "single_scope"]
     assert summary[1]["best_scope"] == "EC_baseline"
     sliced = {s: (matrices[s][0].isel(analysis=[0]), matrices[s][1].iloc[[0]]) for s in matrices}
-    ref = stats.summarize_chance(
-        sliced, required_scopes=config["scopes"], matched_flips=whole_flips, **config["chance"]
-    )
+    ref = stats.summarize_chance(sliced, matched_flips=whole_flips, **config["chance"])
     assert np.isclose(summary[0]["highest_auc"], ref["highest_auc"])
     assert np.isclose(summary[0]["chance_p95"], ref["chance_p95"])
 

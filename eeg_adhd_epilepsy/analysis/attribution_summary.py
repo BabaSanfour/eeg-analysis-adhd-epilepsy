@@ -20,7 +20,7 @@ from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
 from eeg_adhd_epilepsy.analysis.utils import stats
 from eeg_adhd_epilepsy.io.decoding import load_sfs10_fold_selections
 from eeg_adhd_epilepsy.utils.artifacts import write_table
-from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
+from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS, MATCH_PAIR_COL
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
@@ -51,10 +51,7 @@ def summarize_slices(
                 sliced[scope] = (scores.isel(analysis=selected.index.to_numpy()), selected)
         if not sliced:
             continue
-        chance = stats.summarize_chance(
-            sliced, required_scopes=list(sliced), matched_flips=flip_cache[scope_key], **chance_kw
-        )
-        chance.pop("n_analyses_total", None)
+        chance = stats.summarize_chance(sliced, matched_flips=flip_cache[scope_key], **chance_kw)
         best_scope = chance.get("best_scope", chance["scope"])
         rows.append({**chance, "best_scope": best_scope, "group_id": group_id, **tag})
     return rows
@@ -269,11 +266,9 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
             fits_df, predictions_dir, scope=scope, matched=True, **cell_kw
         )
         keep = raw_meta["coverage_frac"].to_numpy(float) >= float(chance_cfg["coverage_fraction"])
-        cleaned = stats.drop_incomplete_pairs(
-            raw_scores.isel(analysis=keep),
-            require_balanced_labels=bool(chance_cfg["require_balanced_labels"]),
-            max_dropped_pairs=int(chance_cfg["max_dropped_pairs"]),
-        )
+        cleaned = raw_scores.isel(analysis=keep)
+        cleaned = cleaned.where(cleaned.coords[MATCH_PAIR_COL] != -1)
+        cleaned = cleaned.isel(child=np.any(np.isfinite(cleaned.to_numpy()), axis=0))
         matrices[scope] = (cleaned, raw_meta.loc[keep].reset_index(drop=True))
     flip_cache: dict[tuple[str, ...], Any] = {}
     outputs: dict[str, Any] = {}
