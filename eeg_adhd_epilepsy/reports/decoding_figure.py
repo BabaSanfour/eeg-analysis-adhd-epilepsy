@@ -117,7 +117,6 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
                 tables["sensitivity_summary"]
                 .loc[lambda d: d["group_id"] == str(pcfg["group_id"])]
                 .sort_values("row_order")
-                .drop(columns=["display_label"], errors="ignore")
                 .merge(cat[["unit_name", "plain_name"]], on="unit_name", how="left")
             )
             sub["display_label"] = sub.pop("plain_name").fillna(sub["unit_name"])
@@ -125,7 +124,6 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
         elif ptype == "heatmap":
             src = (
                 tables[str(pcfg["source"])]
-                .drop(columns=["plain_name"], errors="ignore")
                 .merge(cat, on="unit_name", how="left")
                 .sort_values(["is_consistent", "order"], ascending=[False, True])
                 .drop(columns="order")
