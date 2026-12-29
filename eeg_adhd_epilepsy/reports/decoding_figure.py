@@ -90,16 +90,15 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
         else:
             tables[name] = read_table(Path(raw_path), drop_all_empty=False)
 
-    plain_names, cat_order = None, None
-    if "descriptors_yaml" in paths:
-        cat = build_descriptor_catalog(
+    cat = (
+        build_descriptor_catalog(
             Path(paths["descriptors_yaml"]),
             catalog_cfg=load_yaml_config(Path(paths["descriptor_catalog_table"])),
             labels=labels,
-        )
-        codes = cat["code_name"].astype(str)
-        plain_names = dict(zip(codes, cat["plain_name"].astype(str), strict=True))
-        cat_order = {code: idx for idx, code in enumerate(codes)}
+        )[["code_name", "order", "plain_name"]].rename(columns={"code_name": "unit_name"})
+        if "descriptors_yaml" in paths
+        else None
+    )
 
     panel_data: dict[str, Any] = {}
     for pcfg in config["panels"]:
@@ -114,35 +113,24 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
                 )
             )
         elif ptype == "paired":
-            df = tables["sensitivity_summary"]
             sub = (
-                df.loc[df["group_id"] == str(pcfg["group_id"])]
+                tables["sensitivity_summary"]
+                .loc[lambda d: d["group_id"] == str(pcfg["group_id"])]
                 .sort_values("row_order")
-                .reset_index(drop=True)
+                .drop(columns=["display_label"], errors="ignore")
+                .merge(cat[["unit_name", "plain_name"]], on="unit_name", how="left")
             )
-            if plain_names is not None:
-                sub["display_label"] = [
-                    plain_names[str(u)] if str(m) == "descriptor" else str(u)
-                    for m, u in zip(sub["analysis_mode"], sub["unit_name"], strict=True)
-                ]
-            panel_data[pid] = sub
+            sub["display_label"] = sub.pop("plain_name").fillna(sub["unit_name"])
+            panel_data[pid] = sub.reset_index(drop=True)
         elif ptype == "heatmap":
-            src_df = tables[str(pcfg["source"])].copy()
-            if plain_names is not None and cat_order is not None:
-                src_df["plain_name"] = src_df["unit_name"].astype(str).map(plain_names)
-                src_df = (
-                    src_df.assign(_k=src_df["unit_name"].astype(str).map(cat_order))
-                    .sort_values(
-                        ["cohort", "target", "is_consistent", "_k"],
-                        ascending=[True, True, False, True],
-                    )
-                    .drop(columns="_k")
-                )
-                src_df["row_order"] = src_df.groupby(["cohort", "target"], sort=False).cumcount()
-            by_ct = {
-                k: g.sort_values("row_order")
-                for k, g in src_df.groupby(["cohort", "target"], sort=False)
-            }
+            src = (
+                tables[str(pcfg["source"])]
+                .drop(columns=["plain_name"], errors="ignore")
+                .merge(cat, on="unit_name", how="left")
+                .sort_values(["is_consistent", "order"], ascending=[False, True])
+                .drop(columns="order")
+            )
+            by_ct = dict(tuple(src.groupby(["cohort", "target"], sort=False)))
             panel_data[pid] = pd.concat(
                 [by_ct[(str(g["cohort"]), str(g["target"]))] for g in pcfg["groups"]],
                 ignore_index=True,

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,25 +35,15 @@ from mne_bids import BIDSPath
 
 from eeg_adhd_epilepsy.analysis.utils.subject_resolution import resolve_cohort_subjects
 from eeg_adhd_epilepsy.io.bids import read_participants
-from eeg_adhd_epilepsy.io.datasets import VARIANTS, load_recordings, write_embedding_dataset_files
+from eeg_adhd_epilepsy.io.datasets import (
+    VARIANTS,
+    load_recordings,
+    parse_weights,
+    write_embedding_dataset_files,
+)
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 LOGGER = logging.getLogger(__name__)
-
-
-def parse_weights(tokens: Sequence[str], seeds: Sequence[int]) -> list[int | None]:
-    """The weight sets named on the command line: ``pretrained``, seeds, or ``all``."""
-    if list(tokens) == ["all"]:
-        return [None, *seeds]
-    weights: list[int | None] = []
-    for token in tokens:
-        seed = None if token == "pretrained" else int(token)
-        if seed is not None and seed not in seeds:
-            raise ValueError(f"Seed {seed} is not in the model's random_seeds {list(seeds)}.")
-        if seed in weights:
-            raise ValueError(f"Weight set {token!r} is named twice.")
-        weights.append(seed)
-    return weights
 
 
 def embed_recording(

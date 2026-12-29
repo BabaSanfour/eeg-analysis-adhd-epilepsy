@@ -25,11 +25,11 @@ from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 def _descriptor_subfamily(code: str) -> str:
     """Resolve a descriptor code's subfamily using coco-pipe's public classifier."""
-    for family in ("param", "complexity", "band"):
-        sub = cpn.descriptor_subfamily(family, str(code))
-        if not sub.endswith("_other"):
-            return sub
-    return "unknown"
+    return next(
+        sub
+        for family in ("param", "complexity", "band")
+        if not (sub := cpn.descriptor_subfamily(family, str(code))).endswith("_other")
+    )
 
 
 def summarize_slices(

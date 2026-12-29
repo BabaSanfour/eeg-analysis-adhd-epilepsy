@@ -268,3 +268,18 @@ def load_recordings(
         on_mismatch="error",
     )
     return container
+
+
+def parse_weights(tokens: Sequence[str], seeds: Sequence[int]) -> list[int | None]:
+    """The weight sets named on the command line: ``pretrained``, seeds, or ``all``."""
+    if list(tokens) == ["all"]:
+        return [None, *seeds]
+    weights: list[int | None] = []
+    for token in tokens:
+        seed = None if token == "pretrained" else int(token)
+        if seed is not None and seed not in seeds:
+            raise ValueError(f"Seed {seed} is not in the model's random_seeds {list(seeds)}.")
+        if seed in weights:
+            raise ValueError(f"Weight set {token!r} is named twice.")
+        weights.append(seed)
+    return weights
