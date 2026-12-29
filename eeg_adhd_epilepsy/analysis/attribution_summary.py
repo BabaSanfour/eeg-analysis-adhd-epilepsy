@@ -25,11 +25,11 @@ from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 def _descriptor_subfamily(code: str) -> str:
     """Resolve a descriptor code's subfamily using coco-pipe's public classifier."""
-    return next(
+    return [
         sub
         for family in ("param", "complexity", "band")
         if not (sub := cpn.descriptor_subfamily(family, str(code))).endswith("_other")
-    )
+    ][0]
 
 
 def summarize_slices(
@@ -311,7 +311,12 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
         sub_to_set = {str(sf): str(name) for name, sfs in subfamilies.items() for sf in sfs}
         for _, meta in matrices.values():
             # Descriptor rows leave subfamily NaN; derive from coco-pipe's classifier.
-            sub_col = meta["subfamily"].fillna(meta["unit_name"].map(_descriptor_subfamily))
+            desc_sub = (
+                meta["unit_name"]
+                .where(meta["analysis_mode"] == "descriptor")
+                .map(_descriptor_subfamily, na_action="ignore")
+            )
+            sub_col = meta["subfamily"].fillna(desc_sub)
             set_col = sub_col.map(sub_to_set).where(
                 meta["analysis_mode"].isin(("subfamily", "descriptor")), ""
             )
