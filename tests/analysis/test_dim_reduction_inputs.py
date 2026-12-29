@@ -13,7 +13,6 @@ import eeg_adhd_epilepsy.analysis.dimensionality_reduction as dim_reduction
 import eeg_adhd_epilepsy.reports.dim_reduction as dim_report
 from eeg_adhd_epilepsy.analysis import align_subject_embeddings as ase
 from eeg_adhd_epilepsy.analysis import extract_foundation_embeddings as efe
-from eeg_adhd_epilepsy.analysis import merge_foundation_embeddings as mfe
 from eeg_adhd_epilepsy.analysis.dataset import build_dataset
 from eeg_adhd_epilepsy.analysis.dimensionality_reduction import _collect_scope_fit_requests
 from eeg_adhd_epilepsy.analysis.utils.common import (
@@ -24,6 +23,7 @@ from eeg_adhd_epilepsy.analysis.utils.common import (
     qc_keys,
 )
 from eeg_adhd_epilepsy.analysis.utils.dim_reduction import scale_features
+from eeg_adhd_epilepsy.io import merge_foundation_embeddings as mfe
 from tests.analysis.test_extract_foundation_embeddings import _config as _extraction_config
 
 

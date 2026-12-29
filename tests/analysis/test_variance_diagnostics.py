@@ -10,8 +10,8 @@ from coco_pipe.diagnostics import crossed_ss_fractions
 from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis import extract_foundation_embeddings as efe
-from eeg_adhd_epilepsy.analysis import merge_foundation_embeddings as mfe
 from eeg_adhd_epilepsy.analysis import variance_diagnostics as vd
+from eeg_adhd_epilepsy.io import merge_foundation_embeddings as mfe
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root
 from tests.analysis.test_extract_foundation_embeddings import _config
 

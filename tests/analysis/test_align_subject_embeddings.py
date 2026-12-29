@@ -4,7 +4,7 @@ from coco_pipe.io import load_embeddings, read_json
 
 from eeg_adhd_epilepsy.analysis import align_subject_embeddings as ase
 from eeg_adhd_epilepsy.analysis import extract_foundation_embeddings as efe
-from eeg_adhd_epilepsy.analysis import merge_foundation_embeddings as mfe
+from eeg_adhd_epilepsy.io import merge_foundation_embeddings as mfe
 from tests.analysis.test_extract_foundation_embeddings import _config
 
 

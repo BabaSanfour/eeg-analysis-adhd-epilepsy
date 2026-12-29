@@ -25,7 +25,7 @@ dra_activate
 
 # Every participants.tsv row is expected to have a shard, unless ROWS narrows it.
 cmd=(
-  python -m eeg_adhd_epilepsy.analysis.verify_descriptors
+  python -m eeg_adhd_epilepsy.qc.verify_descriptors
   --derivative_root "$DESCRIPTOR_SHARDS_ROOT"
   --reports_root "$REPORTS_ROOT"
   --metadata "$METADATA_PATH"
