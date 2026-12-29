@@ -119,6 +119,7 @@ derivative tree has a `.bidsignore` for the files BIDS does not define.
 | `EPOCHS_DESC` | epoch variant of stages 04b-20: `base` or `baserejected` (required) | — |
 | `DESCRIPTOR_SHARDS_ROOT` | per-subject descriptor shards (05, 06) | `$SCRATCH_ROOT/BIDS/derivatives/signal_features/descriptors_$EPOCHS_DESC` |
 | `DESCRIPTORS_ROOT` | merged descriptor tables and shard archive (07, 07b) | `$BIDS_ROOT/derivatives/signal_features/descriptors_$EPOCHS_DESC` |
+| `BAND` | descriptor band preset (05): `BAND=1-30` extracts the 1-30 Hz features and needs its own `DESCRIPTOR_SHARDS_ROOT` and `DESCRIPTORS_ROOT` | `1-45` |
 | `EMBEDDING_SCRATCH_ROOT` | per-recording embedding files (08), in `coco-pipe-<model>/` | `$SCRATCH_ROOT/BIDS/derivatives` |
 | `EMBEDDING_PROJECT_ROOT` | the all-recordings embedding files (09, 10) and their archives (10b), read by 13, 15, 19, 20 | `$BIDS_ROOT/derivatives` |
 | `RESULTS_ROOT` | group-level results, outside the BIDS dataset | `$SCRATCH_ROOT/results` |

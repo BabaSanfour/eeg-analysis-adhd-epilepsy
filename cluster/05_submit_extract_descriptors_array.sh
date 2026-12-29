@@ -33,5 +33,6 @@ python -m eeg_adhd_epilepsy.analysis.extract_descriptors \
   --reports_root "$REPORTS_ROOT" \
   --metadata "$METADATA_PATH" \
   --config "$CONFIG_PATH" \
+  ${BAND:+--band "$BAND"} \
   --metadata_row "$METADATA_ROW" \
   --conditions $DESCRIPTOR_CONDITIONS
