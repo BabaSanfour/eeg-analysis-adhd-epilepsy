@@ -10,16 +10,25 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
-from coco_pipe.decoding import read_sweep
+from coco_pipe.decoding import ranked_auc
 from coco_pipe.descriptors import naming as cpn
-from coco_pipe.io import read_table, write_json
+from coco_pipe.io import read_table, write_json, write_table
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
-from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
-from eeg_adhd_epilepsy.utils.artifacts import write_table
+from eeg_adhd_epilepsy.analysis.utils import stats
+from eeg_adhd_epilepsy.io.decoding import load_sfs10_fold_selections
 from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
+
+
+def _descriptor_subfamily(code: str) -> str:
+    """Resolve a descriptor code's subfamily using coco-pipe's public classifier."""
+    return [
+        sub
+        for family in ("param", "complexity", "band")
+        if not (sub := cpn.descriptor_subfamily(family, str(code))).endswith("_other")
+    ][0]
 
 
 def summarize_slices(
@@ -38,7 +47,7 @@ def summarize_slices(
         scope_key = tuple(str(scope) for scope in scopes)
         if scope_key not in flip_cache:
             datasets = [matrices_by_scope[s][0] for s in scope_key]
-            flip_cache[scope_key] = dsum.draw_matched_flips(
+            flip_cache[scope_key] = stats.draw_matched_flips(
                 datasets, n_shuffles=n_shuffles, seed=seed
             )
         sliced = {}
@@ -49,42 +58,19 @@ def summarize_slices(
                 sliced[scope] = (scores.isel(analysis=selected.index.to_numpy()), selected)
         if not sliced:
             continue
-        chance = dsum.summarize_chance(
-            sliced, required_scopes=list(sliced), matched_flips=flip_cache[scope_key], **chance_kw
-        )
-        chance.pop("n_analyses_total", None)
+        chance = stats.summarize_chance(sliced, matched_flips=flip_cache[scope_key], **chance_kw)
         best_scope = chance.get("best_scope", chance["scope"])
         rows.append({**chance, "best_scope": best_scope, "group_id": group_id, **tag})
     return rows
 
 
 def summarize_sfs10_selections(
-    fits_df: pd.DataFrame,
-    results_root: str | Path,
+    all_picked: pd.DataFrame,
+    n_folds: int,
     *,
-    group: Mapping[str, Any],
-    config: Mapping[str, Any],
+    group_id: str,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Read SFS-10 fold picks via ``coco_pipe.decoding.read_sweep`` and return fold pick rates."""
-    sub_fits = fits_df.query(
-        "matched and kind == 'descriptors' and representation == 'recording' "
-        "and status == 'success' and analysis_mode == 'flat' and selection_mode == 'sfs' "
-        f"and cohort == {str(group['cohort'])!r} and target == {str(group['target'])!r}"
-    )
-    sub_fits = sub_fits[sub_fits["scope"].isin(config["scopes"])]
-    sweeps: dict[Path, Any] = {}
-    root, fold_frames, n_folds = Path(results_root).expanduser(), [], 0
-    for fit_idx, (_, fit_row) in enumerate(sub_fits.iterrows()):
-        variant, _, cohort_name, run_name, raw_fit = str(fit_row["fit"]).split("__", 4)
-        run_dir = root / str(config["variants"][variant]) / f"{cohort_name}_matched" / run_name
-        if run_dir not in sweeps:
-            sweeps[run_dir] = read_sweep(run_dir)
-        selected = sweeps[run_dir].result(raw_fit).get_selected_features(str(fit_row["model"]))
-        n_folds += int(selected["Fold"].nunique())
-        picked = selected.loc[selected["Selected"].astype(bool), ["Fold", "FeatureName"]]
-        fold_frames.append(picked.assign(fit_idx=fit_idx))
-
-    all_picked = pd.concat(fold_frames, ignore_index=True)
+    """Compute feature-type and electrode fold pick rates from preloaded SFS-10 fold picks."""
     names = all_picked["FeatureName"].astype(str).unique()
     parsed = pd.DataFrame(
         [cpn.parse_descriptor_feature_column(c, cpn.KNOWN_FAMILY_TOKENS) for c in names],
@@ -92,7 +78,6 @@ def summarize_sfs10_selections(
     )
     parsed["feature"] = parsed["feature"].map(cpn.descriptor_identity)
     all_picked = all_picked.join(parsed[["feature", "sensor"]], on="FeatureName")
-    group_id = str(group["group_id"])
     frames = []
     for col in ("feature", "sensor"):
         dedup = all_picked.dropna(subset=[col]).drop_duplicates(["fit_idx", "Fold", col])
@@ -129,8 +114,8 @@ def compute_split_half_spearman_rho(
         first_aucs, second_aucs = [], []
         for arr, y, cids, _ in prepared:
             in_first = np.isin(cids, first_ids)
-            first_aucs.append(dsum.ranked_auc(arr[:, in_first], y[in_first]))
-            second_aucs.append(dsum.ranked_auc(arr[:, ~in_first], y[~in_first]))
+            first_aucs.append(ranked_auc(arr[:, in_first], y[in_first]))
+            second_aucs.append(ranked_auc(arr[:, ~in_first], y[~in_first]))
         scores_df = pd.DataFrame(
             {"first": np.concatenate(first_aucs), "second": np.concatenate(second_aucs)}
         )
@@ -146,14 +131,13 @@ def summarize_sensitivity(
     group: Mapping[str, Any],
     config: Mapping[str, Any],
     flip_cache: dict[tuple[str, ...], Any],
-    plain_names: Mapping[str, str],
 ) -> list[dict[str, Any]]:
     """Compute 1-45 vs 1-30 Hz and artefact-removal sensitivity rows for one cohort."""
     sens_cfg = config["sensitivity"]
     scope, group_id = str(sens_cfg["scope"]), str(group["group_id"])
     scores, meta = matrices_by_scope[scope]
     scores_arr, labels = scores.to_numpy(), np.asarray(scores.coords["y"], dtype=np.int8)
-    scored = meta.assign(auc=dsum.ranked_auc(scores_arr, labels))
+    scored = meta.assign(auc=ranked_auc(scores_arr, labels))
     slices = [
         (
             u,
@@ -186,17 +170,12 @@ def summarize_sensitivity(
         frame["auc_artefacts_removed"] - frame["auc_all_windows"]
     )
     frame["row_order"] = np.arange(len(frame), dtype=int)
-    frame["display_label"] = [
-        str(plain_names[u]) if m == "descriptor" else str(u)
-        for m, u in zip(frame["analysis_mode"], frame["unit_name"], strict=True)
-    ]
     return frame.to_dict("records")
 
 
 def build_panel_tables(
     tables: Mapping[str, pd.DataFrame],
     *,
-    catalog: pd.DataFrame,
     config: Mapping[str, Any],
 ) -> dict[str, pd.DataFrame]:
     """Build precomputed feature-panel, Spearman-rho, and electrode-panel tables."""
@@ -209,8 +188,6 @@ def build_panel_tables(
             for c in fp_cfg["consistent_cohorts"]
         )
     )
-    cat = catalog.assign(code_name=catalog["code_name"].astype(str)).set_index("code_name")
-    consistent = [code for code in cat.index if code in shared]
     ff = tables["sfs10_feature_freq"]
     pool = ff.loc[
         (ff["group_id"] == str(fp_cfg["extra_pick_group"])) & (~ff["unit_name"].isin(shared))
@@ -220,16 +197,14 @@ def build_panel_tables(
             int(fp_cfg["extra_pick_count"])
         )["unit_name"]
     )
-    selected = [*consistent, *(code for code in cat.index if code in top_extra)]
+    selected = [*sorted(shared), *sorted(top_extra)]
     sfs_ch = tables["flat_sfs10_chance"][["cohort", "target", "above_chance"]].rename(
         columns={"above_chance": "sfs10_above_chance"}
     )
     row_meta = pd.DataFrame(
         {
             "unit_name": selected,
-            "row_order": np.arange(len(selected), dtype=int),
-            "plain_name": cat.loc[selected, "plain_name"].astype(str).to_numpy(),
-            "subfamily_code": cat.loc[selected, "subfamily_code"].astype(str).to_numpy(),
+            "subfamily_code": [_descriptor_subfamily(code) for code in selected],
             "is_consistent": [code in shared for code in selected],
         }
     )
@@ -241,7 +216,7 @@ def build_panel_tables(
         .merge(desc, on=["group_id", "cohort", "target", "unit_name"], how="left")
         .merge(ff[feat_cols], on=["group_id", "unit_name"], how="left")
         .merge(sfs_ch, on=["cohort", "target"], how="left")
-        .sort_values(["group_id", "row_order"], kind="stable")
+        .sort_values(["group_id", "is_consistent", "unit_name"], ascending=[True, False, True])
         .reset_index(drop=True)
     )
 
@@ -276,9 +251,7 @@ def build_panel_tables(
 
 
 def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
-    group, fits_df, predictions_dir, results_root, config, catalog = task
-    desc_to_sub = dict(zip(catalog["code_name"].astype(str), catalog["subfamily_code"].astype(str)))
-    plain_names = dict(zip(catalog["code_name"].astype(str), catalog["plain_name"].astype(str)))
+    group, fits_df, predictions_dir, results_root, config = task
     group_id, parts = str(group["group_id"]), set(group["parts"])
     scopes, chance_cfg = [str(scope) for scope in config["scopes"]], config["chance"]
     cell_kw = {"cohort": group["cohort"], "target": group["target"], "kind": "descriptors"}
@@ -288,12 +261,10 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
             fits_df, predictions_dir, scope=scope, matched=True, **cell_kw
         )
         keep = raw_meta["coverage_frac"].to_numpy(float) >= float(chance_cfg["coverage_fraction"])
-        cleaned = dsum.drop_incomplete_pairs(
+        matrices[scope] = (
             raw_scores.isel(analysis=keep),
-            require_balanced_labels=bool(chance_cfg["require_balanced_labels"]),
-            max_dropped_pairs=int(chance_cfg["max_dropped_pairs"]),
+            raw_meta.loc[keep].reset_index(drop=True),
         )
-        matrices[scope] = (cleaned, raw_meta.loc[keep].reset_index(drop=True))
     flip_cache: dict[tuple[str, ...], Any] = {}
     outputs: dict[str, Any] = {}
 
@@ -338,8 +309,13 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
         subfamilies = config["equal_footing_subfamilies"]
         sub_to_set = {str(sf): str(name) for name, sfs in subfamilies.items() for sf in sfs}
         for _, meta in matrices.values():
-            # Descriptor rows leave subfamily NaN; map from catalog.
-            sub_col = meta["subfamily"].fillna(meta["unit_name"].map(desc_to_sub))
+            # Descriptor rows leave subfamily NaN; derive from coco-pipe's classifier.
+            desc_sub = (
+                meta["unit_name"]
+                .where(meta["analysis_mode"] == "descriptor")
+                .map(_descriptor_subfamily, na_action="ignore")
+            )
+            sub_col = meta["subfamily"].fillna(desc_sub)
             set_col = sub_col.map(sub_to_set).where(
                 meta["analysis_mode"].isin(("subfamily", "descriptor")), ""
             )
@@ -358,12 +334,15 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
             "analysis_mode == 'flat' and selection_mode == 'sfs' and representation == 'recording'"
         )
         outputs["flat_sfs10_chance"] = _summarize([({"slice": "flat_sfs10"}, sfs_q, scopes)])
-        outputs["sfs10_feature_freq"], outputs["sfs10_electrode_freq"] = summarize_sfs10_selections(
+        picked, n_folds = load_sfs10_fold_selections(
             fits_df, results_root, group=group, config=config
+        )
+        outputs["sfs10_feature_freq"], outputs["sfs10_electrode_freq"] = summarize_sfs10_selections(
+            picked, n_folds, group_id=group_id
         )
     if "sensitivity" in parts:
         outputs["sensitivity_summary"] = summarize_sensitivity(
-            matrices, group=group, config=config, flip_cache=flip_cache, plain_names=plain_names
+            matrices, group=group, config=config, flip_cache=flip_cache
         )
     if "split_half" in parts:
         outputs["split_half"] = compute_split_half_spearman_rho(matrices, config=config)
@@ -380,17 +359,10 @@ def build_attribution_outputs(
     n_jobs: int = 1,
 ) -> dict[str, Path]:
     """Compute and write all zero-ID attribution parquets and split-half JSON."""
-    resolved = Path(config_path).expanduser().resolve()
-    config, base_dir = load_yaml_config(resolved), resolved.parent
-    catalog = dc.build_descriptor_catalog(
-        (base_dir / config["descriptors_yaml"]).resolve(),
-        catalog_cfg=load_yaml_config((base_dir / config["descriptor_catalog_table"]).resolve()),
-        labels=load_yaml_config((base_dir / config["labels"]).resolve()),
-    )
+    config = load_yaml_config(Path(config_path).expanduser().resolve())
     fits_df = read_table(Path(fits_parquet).expanduser(), drop_all_empty=False)
     tasks = [
-        (g, fits_df, Path(predictions_dir), Path(results_root), config, catalog)
-        for g in config["groups"]
+        (g, fits_df, Path(predictions_dir), Path(results_root), config) for g in config["groups"]
     ]
     results = run_task_batch(tasks, _run_group, max_workers=resolve_n_jobs(int(n_jobs)))
     names = (
@@ -402,7 +374,7 @@ def build_attribution_outputs(
         tables[freq_name] = pd.concat(
             [res[freq_name] for res in results if freq_name in res], ignore_index=True
         )
-    tables.update(build_panel_tables(tables, catalog=catalog, config=config))
+    tables.update(build_panel_tables(tables, config=config))
     out_dir = Path(output_dir).expanduser().resolve()
     written = {n: write_table(df, out_dir / f"{n}.parquet") for n, df in tables.items()}
     split_half = next(res["split_half"] for res in results if "split_half" in res)

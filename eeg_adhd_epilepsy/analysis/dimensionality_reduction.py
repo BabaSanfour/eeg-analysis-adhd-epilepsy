@@ -25,6 +25,7 @@ from coco_pipe.dim_reduction import (
 )
 from coco_pipe.io import (
     DataContainer,
+    SklearnWrapper,
     fingerprint_container,
     iter_analysis_units,
     read_json,
@@ -32,11 +33,11 @@ from coco_pipe.io import (
 )
 from coco_pipe.utils import resolve_n_jobs, slug, stable_hash
 from joblib import Parallel, delayed, parallel_backend
+from sklearn.decomposition import PCA
 from threadpoolctl import threadpool_info
 
 from eeg_adhd_epilepsy.analysis.dataset import (
     build_dataset,
-    cap_windows_per_child,
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.common import (
@@ -51,7 +52,6 @@ from eeg_adhd_epilepsy.analysis.utils.dim_reduction import (
     build_output_root,
     build_run_config_payload,
     group_fit_requests,
-    leading_components,
     scale_features,
     validate_inputs,
 )
@@ -102,8 +102,10 @@ def _collect_scope_fit_requests(
             families,
             args.qc,
         )
-        unit_container = cap_windows_per_child(
-            unit_container, getattr(args, "max_windows_per_child", None), args.subject_col
+        unit_container = unit_container.subsample(
+            getattr(args, "max_windows_per_child", None),
+            by=(args.subject_col, "condition"),
+            random_state=0,
         )
         if unit_container.dims != ("obs", "feature"):
             raise ValueError(
@@ -149,7 +151,10 @@ def _collect_scope_fit_requests(
             container, signature = unit_container, container_signature
             if n_pcs is not None:
                 if n_pcs not in reduced:
-                    pcs = leading_components(unit_container, n_pcs)
+                    n_comp = min(int(n_pcs), *np.asarray(unit_container.X).shape)
+                    pcs = SklearnWrapper(PCA(n_components=n_comp, random_state=42)).fit_transform(
+                        unit_container
+                    )
                     reduced[n_pcs] = (pcs, fingerprint_container(pcs))
                 container, signature = reduced[n_pcs]
             requests.append(
@@ -253,17 +258,6 @@ def _update_runs_bulk(
         key=lambda record: tuple(str(record.get(field, "")) for field in sort_fields),
     )
     write_json(path, merged, indent=2)
-
-
-def _fit_progress_label(record: dict[str, Any]) -> str:
-    """Return a compact fit label for worker-completion logging."""
-    return (
-        "/".join(
-            str(record.get(field, ""))
-            for field in ("condition", "analysis_mode", "unit_name", "reducer")
-        )
-        + f"/n{record.get('n_components', '')}"
-    )
 
 
 def execute_analysis_mode(
@@ -432,11 +426,16 @@ def execute_analysis_mode(
                 ):
                     for record in group_fits:
                         completed_fits += 1
+                        fit_parts = "/".join(
+                            str(record.get(field, ""))
+                            for field in ("condition", "analysis_mode", "unit_name", "reducer")
+                        )
                         logger.info(
-                            "Completed fit %d/%d: %s [%s]",
+                            "Completed fit %d/%d: %s/n%s [%s]",
                             completed_fits,
                             len(fit_requests),
-                            _fit_progress_label(record),
+                            fit_parts,
+                            record.get("n_components", ""),
                             record.get("status", "unknown"),
                         )
                     fit_runs.extend(group_fits)

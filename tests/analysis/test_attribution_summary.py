@@ -11,7 +11,9 @@ import pytest
 import xarray as xr
 
 from eeg_adhd_epilepsy.analysis import attribution_summary as asum
-from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
+from eeg_adhd_epilepsy.analysis.utils import stats
+from eeg_adhd_epilepsy.io.decoding import load_sfs10_fold_selections
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 _CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs/analyses/decoding/attribution.yaml"
@@ -33,7 +35,7 @@ def _matrix(scope: str, scores: list[np.ndarray], pairs: np.ndarray):
     coords = {
         "y": ("child", y),
         "child_id": ("child", np.arange(len(pairs))),
-        dsum.MATCH_PAIR_COL: ("child", pairs),
+        MATCH_PAIR_COL: (("analysis", "child"), np.tile(pairs, (len(scores), 1))),
     }
     return xr.DataArray(np.vstack(scores).astype(float), coords, ("analysis", "child")), meta
 
@@ -51,7 +53,7 @@ def test_shared_swaps_and_split_half_disjointness(monkeypatch):
         "EC_baseline": _matrix("EC_baseline", scores, pairs),
         "EO_baseline": _matrix("EO_baseline", scores, pairs_eo),
     }
-    whole_flips = dsum.draw_matched_flips([m[0] for m in matrices.values()], n_shuffles=10)
+    whole_flips = stats.draw_matched_flips([m[0] for m in matrices.values()], n_shuffles=10)
     slices = [
         ({"unit_name": "rel_beta"}, "unit_name == 'rel_beta'", config["scopes"]),
         ({"unit_name": "missing"}, "unit_name == 'missing'", config["scopes"]),
@@ -61,15 +63,13 @@ def test_shared_swaps_and_split_half_disjointness(monkeypatch):
     assert [row["unit_name"] for row in summary] == ["rel_beta", "single_scope"]
     assert summary[1]["best_scope"] == "EC_baseline"
     sliced = {s: (matrices[s][0].isel(analysis=[0]), matrices[s][1].iloc[[0]]) for s in matrices}
-    ref = dsum.summarize_chance(
-        sliced, required_scopes=config["scopes"], matched_flips=whole_flips, **config["chance"]
-    )
+    ref = stats.summarize_chance(sliced, matched_flips=whole_flips, **config["chance"])
     assert np.isclose(summary[0]["highest_auc"], ref["highest_auc"])
     assert np.isclose(summary[0]["chance_p95"], ref["chance_p95"])
 
-    seen, orig_auc = [], dsum.ranked_auc
+    seen, orig_auc = [], asum.ranked_auc
     monkeypatch.setattr(
-        dsum, "ranked_auc", lambda s, y: (seen.append(set(s[np.isfinite(s)])), orig_auc(s, y))[1]
+        asum, "ranked_auc", lambda s, y: (seen.append(set(s[np.isfinite(s)])), orig_auc(s, y))[1]
     )
     split_half = asum.compute_split_half_spearman_rho(matrices, config=config)
     assert set(split_half) == {"n_splits", "rho_median", "rho_p05", "rho_p95"}
@@ -101,7 +101,8 @@ def test_sfs10_pick_rates(tmp_path):
     )
     group = {"group_id": "g1", "cohort": "c1", "target": "t1"}
     cfg = {"variants": {"base": "decoding_base"}, "scopes": ["EC_baseline"]}
-    feat_df, elec_df = asum.summarize_sfs10_selections(fits_df, tmp_path, group=group, config=cfg)
+    picked, n_folds = load_sfs10_fold_selections(fits_df, tmp_path, group=group, config=cfg)
+    feat_df, elec_df = asum.summarize_sfs10_selections(picked, n_folds, group_id=group["group_id"])
     feat_got = dict(zip(feat_df["unit_name"], feat_df["fold_presence_pct"], strict=True))
     elec_got = dict(zip(elec_df["unit_name"], elec_df["fold_presence_pct"], strict=True))
     assert feat_got == {"abs_beta": 50.0, "lziv_complexity": 50.0, "rel_beta": 100.0}
@@ -110,17 +111,22 @@ def test_sfs10_pick_rates(tmp_path):
 
 @pytest.mark.unit
 def test_build_panel_tables():
-    codes, sfs = ["f_c", "f_e1", "f_e2", "f_dec"], ["rel", "fit_quality", "entropy", "ratio"]
+    codes = ["rel_beta", "r_squared", "sample_entropy", "agg_ratio_theta_beta"]
     uc = "group_id cohort target scope analysis_mode unit_name highest_auc above_chance".split()
     fc, sc = ["group_id", "unit_name", "fold_presence_pct"], ["cohort", "target", "above_chance"]
     rows = [
-        (g, c, "t1", "best", "descriptor", u, a, u == "f_c")
+        (g, c, "t1", "best", "descriptor", u, a, u == "rel_beta")
         for g, c, xs in (("all", "c1", (0.8, 0.6, 0.7, 0.5)), ("other", "c2", (0.7, 0.5, 0.6, 0.8)))
         for u, a in zip(codes, xs, strict=True)
     ]
     s = ("all", "c1", "t1", "best", "sensor")
     rows += [(*s, "Fp1", 0.61, True), (*s, "T6", 0.74, True)]
-    ff = [("all", "f_e2", 60), ("all", "f_e1", 40), ("all", "f_dec", 10), ("other", "f_dec", 99)]
+    ff = [
+        ("all", "sample_entropy", 60),
+        ("all", "r_squared", 40),
+        ("all", "agg_ratio_theta_beta", 10),
+        ("other", "agg_ratio_theta_beta", 99),
+    ]
     ef, sf = [("all", "Fp1", 80), ("all", "T6", 20)], [("c1", "t1", True), ("c2", "t1", False)]
     by_sc = [("all", "c1", "t1", "EC_baseline", "sensor", "Fp1", 0.65, True)]
     tbls = {
@@ -130,11 +136,10 @@ def test_build_panel_tables():
         "sfs10_electrode_freq": pd.DataFrame(ef, columns=fc),
         "flat_sfs10_chance": pd.DataFrame(sf, columns=sc),
     }
-    cat = pd.DataFrame({"code_name": codes, "plain_name": codes, "subfamily_code": sfs})
     cfg = {"consistent_cohorts": ["c1", "c2"], "extra_pick_group": "all", "extra_pick_count": 2}
-    out = asum.build_panel_tables(tbls, catalog=cat, config={"feature_panel": cfg})
-    fp = out["feature_panel_summary"].query("group_id == 'all'").sort_values("row_order")
-    assert fp["unit_name"].tolist() == ["f_c", "f_e1", "f_e2"]
+    out = asum.build_panel_tables(tbls, config={"feature_panel": cfg})
+    fp = out["feature_panel_summary"].query("group_id == 'all'")
+    assert fp["unit_name"].tolist() == ["rel_beta", "r_squared", "sample_entropy"]
     assert fp["is_consistent"].tolist() == [True, False, False]
     assert fp["subfamily_code"].tolist() == ["rel", "fit_quality", "entropy"]
     rho = out["descriptor_spearman_rho"].set_index(["group_1", "group_2"])["spearman_rho"]

@@ -115,17 +115,17 @@ def _draw_covariates(
     y_key = float(panel_cfg.get("cov_key_y", 0.88))
     y_rows = tuple(float(v) for v in panel_cfg.get("cov_row_ys", (0.51, 0.16)))
     bar_h = float(panel_cfg.get("cov_bar_height", 0.27))
-    for y_v, lbl in zip(y_rows, ("ADHD", "Non-ADHD"), strict=True):
+    row_labels = [str(v) for v in panel_cfg["row_labels"]]
+    for y_v, lbl in zip(y_rows, row_labels, strict=True):
         ax.text(0.0, y_v, lbl, color=INK, **_LEFT)
-    x_s0 = max(0.155, (max(_text_pt("ADHD"), _text_pt("Non-ADHD")) + 4.5) / w_pt)
-    sex_items = [("Girls", COL_SLATE), ("Boys", COL_PALE_SLATE)]
-    age_items = [
-        ("5\u20138", COL_PALE_GREY),
-        ("9\u201312", COL_LIGHT_GREY),
-        ("13\u201318", COL_CHARCOAL),
-    ]
-    _draw_inline_key(ax, (x_s0, 0.492, y_key), "Sex", sex_items, (w_pt, h_pt))
-    _draw_inline_key(ax, (0.525, 1.0, y_key), "Age (yr)", age_items, (w_pt, h_pt))
+    x_s0 = max(0.155, (max(_text_pt(lbl) for lbl in row_labels) + 4.5) / w_pt)
+    sex_cfg, age_cfg = panel_cfg["sex_key"], panel_cfg["age_key"]
+    sex_items = list(zip(map(str, sex_cfg["items"]), (COL_SLATE, COL_PALE_SLATE), strict=True))
+    age_items = list(
+        zip(map(str, age_cfg["items"]), (COL_PALE_GREY, COL_LIGHT_GREY, COL_CHARCOAL), strict=True)
+    )
+    _draw_inline_key(ax, (x_s0, 0.492, y_key), str(sex_cfg["header"]), sex_items, (w_pt, h_pt))
+    _draw_inline_key(ax, (0.525, 1.0, y_key), str(age_cfg["header"]), age_items, (w_pt, h_pt))
     for y_v, cov in zip(y_rows, (cohort["adhd"], cohort["non_adhd"]), strict=True):
         sex_segs = [
             (int(cov["n_female"]), COL_SLATE, SURFACE),
@@ -141,14 +141,18 @@ def _draw_covariates(
 
 
 def _draw_upset_top(
-    ax_tl: Axes, ax_b: Axes, bars: Sequence[tuple[bool, bool, int, list[int]]], x_base: float
+    ax_tl: Axes,
+    ax_b: Axes,
+    bars: Sequence[tuple[bool, bool, int, list[int]]],
+    x_base: float,
+    upset_labels: Mapping[str, str],
 ) -> tuple[float, float]:
     ax_tl.axis("off")
     ax_tl.set(xlim=(0.0, 1.0), ylim=(0.0, 1.0))
     swatches = (
-        (0.82, COL_ADHD, "none", 0.0, None, "ADHD", INK),
-        (0.58, COL_GREY, "none", 0.0, None, "Non-ADHD", INK),
-        (0.32, COL_GREY, COL_CHARCOAL, 0.55, "///", "Drug-resistant", INK_SEC),
+        (0.82, COL_ADHD, "none", 0.0, None, str(upset_labels["adhd"]), INK),
+        (0.58, COL_GREY, "none", 0.0, None, str(upset_labels["non_adhd"]), INK),
+        (0.32, COL_GREY, COL_CHARCOAL, 0.55, "///", str(upset_labels["drug_resistant"]), INK_SEC),
     )
     for y_sw, fc, ec, lw, ht, lbl, tc in swatches:
         rect = mpatches.Rectangle(
@@ -156,7 +160,7 @@ def _draw_upset_top(
         )
         ax_tl.add_patch(rect)
         ax_tl.text(0.10, y_sw + 0.070, lbl, color=tc, **_LEFT)
-    ax_tl.text(x_base, 0.01, "Total", color=INK_SEC, ha="right", va="bottom")
+    ax_tl.text(x_base, 0.01, str(upset_labels["total"]), color=INK_SEC, ha="right", va="bottom")
 
     xlim, max_b = (-0.65, len(bars) - 0.30), max((c for _, _, c, _ in bars), default=1)
     for idx, (is_oth, is_adhd, cnt, _) in enumerate(bars):
@@ -173,7 +177,9 @@ def _draw_upset_top(
     ax_b.set_yticklabels([str(t) for t in yticks], color=INK_SEC)
     ax_b.spines["left"].set_bounds(0, yticks[-1])
     ax_b.tick_params(axis="y", pad=1.8, colors=INK_SEC)
-    ax_b.set_ylabel("Children", fontsize=font_pt("base"), color=INK_SEC, labelpad=1.5)
+    ax_b.set_ylabel(
+        str(upset_labels["ylabel"]), fontsize=font_pt("base"), color=INK_SEC, labelpad=1.5
+    )
     return xlim
 
 
@@ -243,6 +249,7 @@ def _draw_upset_matrix(
     bars: Sequence[tuple[bool, bool, int, list[int]]],
     xlim: tuple[float, float],
     dividers: Sequence[float],
+    other_label: str,
 ) -> None:
     n_rows = len(set_defs)
     ax_m.axis("off")
@@ -266,7 +273,7 @@ def _draw_upset_matrix(
             ax_m.text(
                 c_i + 0.24,
                 n_rows - 0.38,
-                "Other",
+                other_label,
                 color=COL_SLATE,
                 ha="right",
                 va="top",
@@ -353,11 +360,22 @@ def draw_cohort_panel(
     )
     x_base = float(panel_cfg.get("upset_x_base", 0.375))
     bar_max = float(panel_cfg.get("upset_bar_max", 0.215))
-    xlim = _draw_upset_top(fig.add_subplot(gs_u[0, 0]), fig.add_subplot(gs_u[0, 1]), bars, x_base)
+    upset_labels = panel_cfg["upset_labels"]
+    xlim = _draw_upset_top(
+        fig.add_subplot(gs_u[0, 0]), fig.add_subplot(gs_u[0, 1]), bars, x_base, upset_labels
+    )
     ax_s, ax_m = fig.add_subplot(gs_u[1, 0]), fig.add_subplot(gs_u[1, 1])
     epi_split = (
         int(cohort["all"]["n_asm_resistant"]),
         int(cohort["all"]["n_epilepsy_not_resistant"]),
     )
     _draw_upset_sets(ax_s, fig, set_defs, set_totals, epi_split, x_base, bar_max=bar_max)
-    _draw_upset_matrix(ax_s, ax_m, set_defs, bars, xlim, panel_cfg.get("dividers", [1.5, 3.5]))
+    _draw_upset_matrix(
+        ax_s,
+        ax_m,
+        set_defs,
+        bars,
+        xlim,
+        panel_cfg.get("dividers", [1.5, 3.5]),
+        str(upset_labels["other"]),
+    )

@@ -17,9 +17,9 @@ from eeg_adhd_epilepsy.analysis.medication_contrast import (
     covariate_block,
     extract_normalisation_table,
     extract_transfer_table,
-    load_medication_contrast_grid,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_medication_contrast_plan
+from eeg_adhd_epilepsy.io.decoding import load_medication_contrast_grid
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 CONFIG = "configs/analyses/decoding/medication_contrast.yaml"

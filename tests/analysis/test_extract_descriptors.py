@@ -12,7 +12,6 @@ from coco_pipe.descriptors import build_descriptor_tables, feature_columns_of
 from coco_pipe.io import DataContainer, NoDataError
 
 from eeg_adhd_epilepsy.analysis import extract_descriptors, merge_descriptors
-from eeg_adhd_epilepsy.utils.artifacts import write_text_atomic
 
 
 def _demo_container() -> DataContainer:
@@ -957,41 +956,6 @@ def test_apply_mad_rejection_delegates_and_logs_drop():
     assert clean.X.shape[0] == 5
     assert clean_metadata["obs_id"].tolist() == [f"obs-{index}" for index in range(5)]
     assert clean.meta["failures"][0]["exception_type"] == "MADOutlierError"
-
-
-def test_write_text_atomic_is_concurrency_safe(tmp_path: Path) -> None:
-    """Many tasks writing the same shared file must not race on a shared temp.
-
-    Reproduces the Slurm-array startup contention on ``dataset_description.json``
-    / ``config_used.yaml``: with a shared ``.tmp`` name this raised
-    ``FileNotFoundError`` on rename; with a process-unique temp + ``os.replace``
-    it is safe and leaves the destination fully written.
-    """
-    import threading
-
-    target = tmp_path / "dataset_description.json"
-    text = json.dumps({"Name": "Signal Features", "pad": "x" * 5000}) + "\n"
-    errors: list[BaseException] = []
-    barrier = threading.Barrier(16)
-
-    def worker() -> None:
-        try:
-            barrier.wait()
-            for _ in range(25):
-                write_text_atomic(target, text)
-        except BaseException as exc:  # noqa: BLE001 - record any race failure
-            errors.append(exc)
-
-    threads = [threading.Thread(target=worker) for _ in range(16)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-
-    assert not errors, errors[0]
-    assert target.read_text(encoding="utf-8") == text
-    # No orphaned temp files left behind by the atomic writer.
-    assert not list(tmp_path.glob(".dataset_description.json.*.tmp"))
 
 
 def test_apply_mad_rejection_per_family_tags_failures():

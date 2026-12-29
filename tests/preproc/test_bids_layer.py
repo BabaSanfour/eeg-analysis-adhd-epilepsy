@@ -11,8 +11,8 @@ import mne
 import pandas as pd
 from mne_bids import BIDSPath, write_raw_bids
 
-from eeg_adhd_epilepsy.analysis.dataset import build_container
 from eeg_adhd_epilepsy.io import bids as bids_io
+from eeg_adhd_epilepsy.io.datasets import build_container
 from eeg_adhd_epilepsy.metadata import schema
 from eeg_adhd_epilepsy.preproc import to_bids
 

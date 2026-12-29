@@ -53,6 +53,13 @@ _NON_SCIENTIFIC_HASH_KEYS = frozenset(
 )
 
 
+def primary_success_mask(frame: pd.DataFrame) -> pd.Series:
+    """Boolean mask selecting successful primary rows in a sweep result frame."""
+    if not {"status", "primary"}.issubset(frame.columns):
+        return pd.Series(False, index=frame.index)
+    return (frame["status"] == "success") & frame["primary"].fillna(False).astype(bool)
+
+
 def scientific_config(config: Mapping[str, Any]) -> dict[str, Any]:
     """Drop orchestration-only keys so run identity ignores them.
 
@@ -369,18 +376,6 @@ def load_condition_scope(
     return selected, meta, (np.asarray(y) == 1).astype(int)
 
 
-def saved_result(sweep: Any, fit: str) -> tuple[Any, str]:
-    """A fit of a run's :class:`~coco_pipe.decoding.Sweep`, or ``None`` and why: no record,
-    or its last run failed (a model that raised inside the fit makes a failed record)."""
-    rows = sweep.results[sweep.results["fit"] == fit]
-    failed = rows[rows["status"] != "success"]
-    if not failed.empty:
-        return None, str(failed["reason"].iloc[0])
-    if rows.empty:
-        return None, "no successful run"
-    return sweep.result(fit), ""
-
-
 def oof_predictions(result: Any) -> pd.DataFrame:
     """Out-of-fold predictions of a decoding result; a failed fit raises its error."""
     errors = [r["error"] for r in result.raw.values() if "error" in r]
@@ -664,11 +659,26 @@ def build_loader_args(
     )
 
 
+def analysis_key(row: Mapping[str, Any] | pd.Series) -> str:
+    """Canonical pipe-delimited analysis identifier for a summary row."""
+    cols = (
+        "variant",
+        "representation",
+        "analysis_mode",
+        "unit_name",
+        "selection_mode",
+        "reduction_mode",
+        "model",
+    )
+    return "|".join(str(row[c]) if (c in row and pd.notna(row[c])) else "" for c in cols)
+
+
 __all__ = [
     "ChildLevelPlan",
     "ClassicalPlan",
     "DescriptorEffectsPlan",
     "MedicationContrastPlan",
+    "analysis_key",
     "build_child_level_plan",
     "build_classical_plan",
     "build_descriptor_effects_plan",
@@ -678,7 +688,6 @@ __all__ = [
     "linear_experiment_config",
     "load_condition_scope",
     "oof_predictions",
-    "saved_result",
     "foundation_provenance",
     "prepare_decoding_scope",
     "resolve_decoding_paths",

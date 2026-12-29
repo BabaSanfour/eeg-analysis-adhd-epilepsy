@@ -23,7 +23,7 @@ import pandas as pd
 from coco_pipe.descriptors import merge_descriptor_tables, save_descriptor_table
 from coco_pipe.io import DataContainer, write_json
 
-from eeg_adhd_epilepsy.analysis.utils.descriptor_shards import (
+from eeg_adhd_epilepsy.io.descriptor_shards import (
     EPOCH_TABLE,
     SHARD_FILES,
     descriptor_dataset_description,

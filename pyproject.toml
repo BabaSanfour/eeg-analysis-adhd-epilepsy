@@ -28,7 +28,7 @@ dependencies = [
   "filelock>=3.20.4",
   "pybv>=0.7.3",
   "bids-validator-deno",
-  # coco-pipe pinned to main 27ea95c5 (includes #94 Sweep.unit_predictions and collect_comparison_runs columns).
+  # coco-pipe pinned to main 04e2b295 (includes #96 balance pair_coord, #97 unit_predictions, ranked_auc, and #99 write_table).
   "coco-pipe[decoding,descriptors,foundation,mil]",
   "mne-denoise @ git+https://github.com/mne-tools/mne-denoise.git@main",
   "torch",
@@ -59,7 +59,7 @@ eeg-to-bids = "eeg_adhd_epilepsy.preproc.to_bids:main"
 eeg-preprocess = "eeg_adhd_epilepsy.preproc.base:main"
 eeg-save-epochs = "eeg_adhd_epilepsy.preproc.epochs:main"
 eeg-descriptors = "eeg_adhd_epilepsy.analysis.extract_descriptors:main"
-eeg-verify-descriptors = "eeg_adhd_epilepsy.analysis.verify_descriptors:main"
+eeg-verify-descriptors = "eeg_adhd_epilepsy.qc.verify_descriptors:main"
 eeg-merge-descriptors = "eeg_adhd_epilepsy.analysis.merge_descriptors:main"
 eeg-foundation-embeddings = "eeg_adhd_epilepsy.analysis.extract_foundation_embeddings:main"
 # Analysis consumers (cohort + analysis config).
@@ -68,7 +68,7 @@ eeg-classical-decode = "eeg_adhd_epilepsy.analysis.classical_decoding:main"
 eeg-foundation-decode = "eeg_adhd_epilepsy.analysis.foundation_decoding:main"
 eeg-align-subject-embeddings = "eeg_adhd_epilepsy.analysis.align_subject_embeddings:main"
 eeg-cohort-summary = "eeg_adhd_epilepsy.analysis.cohort_summary:cli"
-eeg-decoding-extract = "eeg_adhd_epilepsy.analysis.decoding_extract:cli"
+eeg-decoding-extract = "eeg_adhd_epilepsy.io.decoding_extract:cli"
 eeg-decoding-summary = "eeg_adhd_epilepsy.analysis.decoding_summary:cli"
 eeg-attribution-summary = "eeg_adhd_epilepsy.analysis.attribution_summary:cli"
 eeg-decoding-figure = "eeg_adhd_epilepsy.reports.decoding_figure:cli"
@@ -162,4 +162,4 @@ explicit = true
 
 [tool.uv.sources]
 scikit-learn = { index = "scientific-python-nightly" }
-coco-pipe = { git = "https://github.com/BabaSanfour/coco-pipe.git", rev = "27ea95c5206f211c6fd6c9ba00db0b6da9f30513" }
+coco-pipe = { git = "https://github.com/BabaSanfour/coco-pipe.git", rev = "04e2b29512aa961b6d1313ad05c9fa610164ae9e" }

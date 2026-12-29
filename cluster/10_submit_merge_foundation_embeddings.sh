@@ -36,7 +36,7 @@ dra_activate
 dra_pin_threads "${SLURM_CPUS_PER_TASK:-1}"
 read -r -a views <<< "${VIEWS:-}"
 
-python -m eeg_adhd_epilepsy.analysis.merge_foundation_embeddings \
+python -m eeg_adhd_epilepsy.io.merge_foundation_embeddings \
     --config "$FOUNDATION_CONFIG" \
     --bids_root "$BIDS_ROOT" \
     --source_root "$EMBEDDING_SCRATCH_ROOT" \

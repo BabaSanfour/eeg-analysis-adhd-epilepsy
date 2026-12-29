@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from coco_pipe.descriptors import save_descriptor_table
+from coco_pipe.io import write_table
 
 from eeg_adhd_epilepsy.analysis import cohort_summary as cs
 from eeg_adhd_epilepsy.reports.decoding_figure import main as figure_cli_main
@@ -16,7 +17,6 @@ from eeg_adhd_epilepsy.reports.decoding_tables import (
     build_descriptor_catalog_table,
 )
 from eeg_adhd_epilepsy.reports.decoding_tables import main as table_cli_main
-from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
@@ -77,7 +77,7 @@ def test_usable_subjects_cohort_qc_and_catalog_table(tmp_path, request):
             "combined_diagnosis": ["ADHD" if a else "Control" for a in adhd],
         }
     )
-    p_tsv = write_table(bids, tmp_path / "p.tsv")
+    bids.to_csv(p_tsv := tmp_path / "p.tsv", sep="\t", index=False)
 
     ec_s, eo_s = cs.usable_subjects_from_features(
         [fp], participants_tsv=p_tsv, classical_config=cls_cfg, cohort_configs=coh_cfgs

@@ -10,8 +10,8 @@ from coco_pipe.diagnostics import crossed_ss_fractions
 from coco_pipe.io import DataContainer
 
 from eeg_adhd_epilepsy.analysis import extract_foundation_embeddings as efe
-from eeg_adhd_epilepsy.analysis import merge_foundation_embeddings as mfe
 from eeg_adhd_epilepsy.analysis import variance_diagnostics as vd
+from eeg_adhd_epilepsy.io import merge_foundation_embeddings as mfe
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root
 from tests.analysis.test_extract_foundation_embeddings import _config
 
@@ -80,8 +80,7 @@ def test_cross_fitted_leace_erases_each_subject_with_directions_learned_without_
     assert shift == pytest.approx(3.0, abs=0.3)
 
 
-def test_write_variance_diagnostics_replaces_each_incoming_assessment(tmp_path):
-    root = tmp_path / "diag"
+def test_merge_variance_diagnostics_replaces_each_incoming_assessment():
     common = {
         "cohort_name": "main_cohort",
         "population": "clinical_task_subset",
@@ -90,30 +89,19 @@ def test_write_variance_diagnostics_replaces_each_incoming_assessment(tmp_path):
         "target_col": "diagnosis",
         "metric": "between_subject_eta2",
     }
-    vd.write_variance_diagnostics(
-        [{"transform": "none", "value": 0.4, **common}],
-        root,
-    )
+    merged = vd.merge_variance_diagnostics([{"transform": "none", "value": 0.4, **common}])
     # An alignment run adds "leace" without clobbering the standalone "none" row.
-    vd.write_variance_diagnostics(
-        [{"transform": "leace", "value": 0.1, **common}],
-        root,
-    )
-    merged = pd.read_csv(root / "variance_diagnostics.csv")
+    merged = vd.merge_variance_diagnostics([{"transform": "leace", "value": 0.1, **common}], merged)
     assert set(merged["transform"]) == {"none", "leace"}
 
     # Re-running the standalone "none" replaces only its own rows.
-    vd.write_variance_diagnostics(
-        [{"transform": "none", "value": 0.9, **common}],
-        root,
-    )
-    merged = pd.read_csv(root / "variance_diagnostics.csv")
+    merged = vd.merge_variance_diagnostics([{"transform": "none", "value": 0.9, **common}], merged)
     assert set(merged["transform"]) == {"none", "leace"}
     none_value = merged.loc[merged["transform"] == "none", "value"].iloc[0]
     assert none_value == 0.9
 
     # The same transform/eval from another cohort remains an independent cell.
-    vd.write_variance_diagnostics(
+    merged = vd.merge_variance_diagnostics(
         [
             {
                 "transform": "none",
@@ -127,9 +115,8 @@ def test_write_variance_diagnostics_replaces_each_incoming_assessment(tmp_path):
                 },
             }
         ],
-        root,
+        merged,
     )
-    merged = pd.read_csv(root / "variance_diagnostics.csv")
     assert len(merged[merged["transform"] == "none"]) == 2
 
 

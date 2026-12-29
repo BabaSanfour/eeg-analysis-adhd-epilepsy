@@ -1,6 +1,8 @@
 # Configuration for Supplementary Figure S5: subgroup feature types and pairwise Spearman rho.
 paths:
   labels: "decoding_labels.yaml"
+  descriptors_yaml: "../descriptors.yaml"
+  descriptor_catalog_table: "descriptor_catalog_table.yaml"
   feature_panel_summary: "derived/attribution/feature_panel_summary.parquet"
   descriptor_spearman_rho: "derived/attribution/descriptor_spearman_rho.parquet"
 

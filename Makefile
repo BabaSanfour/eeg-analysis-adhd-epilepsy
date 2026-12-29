@@ -104,7 +104,7 @@ merge-embeddings: ## Per-recording embedding files -> one file per label and vie
 	$(if $(BIDS_ROOT),,$(error Set BIDS_ROOT to the BIDS dataset))
 	$(if $(SOURCE_EMBEDDING_ROOT),,$(error Set SOURCE_EMBEDDING_ROOT to the folder of the per-recording coco-pipe-<model> datasets))
 	$(if $(EMBEDDING_MODEL_KEY),,$(error Set EMBEDDING_MODEL_KEY to the model))
-	$(PYTHON) -m eeg_adhd_epilepsy.analysis.merge_foundation_embeddings \
+	$(PYTHON) -m eeg_adhd_epilepsy.io.merge_foundation_embeddings \
 	  --config $(FOUNDATION_EMB_CFG) --bids_root $(BIDS_ROOT) \
 	  --source_root $(SOURCE_EMBEDDING_ROOT) --derivatives_root $(BIDS_ROOT)/derivatives \
 	  --model $(EMBEDDING_MODEL_KEY)

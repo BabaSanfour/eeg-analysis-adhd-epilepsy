@@ -1,6 +1,6 @@
 import pandas as pd
 
-from eeg_adhd_epilepsy.analysis.decoding_extract import OUT_COLS, extract_decoding_runs
+from eeg_adhd_epilepsy.io.decoding_extract import OUT_COLS, extract_decoding_runs
 
 
 def test_extract_keeps_pair_child_and_cell_paths(tmp_path):

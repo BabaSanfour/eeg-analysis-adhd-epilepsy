@@ -13,12 +13,11 @@ import logging
 import os
 from pathlib import Path
 
-from eeg_adhd_epilepsy.analysis.dataset import (
-    build_container,
-    consolidated_epochs_path,
-    write_consolidated_epochs,
-)
+from coco_pipe.io import DataContainer
+from coco_pipe.io.utils import load_participants_tsv
+
 from eeg_adhd_epilepsy.io.bids import PREPROC_BIDSIGNORE, write_bidsignore
+from eeg_adhd_epilepsy.io.datasets import build_container, consolidated_epochs_path
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +40,11 @@ def run(
         path = consolidated_epochs_path(bids_root, desc, condition, task)
         # Moved into place once complete, so the analyses never read half a file.
         tmp = path.with_name(f".{path.name}.tmp")
-        write_consolidated_epochs(container, tmp)
+        # Drop participants.tsv columns so read_consolidated_epochs attaches the current file.
+        participants = load_participants_tsv(Path(container.meta["source"]))
+        columns = {column for row in participants.values() for column in row}
+        array = container.to_xarray()
+        DataContainer(array.drop_vars(columns & set(array.coords))).save(tmp)
         os.replace(tmp, path)
         paths.append(path)
         del container

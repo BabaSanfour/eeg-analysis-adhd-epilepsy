@@ -3,20 +3,21 @@ import pandas as pd
 import pytest
 from coco_pipe.io import DataContainer
 
-from eeg_adhd_epilepsy.analysis import consolidate_epochs
 from eeg_adhd_epilepsy.analysis.dataset import (
-    MATCH_PAIR_COL,
-    attach_subject_metadata,
-    build_container,
     build_dataset,
-    cap_windows_per_child,
     children_in_all,
     filter_cohort_container,
-    foundation_embedding_file,
     match_groups,
 )
 from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
+from eeg_adhd_epilepsy.io import consolidate_epochs
 from eeg_adhd_epilepsy.io.bids import write_preproc_dataset_description
+from eeg_adhd_epilepsy.io.datasets import (
+    attach_subject_metadata,
+    build_container,
+    foundation_embedding_file,
+)
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 
 def _embedding_container(subjects):
@@ -353,19 +354,6 @@ def test_build_dataset_applies_min_windows_only_at_epoch_representation(monkeypa
     rec_loaded = build_dataset(rec_args, None, "EO_baseline")
     assert set(epoch_loaded.coords["subject"]) == {"0001"}
     assert set(rec_loaded.coords["subject"]) == {"0001", "0002"}
-
-
-def test_cap_windows_per_child_keeps_a_childs_draw_whatever_the_cohort():
-    container = _embedding_container(["0001"] * 12 + ["0002"] * 3)
-    cap = {"EO_baseline": 5}
-
-    capped = cap_windows_per_child(container, cap)
-
-    subjects = list(np.asarray(capped.coords["subject"]))
-    assert subjects.count("0001") == 5 and subjects.count("0002") == 3
-    alone = cap_windows_per_child(container.isel(obs=np.arange(12)), cap)
-    assert list(np.asarray(alone.ids)) == list(np.asarray(capped.ids))[:5]
-    assert cap_windows_per_child(container, {"EC_baseline": 5}).X.shape[0] == 15
 
 
 def test_build_dataset_scales_consolidated_epochs_without_reading_fifs(bids_root):

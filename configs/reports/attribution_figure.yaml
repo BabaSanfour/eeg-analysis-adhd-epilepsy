@@ -1,6 +1,8 @@
 # Configuration for Figure 4: feature-type and electrode attribution across 8 matched groups.
 paths:
   labels: "decoding_labels.yaml"
+  descriptors_yaml: "../descriptors.yaml"
+  descriptor_catalog_table: "descriptor_catalog_table.yaml"
   feature_panel_summary: "derived/attribution/feature_panel_summary.parquet"
   electrode_panel_summary: "derived/attribution/electrode_panel_summary.parquet"
 

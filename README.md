@@ -27,7 +27,7 @@ patient CSVs ─▶ metadata ─▶ cohort report
 | Preprocess (cleaning + QC) | `eeg-preprocess` | `preproc.base` |
 | Epoch | `eeg-save-epochs` | `preproc.epochs` |
 | Descriptors | `eeg-descriptors` | `analysis.extract_descriptors` |
-| Verify descriptors | `eeg-verify-descriptors` | `analysis.verify_descriptors` |
+| Verify descriptors | `eeg-verify-descriptors` | `qc.verify_descriptors` |
 | Merge descriptors | `eeg-merge-descriptors` | `analysis.merge_descriptors` |
 | Foundation embeddings | `eeg-foundation-embeddings` | `analysis.extract_foundation_embeddings` |
 | Align subject embeddings | `eeg-align-subject-embeddings` | `analysis.align_subject_embeddings` |

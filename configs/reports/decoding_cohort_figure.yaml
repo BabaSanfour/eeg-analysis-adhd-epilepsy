@@ -51,6 +51,10 @@ panels:
     upset_bar_max: 0.175
     min_bar_count: 10
     dividers: [1.5, 3.5]
+    row_labels: ["ADHD", "Non-ADHD"]
+    sex_key: {header: "Sex", items: ["Girls", "Boys"]}
+    age_key: {header: "Age (yr)", items: ["5\u20138", "9\u201312", "13\u201318"]}
+    upset_labels: {adhd: "ADHD", non_adhd: "Non-ADHD", drug_resistant: "Drug-resistant", total: "Total", ylabel: "Children", other: "Other"}
     sets:
       - {key: "adhd", label: "ADHD", color: "adhd"}
       - {key: "non_adhd", label: "Non-ADHD", color: "non_adhd"}
@@ -64,8 +68,22 @@ panels:
     type: "workflow"
     title: "b   Analysis"
     box: [0.506, 0.988, 0.977486, 0.725150]
-    wrap_labels: true
-    compact: true
+    fold_labels: {train: "train", test: "test"}
+    headers: ["Resting EEG", "Descriptors", "{n_analyses_total:,} analyses", "Unseen children", "Best analysis", "Chance"]
+    body_items:
+      - "eyes closed,\neyes open"
+      - "{n_electrodes} electrodes"
+      - "{n_feature_types} types"
+      - "{n_window_features:,} ({window_seconds}-s windows)"
+      - "{n_recording_features:,} (summarised\nover windows)"
+      - "{n_analysis_kinds} kinds\nof analysis"
+      - "{n_models} models"
+      - "{n_cv_folds} folds by child, matched\nchildren kept together"
+      - "scored by a model\nthat never saw it"
+      - "highest AUC\nin each group"
+      - "same search on"
+      - "{n_shuffles:,} shuffled\ndiagnoses"
+    branch_labels: {unmatched: "Not matched", matched: "Matched groups", covariates: "sex, age, epilepsy,\ndrug-resistant epilepsy, autism"}
 
   - <<: *score_opts
     id: "c"
@@ -102,6 +120,10 @@ panels:
     last_col_scale: 1.18
     col_wspace: 0.16
     n_bins: 12
+    flagged_template: "{pct:d}% flagged"
+    not_above_chance_label: "not above chance"
+    ylabel: "% of children\n(ADHD above,\nnon-ADHD below)"
+    xlabel: "Model score (towards ADHD \u2192)"
     groups:
       - {group_key: "all", label: "All children", cohort: "pooled_01_all_subjects_total", target: "med_adhd_vs_ctrl", color: "all"}
       - {group_key: "no_autism", label: "Without autism", cohort: "pooled_03_no_autism_total", target: "med_adhd_vs_ctrl", color: "no_autism"}

@@ -22,50 +22,18 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
-import re
 from pathlib import Path
 
 import pandas as pd
-from coco_pipe.decoding import read_sweep
+from coco_pipe.decoding import unit_predictions
 
-from eeg_adhd_epilepsy.analysis.utils.ensemble import child_scores, ensemble, evaluate
-
-logger = logging.getLogger(__name__)
-
-
-def load_fits(
-    cohort_root: Path, target: str, include: str | None = None, exclude: str | None = None
-) -> dict[str, pd.DataFrame]:
-    """:func:`child_scores` of every saved fit of ``target`` under ``cohort_root`` whose last
-    run succeeded (a failed unit is skipped with its reason)."""
-    fits = {}
-    for runs_path in sorted(Path(cohort_root).glob("*/runs/sweep_runs.json")):
-        sweep = read_sweep(runs_path.parent.parent)
-        if sweep.results.empty or "fit" not in sweep.results.columns:
-            continue
-        selected: dict[str, str] = {}
-        for fit, rows in sweep.results.groupby("fit"):
-            fit_id = str(fit)
-            name = f"{sweep.root.name}/{fit_id}"
-            if f"_{target}_" not in Path(fit_id).name:
-                continue
-            if (include and not re.search(include, name)) or (exclude and re.search(exclude, name)):
-                continue
-            failed = rows[rows["status"] != "success"]
-            if not failed.empty:
-                logger.warning("%s skipped: %s", name, failed["reason"].iloc[0])
-                continue
-            selected[fit_id] = name
-        if not selected:
-            continue
-        preds = sweep.predictions(sweep.results[sweep.results["fit"].astype(str).isin(selected)])
-        if preds.empty:
-            continue
-        for fit_id, fit_preds in preds.groupby(preds["fit"].astype(str), sort=True):
-            # probability columns of classes this fit lacks are empty (other fits fill them)
-            fits[selected[fit_id]] = child_scores(fit_preds.dropna(axis=1, how="all"))
-    return fits
+from eeg_adhd_epilepsy.analysis.utils.ensemble import (
+    active_proba_columns,
+    ensemble,
+    evaluate,
+    unit_column,
+)
+from eeg_adhd_epilepsy.io.decoding import load_fit_predictions
 
 
 def main() -> None:
@@ -82,7 +50,19 @@ def main() -> None:
     parser.add_argument("--n_permutations", type=int, default=2000)
     parser.add_argument("--output", type=Path, help="JSON summary (with the fit list).")
     args = parser.parse_args()
-    fits = load_fits(args.cohort_root, args.target, args.include, args.exclude)
+    fits = {}
+    for name, preds in load_fit_predictions(
+        args.cohort_root, args.target, args.include, args.exclude
+    ):
+        ucol = unit_column(preds)
+        agg = unit_predictions(preds, unit=ucol, by=())
+        fits[name] = pd.DataFrame(
+            {
+                "child": agg[ucol],
+                "y": agg["y_true"],
+                "score": agg[active_proba_columns(preds)[-1]],
+            }
+        )
     if not fits:
         parser.error("No saved fit matches.")
     summary = {**evaluate(ensemble(fits), n_permutations=args.n_permutations), "fits": sorted(fits)}

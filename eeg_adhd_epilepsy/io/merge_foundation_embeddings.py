@@ -37,11 +37,7 @@ from coco_pipe.io import (
 )
 from mne_bids import BIDSPath, find_matching_paths
 
-from eeg_adhd_epilepsy.analysis.extract_foundation_embeddings import (
-    VARIANTS,
-    parse_weights,
-    write_dataset,
-)
+from eeg_adhd_epilepsy.io.datasets import VARIANTS, parse_weights, write_embedding_dataset_files
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 LOGGER = logging.getLogger(__name__)
@@ -80,10 +76,6 @@ def index_files(
     return {key: sorted(found, key=lambda path: str(path.fpath)) for key, found in index.items()}
 
 
-def _recording_id(path: BIDSPath) -> str:
-    return path.basename.split("_desc-", 1)[0]
-
-
 def check_coverage(
     label: str, records: Sequence[Mapping[str, Any]], files: Mapping[str, Sequence[BIDSPath]]
 ) -> None:
@@ -95,7 +87,7 @@ def check_coverage(
         record["recording_id"] for record in records if record.get("status") in ("written", "done")
     }
     for view, view_files in files.items():
-        found = {_recording_id(path) for path in view_files}
+        found = {path.basename.split("_desc-", 1)[0] for path in view_files}
         if found != expected:
             missing, extra = sorted(expected - found), sorted(found - expected)
             raise RuntimeError(
@@ -166,7 +158,7 @@ def run(
             if stage_dir is not None:
                 shutil.rmtree(stage)
             write_embedding_manifest(root, label, records)
-    write_dataset(root, model_key, Path(config["bids_root"]))
+    write_embedding_dataset_files(root, model_key, Path(config["bids_root"]))
     return written
 
 

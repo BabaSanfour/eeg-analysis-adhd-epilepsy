@@ -11,15 +11,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xarray as xr
-from coco_pipe.io import read_table
+from coco_pipe.decoding import ranked_auc
+from coco_pipe.io import read_table, write_table
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as ds
 from eeg_adhd_epilepsy.analysis.cohort_summary import select_representative_row
-from eeg_adhd_epilepsy.analysis.dataset import MATCH_PAIR_COL
-from eeg_adhd_epilepsy.analysis.utils.ensemble import ranked_auc
+from eeg_adhd_epilepsy.analysis.utils.decoding import analysis_key
+from eeg_adhd_epilepsy.analysis.utils.stats import summarize_chance
 from eeg_adhd_epilepsy.io.bids import read_participants
+from eeg_adhd_epilepsy.io.decoding import load_cell_predictions
 from eeg_adhd_epilepsy.metadata.patients import AGE_EXCLUDED_GROUP
-from eeg_adhd_epilepsy.utils.artifacts import write_table
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
@@ -71,6 +73,7 @@ def score_subgroup_transfer(
         "group_key": str(winner_meta["group_key"]),
         "scope": "best",
         "best_scope": scope,
+        "search_variant": str(winner_meta["search_variant"]),
         "factor": strata_col,
         "n_cross_stratum_pairs": n_cross,
     }
@@ -82,19 +85,19 @@ def score_subgroup_transfer(
         y_arr = np.r_[np.ones(len(sub), np.int8), np.zeros(len(sub), np.int8)]
         pair_keys = np.tile(sub["pair_key"].to_numpy(np.int64), 2)
         dim = "child"
-        coords = {"y": (dim, y_arr), "child_id": (dim, child_ids), MATCH_PAIR_COL: (dim, pair_keys)}
+        coords = {
+            "y": (dim, y_arr),
+            "child_id": (dim, child_ids),
+            MATCH_PAIR_COL: (("analysis", dim), pair_keys[None, :]),
+        }
         data = xr.DataArray(scores[None, :], dims=("analysis", dim), coords=coords)
-        result = ds.summarize_chance(
+        result = summarize_chance(
             {scope: (data, meta_one)},
-            required_scopes=(scope,),
             require_balanced_labels=True,
             coverage_fraction=0.0,
             ba_n_bootstrap=0,
-            max_dropped_rows=0,
-            search_variant=str(winner_meta["search_variant"]),
             seed=int(cfg["seed"]),
             n_shuffles=int(cfg["n_shuffles"]),
-            max_dropped_pairs=int(cfg["max_dropped_pairs"]),
         )
         rows.append({**result, **extra, "subgroup": stratum})
     return pd.DataFrame(rows)
@@ -169,9 +172,9 @@ def build_subgroup_transfer_tables(
         winner = chance_df.query("cohort == @cohort and scope == 'best'").iloc[0]
         scope, code = str(winner["best_scope"]), str(winner["best_analysis"]).strip()
         cohort_fits = fits_ok.query("cohort == @cohort and scope == @scope")
-        key_mask = [ds.analysis_key(row) == code for _, row in cohort_fits.iterrows()]
+        key_mask = [analysis_key(row) == code for _, row in cohort_fits.iterrows()]
         fit_row = cohort_fits.loc[key_mask].iloc[0]
-        preds = ds.load_cell_predictions(
+        preds = load_cell_predictions(
             preds_root, cohort=cohort, target=target, matched=True, scope=scope, kind="descriptors"
         )[(str(fit_row["fit"]), str(fit_row["model"]))]
         winner_meta = dict(

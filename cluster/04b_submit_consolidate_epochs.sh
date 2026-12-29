@@ -25,7 +25,7 @@ dra_activate
 dra_pin_threads 1
 
 # The conditions the analyses use.
-python -m eeg_adhd_epilepsy.analysis.consolidate_epochs \
+python -m eeg_adhd_epilepsy.io.consolidate_epochs \
   --bids_root "$BIDS_ROOT" \
   --desc "$EPOCHS_DESC" \
   --conditions $DESCRIPTOR_CONDITIONS \

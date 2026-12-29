@@ -43,7 +43,6 @@ from coco_pipe.io import DataContainer, container_outline
 from coco_pipe.utils import slug
 
 from eeg_adhd_epilepsy.analysis.dataset import (
-    MATCH_PAIR_COL,
     build_dataset,
     match_groups,
     pool_matched_containers_streaming,
@@ -60,6 +59,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     build_loader_args,
     class_order_skip_reason,
     prepare_decoding_scope,
+    primary_success_mask,
     resolve_decoding_paths,
     scientific_config,
     two_label_children,
@@ -70,6 +70,7 @@ from eeg_adhd_epilepsy.reports.decoding import (
     generate_head_to_head_report,
 )
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 LOGGER = logging.getLogger(__name__)
 
@@ -783,13 +784,6 @@ def _iter_classical_unit_batches(
 # ---------------------------------------------------------------------------
 
 
-def _classical_primary_mask(frame: pd.DataFrame) -> pd.Series:
-    """Successful flat-baseline rows — the primary classical result."""
-    if not {"status", "primary"}.issubset(frame.columns):
-        return pd.Series(False, index=frame.index)
-    return (frame["status"] == "success") & frame["primary"].fillna(False).astype(bool)
-
-
 def run(config: dict[str, Any]) -> Path:
     config = {
         "session_col": "session",
@@ -857,7 +851,7 @@ def run(config: dict[str, Any]) -> Path:
                 failures,
                 config=config,
                 output_root=derivative_root,
-                primary_mask=_classical_primary_mask,
+                primary_mask=primary_success_mask,
                 reallocate_inner_jobs=True,
                 frame_post=lambda frame: (
                     correct_sweep_pvalues(frame) if "p_value" in frame else frame

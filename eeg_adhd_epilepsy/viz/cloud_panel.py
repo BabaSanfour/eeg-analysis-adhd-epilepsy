@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from eeg_adhd_epilepsy.analysis.decoding_summary import (
+from eeg_adhd_epilepsy.analysis.utils.stats import (
     chance_bounds_auc,
     eval_log_interp_bounds,
 )
@@ -24,10 +24,7 @@ from eeg_adhd_epilepsy.viz.decoding_style import (
     resolve_color,
 )
 
-__all__ = ["draw_cloud_panel", "select_cloud_rows"]
-
-_CLOUD_KW: dict[str, Any] = {"s": 2.2, "lw": 0.0, "rasterized": True}
-_PEAK_KW: dict[str, Any] = {"s": 22.0, "ec": INK, "lw": 0.70, "zorder": 5.2}
+__all__ = ["draw_cloud_panel"]
 
 
 def _draw_peaks(
@@ -37,6 +34,12 @@ def _draw_peaks(
         (chance_df["kind"] == kind) & (chance_df["search_variant"].astype(str) == "all")
     ]
     scopes = [str(s) for s in peaks_cfg["scopes"]]
+    peak_kw: dict[str, Any] = {
+        "s": 22.0,
+        "ec": INK,
+        "lw": 0.75 if inc_unm else 0.70,
+        "zorder": 5.4 if inc_unm else 5.2,
+    }
     for spec in peaks_cfg["rows"]:
         skip = set(spec["skip_series"]) if "skip_series" in spec else ()
         col = resolve_color(str(spec["color"]))
@@ -47,53 +50,28 @@ def _draw_peaks(
         )
         sub_m = p_df.loc[m & p_df["matched"].astype(bool)]
         if "matched_eeg" not in skip and not sub_m.empty:
-            kw = {**_PEAK_KW, "lw": 0.75, "zorder": 5.4} if inc_unm else _PEAK_KW
-            ax.scatter(sub_m["n_children_best"], sub_m["highest_auc"], fc=col, **kw)
+            ax.scatter(sub_m["n_children_best"], sub_m["highest_auc"], fc=col, **peak_kw)
         sub_u = p_df.loc[m & (~p_df["matched"].astype(bool))]
         if inc_unm and "unmatched_eeg" not in skip and not sub_u.empty:
             ukw = dict(s=22.0, fc=SURFACE, ec=col, lw=1.15, zorder=5.1)
             ax.scatter(sub_u["n_children_best"], sub_u["highest_auc"], **ukw)
 
 
-def select_cloud_rows(
-    summaries: pd.DataFrame,
-    *,
-    query: str,
-    max_dropped_rows: int = 0,
-    label: str = "cloud",
-) -> tuple[pd.DataFrame, int]:
-    """Select and validate cloud rows shared by plot rendering and numbers CSV."""
-    raw = summaries.query(query, engine="python")[
-        ["cohort", "target", "kind", "n_children", "child_auc", "chance_position"]
-    ]
-    valid = raw[["cohort", "n_children", "child_auc", "chance_position"]].notna().all(axis=1)
-    if (n_drop := int((~valid).sum())) > int(max_dropped_rows):
-        raise ValueError(f"{label} dropped {n_drop} rows (max {int(max_dropped_rows)}).")
-    return raw.loc[valid], n_drop
-
-
 def draw_cloud_panel(
     ax: Axes,
     panel_cfg: Mapping[str, Any],
-    summaries: pd.DataFrame,
+    desc: pd.DataFrame,
     chance_df: pd.DataFrame | None = None,
     peaks_cfg: Sequence[Mapping[str, Any]] | None = None,
     *,
     title_x: float = 0.0,
     null_curves: Mapping[str, Any] | None = None,
 ) -> None:
-    """Draw precomputed decoding cloud points, chance curves, and matched peaks."""
-    query = str(panel_cfg["query"])
+    """Draw preselected decoding cloud points, chance curves, and matched peaks."""
     ck = panel_cfg["null_curve_key"]
     curve = null_curves[str(ck)] if ck is not None else None  # type: ignore[index]
-    desc, _ = select_cloud_rows(
-        summaries,
-        query=query,
-        max_dropped_rows=int(panel_cfg["max_dropped_rows"]),
-        label=f"Cloud panel ({query})",
-    )
 
-    cloud_kw = {**_CLOUD_KW, "s": float(panel_cfg["marker_size"])}
+    cloud_kw = {"s": float(panel_cfg["marker_size"]), "lw": 0.0, "rasterized": True}
     inside = desc.loc[desc["chance_position"] == "inside"]
     if not inside.empty:
         ax.scatter(
@@ -112,13 +90,9 @@ def draw_cloud_panel(
             (re.compile(str(pat)), resolve_color(str(col)))
             for pat, col in panel_cfg["cohort_groups"].items()
         ]
-        c_list: list[str] = []
-        for c_val in outside["cohort"]:
-            cs = str(c_val)
-            matched_col = next((col for rx, col in cg if rx.search(cs)), None)
-            if matched_col is None:
-                raise ValueError(f"Unclassified cohort in cloud panel: {cs!r}.")
-            c_list.append(matched_col)
+        c_list = [
+            next(col for rx, col in cg if rx.search(str(c_val))) for c_val in outside["cohort"]
+        ]
         ax.scatter(
             outside["n_children"],
             outside["child_auc"],

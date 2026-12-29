@@ -43,11 +43,12 @@ import yaml
 from coco_pipe.decoding import (
     CVConfig,
     Experiment,
+    rank_average,
     redact_sensitive,
     safe_group_n_splits,
     write_run_status,
 )
-from coco_pipe.io import read_json, write_json
+from coco_pipe.io import write_json
 from joblib import Parallel, delayed
 from sklearn.metrics import roc_auc_score
 
@@ -62,7 +63,6 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     resolve_decoding_paths,
     two_label_children,
 )
-from eeg_adhd_epilepsy.analysis.utils.ensemble import late_fusion
 from eeg_adhd_epilepsy.io.bids import bids_subject, read_participants
 from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
 from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
@@ -132,13 +132,6 @@ def _source_blocks(blocks: Mapping[str, pd.DataFrame]) -> dict[str, dict[str, pd
     return by_source
 
 
-def _block_groups(blocks: Mapping[str, pd.DataFrame]) -> dict[str, list[str]]:
-    """Block keys per source, with ``""`` for the combined embedding blocks."""
-    by_source = _source_blocks(blocks)
-    emb = [name for source, grp in by_source.items() if source != "descriptors" for name in grp]
-    return {"": emb, **{source: list(grp) for source, grp in by_source.items()}}
-
-
 def _contrast_cv(
     plan: MedicationContrastPlan, seed: int, grouped: bool
 ) -> tuple[CVConfig, CVConfig | None]:
@@ -169,16 +162,18 @@ def _fuse(per_block: dict[str, pd.Series], names: Sequence[str], index: pd.Index
     sub = {name: per_block[name] for name in names if name in per_block}
     if not sub:
         return pd.Series(np.nan, index=index, dtype=float)
-    return late_fusion(sub).reindex(index)
+    return rank_average(sub)["score"].reindex(index)
 
 
 def _resolve_block_groups(
     blocks: Mapping[str, pd.DataFrame], plan: MedicationContrastPlan
 ) -> dict[str, list[str]]:
     """Block keys per source when blocks are given, else the plan's condition names."""
-    if blocks:
-        return _block_groups(blocks)
-    return {"": [c.split("_")[0] for c in plan.conditions]}
+    if not blocks:
+        return {"": [c.split("_")[0] for c in plan.conditions]}
+    by_source = _source_blocks(blocks)
+    emb = [name for source, grp in by_source.items() if source != "descriptors" for name in grp]
+    return {"": emb, **{source: list(grp) for source, grp in by_source.items()}}
 
 
 def _linear_scorer(
@@ -877,12 +872,6 @@ def contrasts(
     return summary, pd.DataFrame(draw_cols)
 
 
-def load_medication_contrast_grid(path: Path) -> dict[str, Any]:
-    """Load the multi-scheme medication-contrast JSON grid."""
-    src = Path(path).expanduser()
-    return {**dict(read_json(src)), "source_file": str(src)}
-
-
 def _require_fully_realised(sid: str, block_name: str, sc: Mapping[str, Any]) -> None:
     req_key = _match_key(sc["requested_match"])
     shares = sc[block_name]["realised_match_shares"]
@@ -895,7 +884,7 @@ def _require_fully_realised(sid: str, block_name: str, sc: Mapping[str, Any]) ->
 def extract_normalisation_table(
     grid: Mapping[str, Any], schemes: Sequence[Mapping[str, Any]]
 ) -> pd.DataFrame:
-    """Extract fully realised unmedicated-vs-medicated AUC difference rows for Fig 2c & Table S6."""
+    """Extract fully realised unmedicated-vs-medicated AUC differences for normalisation tables."""
     src, rows = str(grid["source_file"]), []
     for order, spec in enumerate(schemes, start=1):
         sid = str(spec["key"])
@@ -953,16 +942,18 @@ def extract_transfer_table(
 
 
 def _switched_unmedicated_ids(
-    participants_tsv: Path, descriptor_table_path: Path, plan: MedicationContrastPlan
+    participants_df: pd.DataFrame, descriptor_df: pd.DataFrame, plan: MedicationContrastPlan
 ) -> set[str]:
-    """Child IDs that also have a medicated ADHD recording in ``descriptor_table_path``."""
-    part = read_participants(participants_tsv)
-    raw = pd.read_parquet(descriptor_table_path, columns=["subject", "condition"])
-    subs = set(raw.loc[raw["condition"].isin(plan.conditions), "subject"].map(bids_subject))
-    in_age = part["age_group"].astype(str).isin(AGE_GROUP_LABELS[1:])
-    cand = part.loc[part["subject"].map(bids_subject).isin(subs) & in_age]
+    """Child IDs that also have a medicated ADHD recording in ``descriptor_df``."""
+    subs = set(
+        descriptor_df.loc[descriptor_df["condition"].isin(plan.conditions), "subject"].map(
+            bids_subject
+        )
+    )
+    in_age = participants_df["age_group"].astype(str).isin(AGE_GROUP_LABELS[1:])
+    cand = participants_df.loc[participants_df["subject"].map(bids_subject).isin(subs) & in_age]
     med = rows_matching(cand, plan.groups["medicated"], len(cand))
-    return set(cand.loc[med, patient_id_col(part)].astype(str).str.strip())
+    return set(cand.loc[med, patient_id_col(participants_df)].astype(str).str.strip())
 
 
 def load_children(
@@ -1041,8 +1032,10 @@ def load_children(
     if bool(config["exclude_switched_unmedicated"]):
         members_raw = child_groups(deduped, plan)
         ever_med = _switched_unmedicated_ids(
-            Path(config["metadata"]).expanduser(),
-            Path(config["descriptor_table_path"]).expanduser(),
+            read_participants(Path(config["metadata"]).expanduser()),
+            pd.read_parquet(
+                Path(config["descriptor_table_path"]).expanduser(), columns=["subject", "condition"]
+            ),
             plan,
         )
         switched = members_raw["unmedicated"].intersection(pd.Index(sorted(ever_med)))

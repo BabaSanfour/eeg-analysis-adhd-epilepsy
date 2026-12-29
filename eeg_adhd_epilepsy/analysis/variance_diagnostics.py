@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -33,16 +32,17 @@ import numpy as np
 import pandas as pd
 from coco_pipe.decoding.targets import prepare_target
 from coco_pipe.diagnostics.variance import variance_decomposition_report
-from coco_pipe.io import DataContainer, load_embeddings, normalize_subject_value
+from coco_pipe.io import DataContainer, load_embeddings, normalize_subject_value, write_table
 from coco_pipe.transforms import LeaceEraser
 from coco_pipe.utils import slug, stable_hash
 from joblib import Parallel, delayed, parallel_backend
 from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_info
 
-from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container, foundation_embedding_file
+from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container
 from eeg_adhd_epilepsy.analysis.utils.decoding import class_order_skip_reason
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root, read_participants
+from eeg_adhd_epilepsy.io.datasets import foundation_embedding_file
 from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
@@ -379,28 +379,21 @@ def variance_diagnostics_root(config: Mapping[str, Any]) -> Path:
     return get_results_root(Path(config["bids_root"]), ResultStage.VARIANCE_DIAGNOSTICS)
 
 
-def write_variance_diagnostics(
+def merge_variance_diagnostics(
     rows: list[dict[str, Any]],
-    diagnostics_root: Path,
-) -> Path:
-    """Replace the diagnostic assessment cells present in ``rows``."""
-    diagnostics_root.mkdir(parents=True, exist_ok=True)
-    output_path = diagnostics_root / "variance_diagnostics.csv"
+    existing: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Replace the diagnostic assessment cells present in ``rows`` within ``existing``."""
     incoming = pd.DataFrame(rows)
-    if output_path.exists():
-        existing = pd.read_csv(output_path, dtype=CSV_TEXT_DTYPES)
-        incoming_assessments = pd.MultiIndex.from_frame(incoming.loc[:, _ASSESSMENT_KEY_COLUMNS])
-        existing_assessments = pd.MultiIndex.from_frame(existing.loc[:, _ASSESSMENT_KEY_COLUMNS])
-        existing = existing[~existing_assessments.isin(incoming_assessments)]
-        incoming = pd.concat(
-            [frame.dropna(axis=1, how="all") for frame in (existing, incoming)],
-            ignore_index=True,
-        )
-
-    temporary_path = output_path.with_suffix(".tmp")
-    incoming.to_csv(temporary_path, index=False)
-    os.replace(temporary_path, output_path)
-    return output_path
+    if existing is None:
+        return incoming
+    incoming_assessments = pd.MultiIndex.from_frame(incoming.loc[:, _ASSESSMENT_KEY_COLUMNS])
+    existing_assessments = pd.MultiIndex.from_frame(existing.loc[:, _ASSESSMENT_KEY_COLUMNS])
+    kept = existing[~existing_assessments.isin(incoming_assessments)]
+    return pd.concat(
+        [frame.dropna(axis=1, how="all") for frame in (kept, incoming)],
+        ignore_index=True,
+    )
 
 
 def run(config: dict[str, Any]) -> Path:
@@ -427,10 +420,11 @@ def run(config: dict[str, Any]) -> Path:
         features, ranks = cross_fitted_leace(container, params)
         extra = {"leace_rank": f"{min(ranks)}-{max(ranks)}"}
     rows = score_variance_diagnostics(features, tasks, config, transform=transform, extra=extra)
-    output_path = write_variance_diagnostics(
-        rows,
-        variance_diagnostics_root(config) / desc / slug(space),
-    )
+    out_dir = variance_diagnostics_root(config) / desc / slug(space)
+    output_path = out_dir / "variance_diagnostics.csv"
+    existing = pd.read_csv(output_path, dtype=CSV_TEXT_DTYPES) if output_path.exists() else None
+    merged = merge_variance_diagnostics(rows, existing)
+    write_table(merged, output_path)
     LOGGER.info("Wrote %d variance-diagnostic row(s) to %s.", len(rows), output_path)
     return output_path
 

@@ -3,7 +3,7 @@
 
 Compares a cohort's two groups (the first eval of the cohort config, matching classical
 decoding's flat unit per condition: ``load_condition_scope`` -> ``apply_unit_qc`` ->
-``eligible_rows(matched=..., pooled=False)``). Multiple runs of a child within a condition are
+``select_eligible(matched=..., pooled=False)``). Multiple runs of a child within a condition are
 averaged via :meth:`coco_pipe.io.DataContainer.aggregate` (``NaN`` preserved); every surviving
 per-sensor column is analysed with one channel mean per descriptor statistic
 (``sensor="mean"``). Undefined values stay ``NaN`` (never imputed) and are counted per test.
@@ -46,7 +46,7 @@ from coco_pipe.utils import resolve_n_jobs
 from joblib import Parallel, delayed
 from scipy import stats
 
-from eeg_adhd_epilepsy.analysis.dataset import eligible_rows
+from eeg_adhd_epilepsy.analysis.dataset import select_eligible
 from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
 from eeg_adhd_epilepsy.analysis.utils.decoding import (
     DescriptorEffectsPlan,
@@ -118,7 +118,7 @@ def load_inputs(
         qc_dropped = sorted(before - set(meta["group_id"].astype(str)))
 
         if matched:
-            rows = eligible_rows(
+            _, rows = select_eligible(
                 container,
                 matched=True,
                 group_filters=config.get("group_filters"),
@@ -388,10 +388,6 @@ def compute_age_interactions(
 # ---------------------------------------------------------------- run & CLI
 
 
-def _counts(y: pd.Series) -> dict[str, int]:
-    return {"pos": int((y == 1).sum()), "neg": int((y == 0).sum())}
-
-
 def run(config: dict[str, Any]) -> Path:
     """Run descriptor effect sizes, TBR equivalence, and aperiodic group x age tests."""
     config = {"session_col": "session", "n_jobs": -1, **config}
@@ -424,7 +420,10 @@ def run(config: dict[str, Any]) -> Path:
     summary = {
         "positive_group": pos_group,
         "negative_group": neg_group,
-        "n_children": {c: _counts(d.meta["y"]) for c, d in data.items()},
+        "n_children": {
+            c: {"pos": int((d.meta["y"] == 1).sum()), "neg": int((d.meta["y"] == 0).sum())}
+            for c, d in data.items()
+        },
         "n_children_multi_run": {c: d.n_multi_run for c, d in data.items()},
         "qc_dropped_children": {c: d.qc_dropped_children for c, d in data.items()},
         "columns_dropped_by_qc": {c: d.dropped_columns for c, d in data.items()},

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -13,224 +12,26 @@ import pandas as pd
 from coco_pipe.descriptors import KNOWN_FAMILY_TOKENS, load_descriptor_table
 from coco_pipe.descriptors.qc import aggregate_family_qc
 from coco_pipe.io import (
-    BIDSConfig,
     DataContainer,
     aggregate_recordings,
-    embedding_label,
-    embedding_path,
-    load_data,
     load_embeddings,
     normalize_subject_value,
 )
 from coco_pipe.io.quality import GROUP_BY_COLUMN, run_qc
-from coco_pipe.io.utils import load_participants_tsv
 from coco_pipe.utils import resolve_n_jobs
 
 from eeg_adhd_epilepsy.analysis.utils.common import pool_containers_streaming, qc_keys
-from eeg_adhd_epilepsy.io.bids import (
-    DerivativeStage,
-    get_derivative_root,
+from eeg_adhd_epilepsy.io.datasets import (
+    attach_subject_metadata,
+    build_container,
+    consolidated_epochs_path,
+    foundation_embedding_file,
+    read_consolidated_epochs,
 )
 from eeg_adhd_epilepsy.qc.feature_qc import compute_grouped_qc_masks
+from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 logger = logging.getLogger(__name__)
-
-DESCRIPTOR_COLUMN_PREFIXES: tuple[str, ...] = tuple(f"{token}_" for token in KNOWN_FAMILY_TOKENS)
-
-
-def descriptor_feature_columns(columns: Sequence[str]) -> list[str]:
-    """Return descriptor feature column names matching ``KNOWN_FAMILY_TOKENS`` prefixes."""
-    return [str(col) for col in columns if str(col).startswith(DESCRIPTOR_COLUMN_PREFIXES)]
-
-
-def build_container(
-    bids_root: Path,
-    use_derivatives: bool = False,
-    subjects: list[str] | None = None,
-    task: str = "clinical",
-    session: str | list[str] | None = None,
-    segment_duration: float = 10.0,
-    overlap: float = 0.0,
-    metadata_df: pd.DataFrame | None = None,
-    subject_col: str = "subject",
-    target_col: str | None = None,
-    desc: str = "base",
-    condition: str | list[str] | None = None,
-    units: str = "V",
-    n_jobs: int = 1,
-) -> DataContainer:
-    """Load raw BIDS data or saved epoch derivatives into a DataContainer.
-
-    ``condition`` names one event or several; ``n_jobs`` threads read saved epochs.
-    """
-    subjects = subjects or []
-    if use_derivatives:
-        epochs_root = get_derivative_root(bids_root, DerivativeStage.PREPROC)
-        logger.info(f"Loading saved epochs from {epochs_root}")
-        config = BIDSConfig(
-            path=epochs_root,
-            task=task,
-            session=session,
-            description=desc,
-            datatype="eeg",
-            suffix="epo",
-            loading_mode="load_existing",
-            subjects=subjects if subjects else None,
-            event_id=condition if condition else None,
-            target_col=target_col,
-            units=units,
-            n_jobs=n_jobs,
-        )
-        return load_data(config=config)
-
-    logger.info(f"Loading data for {len(subjects)} subjects. Task: {task}")
-    config = BIDSConfig(
-        path=bids_root,
-        task=task,
-        session=session,
-        loading_mode="epochs",
-        window_length=segment_duration,
-        stride=segment_duration - overlap,
-        subjects=subjects if subjects else None,
-        datatype="eeg",
-        suffix="eeg",
-        target_col=target_col,
-        units=units,
-    )
-    container = load_data(config=config)
-    logger.info(f"Initial Container Shape: {container.X.shape}, Dims: {container.dims}")
-    return container
-
-
-def consolidated_epochs_path(
-    bids_root: Path, desc: str, condition: str, task: str = "clinical"
-) -> Path:
-    """The file holding one condition's saved epochs of every recording of variant ``desc``."""
-    root = get_derivative_root(bids_root, DerivativeStage.PREPROC)
-    return root / f"task-{task}_desc-{desc}_cond-{condition}_epo.joblib"
-
-
-def write_consolidated_epochs(container: DataContainer, path: Path) -> None:
-    """Save the epochs :func:`build_container` loaded, without their ``participants.tsv`` columns.
-
-    :func:`read_consolidated_epochs` attaches those columns from the current file.
-    """
-    participants = load_participants_tsv(Path(container.meta["source"]))
-    columns = {column for row in participants.values() for column in row}
-    array = container.to_xarray()
-    DataContainer(array.drop_vars(columns & set(array.coords))).save(path)
-
-
-# Consolidated epochs files store volts.
-_VOLT_SCALES = {"V": 1.0, "mV": 1e3, "uV": 1e6, "µV": 1e6}
-
-
-def read_consolidated_epochs(
-    path: Path,
-    subjects: Sequence[str] | None = None,
-    target_col: str | None = None,
-    units: str | None = None,
-) -> DataContainer:
-    """Load a :func:`write_consolidated_epochs` file, only the rows of ``subjects`` if given.
-
-    The file stores volts; ``units`` scales the data (e.g. ``"uV"`` multiplies by ``1e6``).
-    The ``participants.tsv`` columns of the epochs' dataset are attached as they are now.
-    """
-    unit = units or "V"
-    if unit not in _VOLT_SCALES:
-        allowed = ", ".join(_VOLT_SCALES)
-        raise ValueError(f"Unknown voltage unit {unit!r}; expected one of: {allowed}.")
-    scale = _VOLT_SCALES[unit]
-    container = DataContainer.load(path)
-    if subjects:
-        container = container.select(subject=list(subjects))
-    array = container.to_xarray()
-    if scale != 1.0:
-        array = array.copy(data=array.values * scale)
-        array.attrs["units"] = {"eeg": units}
-    participants = load_participants_tsv(path.parent)
-    table = pd.DataFrame(
-        [participants.get(normalize_subject_value(s), {}) for s in array["subject"].values]
-    )
-    array = array.assign_coords({name: ("obs", table[name].to_numpy()) for name in table})
-    if target_col is not None:
-        array = array.assign_coords(y=("obs", array[target_col].values))
-    return DataContainer(array)
-
-
-def foundation_embedding_file(
-    root: Path, space: str, desc: str, *, view: str = "window", task: str = "clinical"
-) -> Path:
-    """The all-recordings file of one embedding space, in its model's dataset under ``root``.
-
-    ``space`` names the space as the analyses do: the model key (``cbramod``), optionally
-    followed by ``_seed-<n>`` for random-weight embeddings, ``_pool-attention`` for REVE's
-    attention read-out, and ``_align-leace`` for the window vectors with subject identity
-    erased. ``desc`` is the epoch variant (``base`` or ``baserejected``).
-    """
-    # Model keys hold underscores (steegformer_large): peel the known suffixes off the end.
-    model, parts, seed = space, set(), None
-    for suffix in ("align-leace", "pool-attention"):
-        if model.endswith(f"_{suffix}"):
-            model, parts = model.removesuffix(f"_{suffix}"), parts | {suffix}
-    if match := re.search(r"_seed-(\d+)$", model):
-        model, seed = model[: match.start()], int(match.group(1))
-    if not model or "_pool-" in model or "_align-" in model or "_seed-" in model:
-        raise ValueError(f"Unknown embedding space suffix in {space!r}.")
-    label = embedding_label(
-        desc,
-        seed=seed,
-        pooling="attention" if "pool-attention" in parts else "mean",
-        transform="Leace" if "align-leace" in parts else None,
-    )
-    return embedding_path(Path(root) / f"coco-pipe-{model}", label, view, task=task).fpath
-
-
-IDENTITY_COORDS = frozenset(
-    {"subject", "session", "run", "task", "condition", "recording_id", "obs_id", "channel"}
-)
-
-
-def attach_subject_metadata(
-    container: DataContainer,
-    meta_df: pd.DataFrame,
-    subject_col: str,
-) -> DataContainer:
-    """Set the container's metadata columns from ``meta_df``, keyed by subject.
-
-    Every ``meta_df`` column (e.g. ``combined_diagnosis``, ``patient_group_id``) is
-    written onto the container, replacing the copy a saved table or epochs file
-    carries: that copy dates from when the file was written, and surrogate ids such
-    as ``patient_group_id`` are renumbered whenever the metadata is rebuilt, so only
-    the current metadata joins across sources. Identity coords are kept. Subjects
-    with no metadata row get NaN, which the evals already treat as missing. A no-op
-    if the container carries no recognizable subject coord.
-    """
-    subject_key = subject_col if subject_col in container.coords else "subject"
-    if subject_key not in container.coords:
-        return container
-
-    lookup = meta_df.copy()
-    lookup[subject_col] = lookup[subject_col].map(normalize_subject_value)
-    lookup = lookup.drop_duplicates(subject_col).set_index(subject_col)
-
-    obs_subjects = pd.Index(
-        [normalize_subject_value(value) for value in np.asarray(container.coords[subject_key])]
-    )
-    new_coords = dict(container.coords)
-    for column in lookup.columns:
-        if column in IDENTITY_COORDS:
-            continue
-        new_coords[column] = np.asarray(
-            lookup[column].reindex(obs_subjects).to_numpy(), dtype=object
-        )
-    return DataContainer(
-        X=container.X,
-        dims=container.dims,
-        coords=new_coords,
-        ids=container.ids,
-        meta=container.meta,
-    )
 
 
 def rows_matching(columns: Any, filters: dict[str, list[Any]], n_rows: int) -> np.ndarray:
@@ -265,14 +66,11 @@ def filter_cohort_container(
     min_windows_per_child: int | None = None,
 ) -> DataContainer:
     """Select the configured cohort from a metadata-enriched container: the group and
-    stratum filters, then each child's first recording, then :func:`eligible_rows`."""
+    stratum filters, then each child's first recording, then :func:`select_eligible`."""
     keep = group_index(container, group_filters) >= 0
-    for column, values in zip(filter_col, filter_val):
-        if values:
-            keep &= np.isin(
-                np.asarray(container.coords[column]).astype(str),
-                [str(value) for value in values],
-            )
+    keep &= rows_matching(
+        container.coords, {c: v for c, v in zip(filter_col, filter_val) if v}, len(keep)
+    )
     container = keep_first_recording(container.isel(obs=np.flatnonzero(keep)))
     selected, _ = select_eligible(
         container,
@@ -282,16 +80,6 @@ def filter_cohort_container(
         covariates=covariates,
     )
     return selected
-
-
-def drop_children_with_few_windows(container: DataContainer, min_windows: int) -> DataContainer:
-    """The rows of the recordings with at least ``min_windows`` rows in their condition
-    (after :func:`keep_first_recording`, a recording is a child's in that condition)."""
-    keys = pd.Series(np.asarray(container.coords["subject"]).astype(str))
-    if "condition" in container.coords:
-        keys = keys + "|" + pd.Series(np.asarray(container.coords["condition"]).astype(str))
-    counts = keys.map(keys.value_counts()).to_numpy()
-    return container.isel(obs=np.flatnonzero(counts >= min_windows))
 
 
 def metadata_container(container: DataContainer, covariates: list[str]) -> DataContainer:
@@ -324,48 +112,6 @@ def metadata_container(container: DataContainer, covariates: list[str]) -> DataC
 
 # Matched on in every cohort; a cohort config adds its clinical ones (``match_covariates``).
 MATCH_COVARIATES = ("sex", "age")
-MATCH_PAIR_COL = "match_pair"
-
-
-def _assign_match_pairs(
-    matched: DataContainer,
-    cell_cols: list[str],
-    unit_cols: list[str],
-    *,
-    random_state: int,
-) -> np.ndarray:
-    """Pair units across groups within each matching cell at random."""
-    if matched.X.shape[0] == 0:
-        return np.asarray([], dtype=object)
-    frame = pd.DataFrame(
-        {
-            "_group": np.asarray(matched.coords["_group"]),
-            **{col: np.asarray(matched.coords[col]).astype(str) for col in cell_cols},
-            **{col: np.asarray(matched.coords[col]).astype(str) for col in unit_cols},
-        }
-    )
-    units = frame.drop_duplicates(unit_cols)
-    rng = np.random.default_rng(random_state)
-    pair_of: dict[tuple[str, ...], str] = {}
-    pair_idx = 0
-    cells = [(None, units)] if not cell_cols else units.groupby(cell_cols, sort=True, dropna=False)
-    for _, cell in cells:
-        by_group = [
-            sorted(grp[unit_cols].itertuples(index=False, name=None))
-            for _, grp in cell.groupby("_group", sort=True)
-        ]
-        shuffled = [by_group[0]] + [
-            [keys[i] for i in rng.permutation(len(keys))] for keys in by_group[1:]
-        ]
-        for matched_units in zip(*shuffled, strict=True):
-            pair_id = f"pair_{pair_idx:05d}"
-            for unit_key in matched_units:
-                pair_of[unit_key] = pair_id
-            pair_idx += 1
-    return np.asarray(
-        [pair_of[key] for key in frame[unit_cols].itertuples(index=False, name=None)],
-        dtype=object,
-    )
 
 
 def match_covariates(
@@ -424,10 +170,12 @@ def match_groups(
         strategy="undersample",
         covariates=cell_cols,
         groups=unit_cols,
+        pair_coord=MATCH_PAIR_COL,
         random_state=random_state,
     )
-    pair_ids = _assign_match_pairs(matched, cell_cols, unit_cols, random_state=random_state)
     added = {"_group", *(f"_{name}" for name in names)}
+    # Text labels sort in pair order so StratifiedGroupKFold folds stay reproducible.
+    pair_ids = np.array([f"pair_{i:05d}" for i in matched.coords[MATCH_PAIR_COL]], dtype=object)
     return matched.replace(
         coords={
             **{key: value for key, value in matched.coords.items() if key not in added},
@@ -506,7 +254,12 @@ def select_eligible(
         coords={**container.coords, "_row_pos": np.arange(container.X.shape[0], dtype=int)}
     )
     if min_windows_per_child:
-        tagged = drop_children_with_few_windows(tagged, int(min_windows_per_child))
+        # Keep a child in a condition only when it has at least min_windows_per_child windows there.
+        keys = pd.Series(np.asarray(tagged.coords["subject"]).astype(str))
+        if "condition" in tagged.coords:
+            keys = keys + "|" + pd.Series(np.asarray(tagged.coords["condition"]).astype(str))
+        counts = keys.map(keys.value_counts()).to_numpy()
+        tagged = tagged.isel(obs=np.flatnonzero(counts >= int(min_windows_per_child)))
     if matched:
         tagged = match_groups(
             tagged,
@@ -520,28 +273,6 @@ def select_eligible(
         coords={key: value for key, value in tagged.coords.items() if key != "_row_pos"}
     )
     return selected, rows
-
-
-def eligible_rows(
-    container: DataContainer,
-    *,
-    min_windows_per_child: int | None = None,
-    matched: bool = False,
-    group_filters: list[dict[str, list[Any]]] | None = None,
-    covariates: list[str] | None = None,
-    pooled: bool = False,
-) -> np.ndarray:
-    """Row positions of ``container`` kept after ``min_windows_per_child`` and, when
-    ``matched``, group matching."""
-    _, rows = select_eligible(
-        container,
-        min_windows_per_child=min_windows_per_child,
-        matched=matched,
-        group_filters=group_filters,
-        covariates=covariates,
-        pooled=pooled,
-    )
-    return rows
 
 
 def matched_draw(
@@ -608,27 +339,6 @@ def condition_blocks(
         second: means[second],
         f"{second}-{first}": means[second].loc[both] - means[first].loc[both],
     }
-
-
-def cap_windows_per_child(
-    container: DataContainer,
-    max_windows: dict[str, int] | None,
-    subject_col: str = "subject",
-    random_state: int = 0,
-) -> DataContainer:
-    """At most ``max_windows[condition]`` rows per child and condition: a random draw,
-    seeded by the child and condition (the same whatever other children the cohort
-    holds), in the original order. Conditions without a cap, and ``None``, keep
-    every row.
-
-    A few children have far more windows than the median one; uncapped, they would
-    shape a fit on windows almost alone.
-    """
-    return container.subsample(
-        max_windows,
-        by=(subject_col, "condition"),
-        random_state=random_state,
-    )
 
 
 def keep_first_recording(container: DataContainer) -> DataContainer:
