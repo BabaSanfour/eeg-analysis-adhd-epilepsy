@@ -12,13 +12,12 @@ import pandas as pd
 import xarray as xr
 from coco_pipe.decoding import ranked_auc
 from coco_pipe.descriptors import naming as cpn
-from coco_pipe.io import read_table, write_json
+from coco_pipe.io import read_table, write_json, write_table
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 
 from eeg_adhd_epilepsy.analysis import decoding_summary as dsum
 from eeg_adhd_epilepsy.analysis.utils import stats
 from eeg_adhd_epilepsy.io.decoding import load_sfs10_fold_selections
-from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 

@@ -32,7 +32,7 @@ import numpy as np
 import pandas as pd
 from coco_pipe.decoding.targets import prepare_target
 from coco_pipe.diagnostics.variance import variance_decomposition_report
-from coco_pipe.io import DataContainer, load_embeddings, normalize_subject_value
+from coco_pipe.io import DataContainer, load_embeddings, normalize_subject_value, write_table
 from coco_pipe.transforms import LeaceEraser
 from coco_pipe.utils import slug, stable_hash
 from joblib import Parallel, delayed, parallel_backend
@@ -43,7 +43,7 @@ from eeg_adhd_epilepsy.analysis.dataset import filter_cohort_container
 from eeg_adhd_epilepsy.analysis.utils.decoding import class_order_skip_reason
 from eeg_adhd_epilepsy.io.bids import ResultStage, get_results_root, read_participants
 from eeg_adhd_epilepsy.io.datasets import foundation_embedding_file
-from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES, write_table
+from eeg_adhd_epilepsy.utils.artifacts import CSV_TEXT_DTYPES
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 LOGGER = logging.getLogger(__name__)

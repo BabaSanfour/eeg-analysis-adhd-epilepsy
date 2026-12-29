@@ -10,7 +10,7 @@ import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from coco_pipe.io import read_json, read_table
+from coco_pipe.io import read_json, read_table, write_table
 from matplotlib.figure import Figure
 
 from eeg_adhd_epilepsy.analysis.decoding_summary import (
@@ -24,7 +24,6 @@ from eeg_adhd_epilepsy.analysis.medication_contrast import (
 from eeg_adhd_epilepsy.io.decoding import load_medication_contrast_grid
 from eeg_adhd_epilepsy.io.report_paths import parse_report_cli, resolve_report_path
 from eeg_adhd_epilepsy.reports.descriptor_catalog import build_descriptor_catalog
-from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 from eeg_adhd_epilepsy.viz.child_histograms_panel import draw_child_histograms_panel
 from eeg_adhd_epilepsy.viz.cloud_panel import draw_cloud_panel

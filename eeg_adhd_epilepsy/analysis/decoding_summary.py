@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from coco_pipe.decoding import unit_predictions
-from coco_pipe.io import read_json, read_table, write_json
+from coco_pipe.io import read_json, read_table, write_json, write_table
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 from scipy.stats import rankdata
 from sklearn.metrics import roc_auc_score
@@ -42,7 +42,6 @@ from eeg_adhd_epilepsy.io.bids import read_participants
 from eeg_adhd_epilepsy.io.decoding import load_cell_predictions
 from eeg_adhd_epilepsy.metadata.cohort import patient_id_col
 from eeg_adhd_epilepsy.metadata.patients import AGE_GROUP_LABELS
-from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 

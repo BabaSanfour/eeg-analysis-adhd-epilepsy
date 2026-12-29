@@ -6,7 +6,6 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import yaml
 from coco_pipe.io import atomic_path
 
@@ -37,26 +36,6 @@ def write_text_atomic(path: str | Path, text: str) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with atomic_path(destination) as temporary:
         temporary.write_text(text, encoding="utf-8")
-
-
-_TABLE_SEPS: dict[str, str | None] = {
-    ".parquet": None,
-    ".csv": ",",
-    ".tsv": "\t",
-}
-
-
-def write_table(df: pd.DataFrame, path: str | Path) -> Path:
-    """Atomically write ``df`` to ``.parquet``, ``.csv``, or ``.tsv`` via sibling temp file."""
-    destination = Path(path).expanduser()
-    sep = _TABLE_SEPS[destination.suffix.lower()]
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_path(destination) as temporary:
-        if sep is None:
-            df.to_parquet(temporary, index=False)
-        else:
-            df.to_csv(temporary, sep=sep, index=False)
-    return destination
 
 
 def freeze_config_used(

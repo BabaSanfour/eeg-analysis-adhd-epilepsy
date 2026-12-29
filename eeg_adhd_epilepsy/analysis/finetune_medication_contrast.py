@@ -46,6 +46,7 @@ from coco_pipe.decoding.foundation_models import (
     check_capability,
     normalize_inclusive_endpoint,
 )
+from coco_pipe.io import write_table
 from coco_pipe.utils import balanced_sample_weights
 from filelock import FileLock
 
@@ -66,7 +67,7 @@ from eeg_adhd_epilepsy.analysis.utils.decoding import (
     two_label_children,
 )
 from eeg_adhd_epilepsy.analysis.utils.ensemble import active_proba_columns, unit_column
-from eeg_adhd_epilepsy.utils.artifacts import write_table, write_text_atomic
+from eeg_adhd_epilepsy.utils.artifacts import write_text_atomic
 from eeg_adhd_epilepsy.utils.config import resolve_cli_config
 
 logger = logging.getLogger(__name__)

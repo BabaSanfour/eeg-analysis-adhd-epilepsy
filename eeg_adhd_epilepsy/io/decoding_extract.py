@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pandas as pd
 from coco_pipe.decoding import proba_columns, read_sweep
+from coco_pipe.io import write_table
 from coco_pipe.report.decoding_sweep import collect_comparison_runs
 
-from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 OUT_COLS = (
