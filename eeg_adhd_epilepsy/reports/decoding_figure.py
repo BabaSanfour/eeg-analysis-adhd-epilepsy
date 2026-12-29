@@ -23,6 +23,7 @@ from eeg_adhd_epilepsy.analysis.medication_contrast import (
 )
 from eeg_adhd_epilepsy.io.decoding import load_medication_contrast_grid
 from eeg_adhd_epilepsy.io.report_paths import parse_report_cli, resolve_report_path
+from eeg_adhd_epilepsy.reports.descriptor_catalog import build_descriptor_catalog
 from eeg_adhd_epilepsy.utils.artifacts import write_table
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 from eeg_adhd_epilepsy.viz.child_histograms_panel import draw_child_histograms_panel
@@ -49,7 +50,7 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
     paths, labels = config["paths"], config["labels"]
     tables: dict[str, Any] = {}
     for name, raw_path in paths.items():
-        if name == "labels":
+        if name in ("labels", "descriptors_yaml", "descriptor_catalog_table"):
             continue
         if isinstance(raw_path, list):
             df = pd.concat(
@@ -89,6 +90,17 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
         else:
             tables[name] = read_table(Path(raw_path), drop_all_empty=False)
 
+    plain_names, cat_order = None, None
+    if "descriptors_yaml" in paths:
+        cat = build_descriptor_catalog(
+            Path(paths["descriptors_yaml"]),
+            catalog_cfg=load_yaml_config(Path(paths["descriptor_catalog_table"])),
+            labels=labels,
+        )
+        codes = cat["code_name"].astype(str)
+        plain_names = dict(zip(codes, cat["plain_name"].astype(str), strict=True))
+        cat_order = {code: idx for idx, code in enumerate(codes)}
+
     panel_data: dict[str, Any] = {}
     for pcfg in config["panels"]:
         pid, ptype = str(pcfg["id"]), str(pcfg["type"])
@@ -103,15 +115,33 @@ def load_figure_tables(config: Mapping[str, Any]) -> dict[str, Any]:
             )
         elif ptype == "paired":
             df = tables["sensitivity_summary"]
-            panel_data[pid] = (
+            sub = (
                 df.loc[df["group_id"] == str(pcfg["group_id"])]
                 .sort_values("row_order")
                 .reset_index(drop=True)
             )
+            if plain_names is not None:
+                sub["display_label"] = [
+                    plain_names[str(u)] if str(m) == "descriptor" else str(u)
+                    for m, u in zip(sub["analysis_mode"], sub["unit_name"], strict=True)
+                ]
+            panel_data[pid] = sub
         elif ptype == "heatmap":
+            src_df = tables[str(pcfg["source"])].copy()
+            if plain_names is not None and cat_order is not None:
+                src_df["plain_name"] = src_df["unit_name"].astype(str).map(plain_names)
+                src_df = (
+                    src_df.assign(_k=src_df["unit_name"].astype(str).map(cat_order))
+                    .sort_values(
+                        ["cohort", "target", "is_consistent", "_k"],
+                        ascending=[True, True, False, True],
+                    )
+                    .drop(columns="_k")
+                )
+                src_df["row_order"] = src_df.groupby(["cohort", "target"], sort=False).cumcount()
             by_ct = {
                 k: g.sort_values("row_order")
-                for k, g in tables[str(pcfg["source"])].groupby(["cohort", "target"], sort=False)
+                for k, g in src_df.groupby(["cohort", "target"], sort=False)
             }
             panel_data[pid] = pd.concat(
                 [by_ct[(str(g["cohort"]), str(g["target"]))] for g in pcfg["groups"]],

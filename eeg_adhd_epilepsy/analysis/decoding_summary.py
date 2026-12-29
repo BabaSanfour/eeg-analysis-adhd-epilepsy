@@ -25,9 +25,8 @@ from eeg_adhd_epilepsy.analysis.cohort_summary import (
     usable_subjects_from_features,
 )
 from eeg_adhd_epilepsy.analysis.dataset import build_dataset
-from eeg_adhd_epilepsy.analysis.descriptor_catalog import analysis_key
 from eeg_adhd_epilepsy.analysis.utils.common import apply_unit_qc
-from eeg_adhd_epilepsy.analysis.utils.decoding import build_loader_args
+from eeg_adhd_epilepsy.analysis.utils.decoding import analysis_key, build_loader_args
 from eeg_adhd_epilepsy.analysis.utils.ensemble import (
     active_proba_columns,
     child_column,

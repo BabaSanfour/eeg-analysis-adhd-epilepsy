@@ -10,7 +10,7 @@ import pandas as pd
 import xarray as xr
 from coco_pipe.decoding import ranked_auc
 
-from eeg_adhd_epilepsy.analysis.descriptor_catalog import analysis_key
+from eeg_adhd_epilepsy.analysis.utils.decoding import analysis_key
 from eeg_adhd_epilepsy.utils.constants import MATCH_PAIR_COL
 
 __all__ = [

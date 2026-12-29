@@ -111,17 +111,22 @@ def test_sfs10_pick_rates(tmp_path):
 
 @pytest.mark.unit
 def test_build_panel_tables():
-    codes, sfs = ["f_c", "f_e1", "f_e2", "f_dec"], ["rel", "fit_quality", "entropy", "ratio"]
+    codes = ["rel_beta", "r_squared", "sample_entropy", "agg_ratio_theta_beta"]
     uc = "group_id cohort target scope analysis_mode unit_name highest_auc above_chance".split()
     fc, sc = ["group_id", "unit_name", "fold_presence_pct"], ["cohort", "target", "above_chance"]
     rows = [
-        (g, c, "t1", "best", "descriptor", u, a, u == "f_c")
+        (g, c, "t1", "best", "descriptor", u, a, u == "rel_beta")
         for g, c, xs in (("all", "c1", (0.8, 0.6, 0.7, 0.5)), ("other", "c2", (0.7, 0.5, 0.6, 0.8)))
         for u, a in zip(codes, xs, strict=True)
     ]
     s = ("all", "c1", "t1", "best", "sensor")
     rows += [(*s, "Fp1", 0.61, True), (*s, "T6", 0.74, True)]
-    ff = [("all", "f_e2", 60), ("all", "f_e1", 40), ("all", "f_dec", 10), ("other", "f_dec", 99)]
+    ff = [
+        ("all", "sample_entropy", 60),
+        ("all", "r_squared", 40),
+        ("all", "agg_ratio_theta_beta", 10),
+        ("other", "agg_ratio_theta_beta", 99),
+    ]
     ef, sf = [("all", "Fp1", 80), ("all", "T6", 20)], [("c1", "t1", True), ("c2", "t1", False)]
     by_sc = [("all", "c1", "t1", "EC_baseline", "sensor", "Fp1", 0.65, True)]
     tbls = {
@@ -131,11 +136,10 @@ def test_build_panel_tables():
         "sfs10_electrode_freq": pd.DataFrame(ef, columns=fc),
         "flat_sfs10_chance": pd.DataFrame(sf, columns=sc),
     }
-    cat = pd.DataFrame({"code_name": codes, "plain_name": codes, "subfamily_code": sfs})
     cfg = {"consistent_cohorts": ["c1", "c2"], "extra_pick_group": "all", "extra_pick_count": 2}
-    out = asum.build_panel_tables(tbls, catalog=cat, config={"feature_panel": cfg})
-    fp = out["feature_panel_summary"].query("group_id == 'all'").sort_values("row_order")
-    assert fp["unit_name"].tolist() == ["f_c", "f_e1", "f_e2"]
+    out = asum.build_panel_tables(tbls, config={"feature_panel": cfg})
+    fp = out["feature_panel_summary"].query("group_id == 'all'")
+    assert fp["unit_name"].tolist() == ["rel_beta", "r_squared", "sample_entropy"]
     assert fp["is_consistent"].tolist() == [True, False, False]
     assert fp["subfamily_code"].tolist() == ["rel", "fit_quality", "entropy"]
     rho = out["descriptor_spearman_rho"].set_index(["group_1", "group_2"])["spearman_rho"]

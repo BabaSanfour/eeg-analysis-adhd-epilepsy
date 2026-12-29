@@ -659,11 +659,26 @@ def build_loader_args(
     )
 
 
+def analysis_key(row: Mapping[str, Any] | pd.Series) -> str:
+    """Canonical pipe-delimited analysis identifier for a summary row."""
+    cols = (
+        "variant",
+        "representation",
+        "analysis_mode",
+        "unit_name",
+        "selection_mode",
+        "reduction_mode",
+        "model",
+    )
+    return "|".join(str(row[c]) if (c in row and pd.notna(row[c])) else "" for c in cols)
+
+
 __all__ = [
     "ChildLevelPlan",
     "ClassicalPlan",
     "DescriptorEffectsPlan",
     "MedicationContrastPlan",
+    "analysis_key",
     "build_child_level_plan",
     "build_classical_plan",
     "build_descriptor_effects_plan",

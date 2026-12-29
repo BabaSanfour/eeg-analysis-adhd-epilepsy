@@ -1,6 +1,8 @@
 # Configuration for Supplementary Figure S6: electrodes by eye state and bandwidth/artefact checks.
 paths:
   labels: "decoding_labels.yaml"
+  descriptors_yaml: "../descriptors.yaml"
+  descriptor_catalog_table: "descriptor_catalog_table.yaml"
   electrode_panel_summary: "derived/attribution/electrode_panel_summary.parquet"
   sensitivity_summary: "derived/attribution/sensitivity_summary.parquet"
 

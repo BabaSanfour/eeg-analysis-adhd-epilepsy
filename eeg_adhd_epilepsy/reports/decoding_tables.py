@@ -11,7 +11,6 @@ import pandas as pd
 from coco_pipe.io import read_json, read_table
 
 from eeg_adhd_epilepsy.analysis import cohort_summary as cs
-from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
 from eeg_adhd_epilepsy.analysis.medication_contrast import (
     extract_normalisation_table,
     extract_transfer_table,
@@ -19,6 +18,7 @@ from eeg_adhd_epilepsy.analysis.medication_contrast import (
 from eeg_adhd_epilepsy.analysis.utils.stats import BALANCED_ACCURACY_COLS
 from eeg_adhd_epilepsy.io.decoding import load_medication_contrast_grid
 from eeg_adhd_epilepsy.io.report_paths import parse_report_cli
+from eeg_adhd_epilepsy.reports import descriptor_catalog as dc
 from eeg_adhd_epilepsy.utils.artifacts import write_table, write_text_atomic
 from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.utils.formatting import format_interval, format_signed_diff, tex_escape
