@@ -35,7 +35,7 @@ def _matrix(scope: str, scores: list[np.ndarray], pairs: np.ndarray):
     coords = {
         "y": ("child", y),
         "child_id": ("child", np.arange(len(pairs))),
-        MATCH_PAIR_COL: ("child", pairs),
+        MATCH_PAIR_COL: (("analysis", "child"), np.tile(pairs, (len(scores), 1))),
     }
     return xr.DataArray(np.vstack(scores).astype(float), coords, ("analysis", "child")), meta
 

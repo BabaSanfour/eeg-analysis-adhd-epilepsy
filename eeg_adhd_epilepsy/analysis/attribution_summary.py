@@ -20,7 +20,7 @@ from eeg_adhd_epilepsy.analysis import descriptor_catalog as dc
 from eeg_adhd_epilepsy.analysis.utils import stats
 from eeg_adhd_epilepsy.io.decoding import load_sfs10_fold_selections
 from eeg_adhd_epilepsy.utils.artifacts import write_table
-from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS, MATCH_PAIR_COL
+from eeg_adhd_epilepsy.utils.constants import BASIC_1020_CHANNELS
 from eeg_adhd_epilepsy.utils.yaml import load_yaml_config
 
 
@@ -266,10 +266,10 @@ def _run_group(task: tuple[Any, ...]) -> dict[str, Any]:
             fits_df, predictions_dir, scope=scope, matched=True, **cell_kw
         )
         keep = raw_meta["coverage_frac"].to_numpy(float) >= float(chance_cfg["coverage_fraction"])
-        cleaned = raw_scores.isel(analysis=keep)
-        cleaned = cleaned.where(cleaned.coords[MATCH_PAIR_COL] != -1)
-        cleaned = cleaned.isel(child=np.any(np.isfinite(cleaned.to_numpy()), axis=0))
-        matrices[scope] = (cleaned, raw_meta.loc[keep].reset_index(drop=True))
+        matrices[scope] = (
+            raw_scores.isel(analysis=keep),
+            raw_meta.loc[keep].reset_index(drop=True),
+        )
     flip_cache: dict[tuple[str, ...], Any] = {}
     outputs: dict[str, Any] = {}
 

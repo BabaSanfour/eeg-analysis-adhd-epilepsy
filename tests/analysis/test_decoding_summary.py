@@ -60,9 +60,9 @@ def test_per_analysis_whole_pair_mask_coverage_and_best_row_counts():
         dtype=np.int64,
     )
     rows = [
-        [0.6, 0.5, 0.8, 0.4, 0.7, 0.5, 0.6],
-        [0.9, 0.1, 0.5, 0.2, np.nan, 0.6, 0.8],
-        [0.95, 0.05, 0.9, 0.95, 0.05, 0.95, 0.05],
+        [0.6, 0.5, np.nan, 0.4, 0.7, 0.5, 0.6],
+        [0.9, 0.1, np.nan, np.nan, np.nan, 0.6, 0.8],
+        [0.95, 0.05, np.nan, 0.95, 0.05, 0.95, 0.05],
     ]
     coords = {
         "y": ("child", labels),
@@ -89,22 +89,30 @@ def test_per_analysis_whole_pair_mask_coverage_and_best_row_counts():
 def test_chance_band_p_value_and_above_band_equivalence():
     rng, n_pairs = np.random.default_rng(12), 25
     labels = np.tile([0, 1], n_pairs).astype(np.int8)
+    pair_1d = np.repeat(np.arange(n_pairs), 2)
     coords = {
         "y": ("child", labels),
         "child_id": ("child", np.arange(2 * n_pairs, dtype=np.int64)),
-        MATCH_PAIR_COL: ("child", np.repeat(np.arange(n_pairs), 2)),
     }
     m0, kw = _META | {"coverage_frac": 1.0}, _CHANCE | {"n_shuffles": 1000}
     arr_sig = rng.normal(0.0, 1.0, size=(5, 2 * n_pairs))
     arr_sig[0] = labels * 2.5 + rng.normal(0.0, 0.4, size=2 * n_pairs)
-    da_sig = xr.DataArray(arr_sig, dims=("analysis", "child"), coords=coords)
+    da_sig = xr.DataArray(
+        arr_sig,
+        dims=("analysis", "child"),
+        coords=coords | {MATCH_PAIR_COL: (("analysis", "child"), np.tile(pair_1d, (5, 1)))},
+    )
     res_sig = summarize_chance(
         {"EC_baseline": (da_sig, pd.DataFrame([m0] * 5))}, **(kw | {"seed": 7})
     )
     assert res_sig["above_chance"] is True and res_sig["p_highest"] <= 0.05
     base = np.repeat(np.linspace(0.0, 1.0, n_pairs), 2)
     arr_null = np.tile(base, (3, 1)) + rng.normal(0.0, 0.05, size=(3, 2 * n_pairs))
-    da_null = xr.DataArray(arr_null, dims=("analysis", "child"), coords=coords)
+    da_null = xr.DataArray(
+        arr_null,
+        dims=("analysis", "child"),
+        coords=coords | {MATCH_PAIR_COL: (("analysis", "child"), np.tile(pair_1d, (3, 1)))},
+    )
     res_null = summarize_chance(
         {"EC_baseline": (da_null, pd.DataFrame([m0] * 3))}, **(kw | {"seed": 9})
     )
@@ -125,7 +133,7 @@ def test_multiclass_null_curves_and_cutoff():
     assert classify_chance_position([0.95], *b)[0] == "above"
     assert chance_bounds_auc(415, 59)[1] == pytest.approx(0.5788, abs=1e-4)
     ba = summarize_binary_cutoff_accuracy(
-        [0, 0, 1, 1], [0.2, 0.4, 0.6, 0.8], groups=None, n_bootstrap=10
+        [0, 0, 1, 1], [0.2, 0.4, 0.6, 0.8], groups=np.arange(4), n_bootstrap=10
     )
     assert ba["bal_acc_pct"] == pytest.approx(100.0)
 

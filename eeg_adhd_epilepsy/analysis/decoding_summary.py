@@ -244,7 +244,12 @@ def build_score_matrix(
         coords[MATCH_PAIR_COL] = (("analysis", "child"), pair_mat)
     meta = pd.DataFrame(fit_rows)
     meta["coverage_frac"] = n_fin * inv_max
-    return xr.DataArray(mat, dims=dims, coords=coords), meta
+    da = xr.DataArray(mat, dims=dims, coords=coords)
+    if pair_mat is not None:
+        da = da.where(da.coords[MATCH_PAIR_COL] != -1)
+        fin = np.isfinite(da.to_numpy())
+        da = da.isel(child=np.any(fin.all(-1) if fin.ndim == 3 else fin, axis=0))
+    return da, meta
 
 
 def build_analysis_summaries(
@@ -366,11 +371,10 @@ def build_histogram_data(
         scope, matched = str(best["scope"]), bool(best["matched"])
         cell = dict(cohort=coh, target=tgt, matched=matched, scope=scope)
         scores, meta = load_cell_score_matrix(fits_df, predictions_dir, kind="descriptors", **cell)
-        data = scores.where(scores.coords[MATCH_PAIR_COL] != -1) if matched else scores
         keys = [analysis_key(r) for _, r in meta.iterrows()]
-        vec = data.to_numpy()[keys.index(str(best["best_analysis"]))]
+        vec = scores.to_numpy()[keys.index(str(best["best_analysis"]))]
         ok = np.isfinite(vec)
-        labels, vals = np.asarray(data.coords["y"], dtype=int)[ok], vec[ok]
+        labels, vals = np.asarray(scores.coords["y"], dtype=int)[ok], vec[ok]
         out[gkey] = {
             "group_key": gkey,
             "cohort": coh,

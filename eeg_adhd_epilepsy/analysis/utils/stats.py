@@ -53,9 +53,14 @@ def classify_chance_position(aucs: Any, lo: Any, hi: Any) -> np.ndarray:
     return np.where(vals > hi, "above", np.where(vals < lo, "below", "inside"))
 
 
+def _finite(arr: np.ndarray) -> np.ndarray:
+    """Boolean mask of finite scores across all classes (2D or 3D score matrix)."""
+    return np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
+
+
 def _row_buckets(arr: np.ndarray, pair_keys: np.ndarray) -> list[tuple[list[int], np.ndarray]]:
     """Group analysis rows sharing the exact finite-child mask and row keys."""
-    fin = np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
+    fin = _finite(arr)
     buckets: dict[Any, list[int]] = {}
     for r in range(arr.shape[0]):
         buckets.setdefault((fin[r].tobytes(), pair_keys[r].tobytes()), []).append(r)
@@ -77,13 +82,11 @@ def draw_matched_flips(
     datasets: Sequence[xr.DataArray], *, n_shuffles: int, seed: int = 0
 ) -> tuple[dict[str, int], np.ndarray]:
     """Draw synchronized within-pair flips once across the union of pair keys."""
-    union_p: set[str] = set()
-    for data in datasets:
-        arr = data.to_numpy()
-        fin = np.all(np.isfinite(arr), axis=-1) if arr.ndim == 3 else np.isfinite(arr)
-        pair_raw = np.asarray(data.coords[MATCH_PAIR_COL])
-        vals = pair_raw[fin] if pair_raw.ndim == 2 else pair_raw[np.any(fin, axis=0)]
-        union_p.update(str(v) for v in np.unique(vals))
+    union_p = {
+        str(v)
+        for data in datasets
+        for v in np.unique(np.asarray(data.coords[MATCH_PAIR_COL])[_finite(data.to_numpy())])
+    }
     keys = sorted(union_p)
     flips = np.random.default_rng(seed).integers(0, 2, size=(n_shuffles, len(keys)), dtype=np.int8)
     return {key: idx for idx, key in enumerate(keys)}, flips
@@ -97,15 +100,18 @@ def _synchronized_null_max(
     matched_flips: tuple[Mapping[str, int], np.ndarray] | None = None,
 ) -> np.ndarray:
     """Per-shuffle max AUC across score matrices with exact row-level label synchronization."""
-    if n_shuffles <= 0:
-        return np.array([], dtype=np.float64)
     if matched_flips is not None:
         key_i, flips = matched_flips
     else:
-        keys = sorted({str(v) for d in datasets for v in d.coords["child_id"].values})
+        keys = sorted(
+            {
+                str(v)
+                for d in datasets
+                for v in d.coords["child_id"].values[np.any(_finite(d.to_numpy()), axis=0)]
+            }
+        )
         key_i = {k: i for i, k in enumerate(keys)}
         u_draws = np.random.default_rng(seed).random((n_shuffles, len(key_i)))
-        row_ar = np.arange(n_shuffles)[:, None]
 
     scope_nulls = []
     coord = MATCH_PAIR_COL if matched_flips is not None else "child_id"
@@ -116,8 +122,6 @@ def _synchronized_null_max(
         sc_max = np.full(n_shuffles, -np.inf, dtype=np.float64)
         for row_ids, f_cols in _row_buckets(arr, names):
             y_fin = y[f_cols]
-            if len(f_cols) < 2 or len(np.unique(y_fin)) < 2:
-                continue
             idx = np.fromiter(
                 (key_i[str(v)] for v in names[row_ids[0], f_cols]), np.intp, len(f_cols)
             )
@@ -127,17 +131,8 @@ def _synchronized_null_max(
                 partner[pairs[:, 0]], partner[pairs[:, 1]] = pairs[:, 1], pairs[:, 0]
                 perms = np.where(flips[:, idx], y_fin[partner], y_fin)
             else:
-                ord_k = np.argsort(u_draws[:, idx], axis=1)
-                perms = np.zeros((n_shuffles, len(f_cols)), dtype=np.int8)
-                if arr.ndim == 2:
-                    perms[row_ar, ord_k[:, : int(np.sum(y_fin == 1))]] = 1
-                else:
-                    off = 0
-                    for cls_v in range(int(arr.shape[2])):
-                        cnt = int(np.sum(y_fin == cls_v))
-                        if cnt > 0:
-                            perms[row_ar, ord_k[:, off : off + cnt]] = cls_v
-                            off += cnt
+                y_sorted = np.sort(y_fin)[::-1] if arr.ndim == 2 else np.sort(y_fin)
+                perms = y_sorted[np.argsort(np.argsort(u_draws[:, idx], axis=1), axis=1)]
             sc_max = np.fmax(
                 sc_max, np.nanmax(_matrix_aucs(arr[row_ids][:, f_cols], perms), axis=0)
             )
@@ -158,7 +153,7 @@ def summarize_binary_cutoff_accuracy(
     y: np.ndarray,
     scores: np.ndarray,
     *,
-    groups: np.ndarray | None,
+    groups: np.ndarray,
     n_bootstrap: int,
     seed: int = 0,
 ) -> dict[str, float]:
@@ -171,8 +166,7 @@ def summarize_binary_cutoff_accuracy(
     spec = 100.0 * int(np.sum(~pred[neg])) / int(np.sum(neg))
     lo = hi = float("nan")
     if n_bootstrap > 0:
-        uids = np.arange(len(y_ok)) if groups is None else np.asarray(groups)[ok]
-        _, inv = np.unique(uids, return_inverse=True)
+        _, inv = np.unique(np.asarray(groups)[ok], return_inverse=True)
         nu = int(inv.max()) + 1
         u = np.column_stack(
             [np.bincount(inv, w.astype(np.int64), nu) for w in (pos, neg, pos & pred, neg & ~pred)]
@@ -205,10 +199,6 @@ def summarize_chance(
     for sc, (scores, meta) in matrices_by_scope.items():
         kept = meta["coverage_frac"].to_numpy(float) >= float(coverage_fraction)
         meta_k, data = meta.loc[kept].reset_index(drop=True), scores.isel(analysis=kept)
-        if MATCH_PAIR_COL in data.coords:
-            data = data.where(data.coords[MATCH_PAIR_COL] != -1)
-            fin = np.isfinite(data.to_numpy())
-            data = data.isel(child=np.any(fin.all(-1) if fin.ndim == 3 else fin, axis=0))
         obs = _matrix_aucs(data.to_numpy(), np.asarray(data.coords["y"], dtype=np.int8))
         idx = int(np.nanargmax(obs))
         sc_hi = float(obs[idx])
@@ -218,23 +208,18 @@ def summarize_chance(
             best_scope, b_data, b_meta, b_idx, hi = sc, data, meta_k, idx, sc_hi
 
     has_pair = MATCH_PAIR_COL in b_data.coords
-    if matched_flips is None and has_pair and require_balanced_labels and n_shuffles > 0:
+    if matched_flips is None and has_pair and require_balanced_labels:
         matched_flips = draw_matched_flips(datasets, n_shuffles=n_shuffles, seed=seed)
     null_hi = _synchronized_null_max(
         datasets, n_shuffles=n_shuffles, seed=seed, matched_flips=matched_flips
     )
-    if len(null_hi) == 0:
-        p95, p_val, above = float("nan"), float("nan"), False
-    else:
-        p95 = float(np.percentile(null_hi, 95, method="higher"))
-        p_val = float((int(np.sum(null_hi >= hi)) + 1) / (len(null_hi) + 1))
-        above = bool(hi > p95)
+    p95 = float(np.percentile(null_hi, 95, method="higher"))
+    p_val = float((int(np.sum(null_hi >= hi)) + 1) / (len(null_hi) + 1))
 
     best = b_meta.iloc[b_idx]
-    b_row = b_data.to_numpy()[b_idx]
-    fin = np.isfinite(b_row) if b_row.ndim == 1 else np.all(np.isfinite(b_row), axis=-1)
+    b_arr = b_data.to_numpy()
     y_all = np.asarray(b_data.coords["y"], int)
-    y_best = y_all[fin]
+    y_best = y_all[_finite(b_arr)[b_idx]]
     if b_data.ndim == 3:
         cc = [int(np.sum(y_best == c)) for c in range(int(b_data.sizes["class"]))]
         n_pos, n_neg, cnt_lbl = cc[1], cc[0], "/".join(map(str, cc))
@@ -242,10 +227,11 @@ def summarize_chance(
     else:
         n_pos, n_neg = int(np.sum(y_best == 1)), int(np.sum(y_best == 0))
         cnt_lbl = f"{n_pos}/{n_neg}"
-        mp = np.asarray(b_data.coords[MATCH_PAIR_COL]) if has_pair else None
-        groups = (mp[b_idx] if mp.ndim == 2 else mp) if mp is not None else None
+        groups = (
+            np.asarray(b_data.coords[MATCH_PAIR_COL])[b_idx] if has_pair else np.arange(len(y_all))
+        )
         cutoff = summarize_binary_cutoff_accuracy(
-            y_all, b_row, groups=groups, n_bootstrap=ba_n_bootstrap, seed=seed
+            y_all, b_arr[b_idx], groups=groups, n_bootstrap=ba_n_bootstrap, seed=seed
         )
 
     out: dict[str, Any] = {
@@ -269,7 +255,7 @@ def summarize_chance(
             "highest_auc": hi,
             "chance_p95": p95,
             "p_highest": p_val,
-            "above_chance": above,
+            "above_chance": bool(hi > p95),
             "n_children_best": len(y_best),
             "n_pos_best": n_pos,
             "n_neg_best": n_neg,

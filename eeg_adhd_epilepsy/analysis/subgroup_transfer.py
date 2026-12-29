@@ -86,7 +86,11 @@ def score_subgroup_transfer(
         y_arr = np.r_[np.ones(len(sub), np.int8), np.zeros(len(sub), np.int8)]
         pair_keys = np.tile(sub["pair_key"].to_numpy(np.int64), 2)
         dim = "child"
-        coords = {"y": (dim, y_arr), "child_id": (dim, child_ids), MATCH_PAIR_COL: (dim, pair_keys)}
+        coords = {
+            "y": (dim, y_arr),
+            "child_id": (dim, child_ids),
+            MATCH_PAIR_COL: (("analysis", dim), pair_keys[None, :]),
+        }
         data = xr.DataArray(scores[None, :], dims=("analysis", dim), coords=coords)
         result = summarize_chance(
             {scope: (data, meta_one)},
